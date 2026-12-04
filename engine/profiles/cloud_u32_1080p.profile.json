@@ -129,11 +129,11 @@
     },
     {
       "key": "ref_image_size",
-      "label": "参考图尺寸模式",
+      "label": "参考图尺寸（max 会大幅增加耗时）",
       "type": "select",
       "options": [
         "match",
-        "original"
+        "max"
       ],
       "default": "match"
     },

@@ -221,6 +221,13 @@ class ProfileSchemaTests(unittest.TestCase):
                         if isinstance(value, list) and len(value) == 2 and isinstance(value[0], str):
                             self.assertIn(value[0], graph)
 
+        for p in by_id.values():
+            if p["mode"] == "ref2va":
+                ref_size_param = next(pm for pm in p["params"] if pm["key"] == "ref_image_size")
+                self.assertEqual(ref_size_param["options"], ["match", "max"])
+                self.assertEqual(ref_size_param["default"], "match")
+                self.assertNotIn("original", ref_size_param["options"])
+
         # Verify slot/param/hint specifics for each kind/mode
         cobi = by_id["local_cobijada_768p"]
         self.assertEqual(cobi["kind"], "video")
@@ -424,7 +431,7 @@ class ProfileSchemaTests(unittest.TestCase):
             "aspect": "1:1",
             "duration_sec": 5,
             "refs": {"image1": str(r1), "image2": str(r2), "image3": str(r3), "image4": str(r4)},
-            "ref_image_size": "original",
+            "ref_image_size": "max",
             "prompt_zh": "两位角色在木屋庭院对视交谈，自然呼吸节奏。",
             "output_dir": str(self.tmp_out),
         })
@@ -432,7 +439,20 @@ class ProfileSchemaTests(unittest.TestCase):
         self.assertEqual(len(ref_res["input_files"]), 4)
         self.assertEqual(ref_res["width"], 1024)
         self.assertEqual(ref_res["height"], 1024)
-        self.assertEqual(ref_res["graph"]["20"]["inputs"]["ref_image_size"], "original")
+        self.assertEqual(ref_res["graph"]["20"]["inputs"]["ref_image_size"], "max")
+        self.assertTrue(any("max" in w and "token" in w for w in ref_res["warnings"]))
+
+        with self.assertRaises(compiler.CompileError) as orig_ctx:
+            compiler.compile_shot({
+                "project_id": "proj1",
+                "shot_id": "shot_ref_invalid_enum",
+                "profile": "local_cobijada_768p",
+                "refs": {"image1": str(r1)},
+                "ref_image_size": "original",
+                "prompt_zh": "一位角色在木屋庭院站立呼吸。",
+                "output_dir": str(self.tmp_out),
+            })
+        self.assertIn("ref_image_size", str(orig_ctx.exception))
         for idx in range(4, 9):
             self.assertNotIn(f"ref_images.ref_image_{idx}", ref_res["graph"]["20"]["inputs"])
             self.assertNotIn(str(40 + idx), ref_res["graph"])

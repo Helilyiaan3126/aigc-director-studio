@@ -24,6 +24,7 @@ IMAGE_MODES = ("t2i", "i2i", "image_edit", "styleref")
 DEFAULT_MAX_REFS = {"ref2va": 9, "i2va": 1, "i2i": 1, "image_edit": 5, "styleref": 1}
 VALID_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 VALID_VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm"}
+VALID_REF_IMAGE_SIZES = ("match", "max")
 FORBIDDEN_SPEED_SLIDER_PHRASES = ("慢动作", "slow motion", "slow-motion", "slowmo")
 
 
@@ -189,9 +190,9 @@ def _derive_params(
     if mode == "ref2va":
         params.append({
             "key": "ref_image_size",
-            "label": "参考图尺寸模式",
+            "label": "参考图尺寸（max 会大幅增加耗时）",
             "type": "select",
-            "options": ["match", "original"],
+            "options": ["match", "max"],
             "default": "match",
         })
     if default_upscale_2k or "default_upscale_2k" in profile:
@@ -606,7 +607,17 @@ def compile_shot(spec: dict[str, Any], profiles_dir: Path | None = None) -> dict
             node20_inputs["width"] = width
             node20_inputs["height"] = height
             node20_inputs["length"] = frames
-            node20_inputs["ref_image_size"] = str(spec.get("ref_image_size") or "match")
+            ref_size = str(spec.get("ref_image_size") or "match").strip()
+            if ref_size not in VALID_REF_IMAGE_SIZES:
+                errors.append(
+                    f"ref_image_size 仅支持 match 或 max，不支持 '{ref_size}'（ComfyUI MiniMaxH3ReferenceToVideo 原生枚举无 original）"
+                )
+            else:
+                node20_inputs["ref_image_size"] = ref_size
+                if ref_size == "max" and len(norm_refs) > 3:
+                    warnings.append(
+                        "已开启 ref_image_size=max 且绑定超过 3 张参考图：单张参考图编码 token 会放大数倍、耗时成倍飙升，默认建议保持 match 或精简到 ≤3 张特写图"
+                    )
 
         elif mode == "i2va":
             ref_map = dict(norm_refs)
