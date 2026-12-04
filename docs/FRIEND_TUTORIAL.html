@@ -521,7 +521,7 @@
       <pre id="prompt-install" class="copy-body">请帮我部署这个开源工作台：https://github.com/Helilyiaan3126/aigc-director-studio
 克隆到本地后，严格按仓库里的 docs/AGENT_DEPLOY_GUIDE.md 执行：
 1. 先跑 node scripts/studio.mjs doctor 做环境体检；若检测到缺失 Git、Node.js (>=22.18) 或 Python (>=3.10)，请按指南里的命令先帮我补齐（没有 Codex CLI 属正常可选项，不用报错）；
-2. 体检通过后运行 setup 拉取《植青小屋》示范工程、加载 skills/h3 技能并接好工作台 MCP；
+2. 体检通过后运行 setup 拉取《植青小屋》示范工程、加载最新版 skills/h3 技能（含 SKILL.md 及 references/ 下的 3 张附页）并接好工作台 MCP；
 3. 全部完成后告诉我结果。</pre>
     </div>
 
@@ -575,8 +575,8 @@
       <div class="mock-status-grid">
         <div class="mock-status-cell">
           <div class="mock-status-label">本地服务</div>
-          <div class="mock-status-val"><span class="dot dot-green"></span>已就绪</div>
-          <div class="mock-status-sub">只负责画布与任务调度，不占本地显存</div>
+          <div class="mock-status-val"><span class="dot dot-green"></span>已就绪 · [检查更新]</div>
+          <div class="mock-status-sub">只负责画布与任务调度，不占本地显存；有新版会在网页顶栏提醒</div>
         </div>
         <div class="mock-status-cell">
           <div class="mock-status-label">生图通路</div>
@@ -724,8 +724,8 @@
 
     <div class="explain-grid">
       <div class="explain-card">
-        <h3>1. 升级软件就像手机更新微信</h3>
-        <p>你的所有项目、参考图、画布连线和生成的视频，全部单独保存在你电脑的 <code>AIGC-Studio</code> 作品文件夹里，和程序本身完全分开存放。以后我修了 bug 或加了新功能通知你「升级新版」时，<strong>就像手机应用商店更新微信——只会换掉外壳程序，绝不会删掉你的聊天记录和相册</strong>。你唯一要注意的是：确定当前没有视频还在排队出片，再让 AI 助手点一下更新就行。</p>
+        <h3>1. 有新版直接网页点「一键更新并重启」</h3>
+        <p>工作台平时会悄悄看一眼有没有新版。我修了问题或加了新功能后，你打开工作台，最上面就会自动出现提示条，直接点一下<strong>「一键更新并重启」</strong>就行——<strong>点一次就会把网页界面、后台程序和写作技能全部一并升级到最新，然后自动重启并刷新页面</strong>。就像手机更新微信：你在 <code>AIGC-Studio</code> 文件夹里的作品、图片和云端配置完全不动；如果当时刚好还有视频在生成，系统也会自动拦住保护，绝不会半途打断。首页「本地服务」右上角还能随时手动点「检查更新」。</p>
       </div>
       <div class="explain-card">
         <h3>2. 云端开机换网址就像换了个房间号</h3>
@@ -734,17 +734,17 @@
     </div>
 
     <details>
-      <summary>以后真遇到「通知更新」或「微信发了新网址」时，点开这里复制一句话给 AI 就行</summary>
+      <summary>想让 AI 助手代劳升级，或微信刚发来新网址时，点开这里复制一句话就行</summary>
       <div class="details-body">
         <div class="copy-box">
           <div class="copy-head">
-            <span>情况 A：通知你升级新版软件时（不会覆盖任何作品）</span>
+            <span>情况 A：网页点一键更新之外，也可以直接让 AI 助手代劳升级（不会覆盖任何作品）</span>
             <button type="button" class="copy-btn" data-copy-target="prompt-update">一键复制</button>
           </div>
           <pre id="prompt-update" class="copy-body">请帮我执行一次软件升级（只更新程序，不要动我的 AIGC-Studio 作品文件夹和 .env.local 云端配置）：
-1. 先检查 http://127.0.0.1:8199/api/jobs 确认现在没有正在出片的任务；如果有正在运行的任务就先等它跑完再停；
-2. 确认空闲后运行 node scripts/studio.mjs update 拉取最新版；
-3. 更新完重新启动工作台，把本地打开网址发给我。</pre>
+1. 先确认当前没有正在出片的任务，如果有就先等它跑完；
+2. 确认空闲后运行 node scripts/studio.mjs update --force-stop --restart，同步拉取最新版界面、后台与技能并自动重启工作台；
+3. 完成后把本地打开网址发给我。</pre>
         </div>
 
         <div class="copy-box">

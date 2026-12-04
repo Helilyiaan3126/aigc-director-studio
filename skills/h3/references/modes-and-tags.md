@@ -1,23 +1,26 @@
-# MiniMax H3 官方模式、标签与对白速查
+# MiniMax H3 特殊模式、标签与运镜字典（按需附页）
 
-本文件用于核对官方协议里的固定英文头行、字段值与示例，自然语言正文默认写中文。
+> **加载时机**：日常多图参考视频（Ref2VA）直接看主文件 `SKILL.md`（内置完整示范）即可。仅当编写 `I2VA` / `FL2VA` / `L2VA` / `Hybrid` / 静态生图改图，或需核对英文枚举、特殊词元与运镜全表时加载本页。自然语言正文默认写中文。
 
 ---
 
 ## 1. 基础模式对齐头行（T2VA / I2VA / FL2VA / L2VA）
 
+好友版主力 **「首尾帧生视频 · 768P（尾帧可选）」(`fl2va_8step`)** 会根据你绑定的槽位自动切换模式：**只绑 `first_frame` 时按 `I2VA` 写；同时绑 `first_frame` + `last_frame` 时按 `FL2VA` 写**。
+
 | 模式 | 适用场景 | 提示词第一行（之后空一行接 `integrated_multimodal_description:`） |
 |---|---|---|
 | **T2VA** | 纯文生视频（无参考图） | 无头行，直接写 `integrated_multimodal_description:` |
-| **I2VA** | 1 张图作为 0.00 秒首帧 | `For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.` |
-| **FL2VA** | 2 张图分别为首帧和尾帧 | `How the reference pictures align with the target video — Picture 1 (from Shot 1) aligns with the 0.00-second mark of the target video; Picture 2 (from Shot N) aligns with the S.SS-second mark of the target video.` |
-| **L2VA** | 1 张图作为最终尾帧 | `How the reference pictures align with the target video — <Picture 1> (from [Shot N]) aligns with the S.SS-second mark of the target video.` |
+| **I2VA** | `fl2va_8step` 仅绑首帧（1 张图锁定 0.00 秒开场） | `For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.` |
+| **FL2VA** | `fl2va_8step` 绑首帧 + 尾帧（2 张图锁定起落） | `How the reference pictures align with the target video — Picture 1 (from Shot 1) aligns with the 0.00-second mark of the target video; Picture 2 (from Shot N) aligns with the S.SS-second mark of the target video.` |
+| **L2VA** | 仅锁定最终尾帧（1 张图） | `How the reference pictures align with the target video — <Picture 1> (from [Shot N]) aligns with the S.SS-second mark of the target video.` |
 
 说明：`Shot N` 为实际最后一个镜头编号；`S.SS` 为两位小数时长（例如 `15.00-second`、`8.00-second`）。
+- **FL2VA 二次点名铁律**：除首行外，在 `integrated_multimodal_description` 建立开场画面时须再次明确点名 `Picture 1`，在最终落地收尾时须再次明确点名 `Picture 2`，不要用“第一张图/最后一张图”代称。
 
 ---
 
-## 2. Ref2VA 固定英文枚举值
+## 2. Ref2VA 与 Hybrid 混合模式固定英文枚举值
 
 ### `summary` 开头任务类型（可按需用 ` + ` 组合，不重复）
 - `reference generation`：图片/视频/音频作为生成参考（最常用）
@@ -26,6 +29,8 @@
 - `video continuation`：从源视频末尾续写
 - `audio reuse`：直接复制全部或部分原音轨信号
 - `audio reference`：仅参考音色、节奏、语调或曲风，不复制原信号
+
+> **Hybrid 混合模式（实验待验，对应折叠工作流 `hybrid_cobijada_768p`）**：首帧/尾帧像素锁死同时叠加多图参考时，仍走 Ref2VA 六段式：`subject_definitions` 中除各 `<Subject N>` 外，单列承担首帧锚点的 `<Picture K>` 并写明对齐 `0.00s`；`summary` 开头写 `[keyframe completion + reference generation]`；`retention_analysis` 明确标出该首帧图 `fully_preserved` 锁定开场构图与人物占比。
 
 ### `retention_analysis` 关系标记
 可见内容（`<Subject N>` / `<Picture N>` / `<Video N>`）：
@@ -60,43 +65,17 @@
 
 ---
 
-## 4. 对白、旁白与画面文字规范
+## 4. 对白、旁白、画面文字与静态生图规范
 
 - **在屏对白**：
-  `<Subject 1>（S1）回头压低声音说：<d>[Chinese] 别踩水坑，前面有人。</d>`
+  `<Subject 1>（S1）回头压低声音说：<d>[Chinese] 别出声，前面有人。</d>`
 - **离屏旁白**：
   `<Subject 1>（S1）以离屏旁白平稳说道：<d>[Chinese] 那天夜里，巷口一盏灯都没亮。</d>，画面中人物嘴唇始终闭合。`
 - **跨切镜同一句**：
   在切镜前句尾和切镜后句首各加 `<scenetrans>`，并说明声音连续跨过切点。
-- **结尾截断**：句末加 `<cutoff>`。
+- **片尾截断**：句末加 `<|cutoff|>`（ComfyUI MiniMax 本地分词器原生注册词元；若调用外部官方纯文本接口文档记为 `<cutoff>`）。
 - **画面可见文字**（招牌、屏幕、海报）：用双引号写死精确字样，且说明不添加额外文字或字幕。
-
----
-
-## 5. 紧凑示范（Ref2VA · 15 秒短剧镜头，约 430 字）
-
-```text
-subject_definitions:
-<Subject 1> 是 <Picture 1> 中的九岁男孩一一，短黑碎发，灰蓝插肩短袖配卡其短裤，背着旧橄榄绿帆布双肩包，仅提取人物形象与服饰，不复制设定表白底与标注文字。
-<Subject 2> 是 <Picture 2> 中的昏暗老巷夜色环境，包含潮湿青石板路、斑驳砖墙与远处暖黄路灯。
-<Picture 3> 仅作为高预算二维赛璐璐动画画风的线条、阴影层次与色彩质感参考，不复制原图构图。
-
-summary:
-[reference generation] 目标视频采用 <Picture 3> 的二维赛璐璐动画质感，呈现 <Subject 1> 在 <Subject 2> 的狭窄夜巷中匆忙奔跑、回头张望并闪身躲进木箱后的连贯动作。
-
-retention_analysis:
-<Subject 1>（出现在 [Shot 1]、[Shot 2]）：fully_preserved - 保持男孩五官、短发、灰蓝短袖与橄榄绿帆布包一致。
-<Subject 2>（出现在 [Shot 1]、[Shot 2]）：fully_preserved - 保持潮湿夜巷、砖墙与远处暖黄路灯的空间结构与冷暖光比。
-<Picture 3>（画风参考）：weak_reference - 仅保留二维赛璐璐线条与电影级冷暖阴影质感。
-
-detailed_description:
-整体为高预算二维赛璐璐动画质感，夜巷冷蓝暗影与远处暖黄路灯形成鲜明侧逆光。
-[Shot 1] 中全景低机位 Tracking Shot 紧跟 <Subject 1> 沿 <Subject 2> 的湿润巷道朝镜头左前方快跑，背包随奔跑起伏，衣摆被夜风带起，鞋底踏过积水溅出细小水花。他边跑边偏头向身后巷口急扫一眼，眉头收紧，嘴唇微张急促换气。
-[Shot 2] At 00:07.500, 镜头切到近景侧拍，小幅度手持跟随 <Subject 1> 贴近右侧墙角的旧木箱急刹侧身蹲下，双手按住膝盖，背紧贴潮湿砖墙。<Subject 1>（S1）压低喘息声急促说道：<d>[Chinese] 千万别拐过来。</d> 镜头以小幅度慢速 Push In 逼近他从木箱边缘探出的半张脸，远处路灯光斑在潮湿墙面微晃，他目光死死盯向巷口方向，胸口持续起伏。
-
-overall_soundscape:
-清晰的胶鞋踩过湿石板路与溅水的脚步声，急刹蹲下时的沉闷落地声，以及男孩压抑而清晰的喘息声；巷道远处隐约有一两声闷响。
-
-non_diegetic_music:
-N/A
-```
+- **静态生图 / 改图提示词（`codex_builtin_image` 默认优先，云端备用 `h3_image_t2i` / `h3_image_edit`；可选折叠 `krea2_*` / `moss_*`）**：
+  - 不使用视频六段式或三段式，直接用自然语言写清构图、机位、主体姿态、材质与光线；
+  - 默认优先走本机 Codex 内置生图（`codex_builtin_image`，免占云端显卡）；无 Codex 时回退云端 `h3_image_t2i` / `h3_image_edit`；
+  - `h3_image_edit` 多图编辑在底层按**无尖括号**标签 `Picture 1:`、`Picture 2:` 注入，正文直接以 `Picture 1`、`Picture 2` 指代要保留与修改的区域（例如“保留 Picture 1 的巷道建筑透视与夜色光线，将右侧木门替换为蓝色塑料筐”）。

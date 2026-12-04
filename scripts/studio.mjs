@@ -10,12 +10,13 @@ import {parseArgs} from 'node:util';
 import {repo,local,template,env,win,userRoot,run,python,inspectPython,maskRemoteHost,archive} from './shared.mjs';
 
 const [command,...args]=process.argv.slice(2);
-const options=Object.fromEntries(['demo-zip','zip','primary','backup','token'].map(k=>[k,{type:'string'}]));
-for(const k of ['skip-demo','force-stop','help']) options[k]={type:'boolean'};
+const options=Object.fromEntries(['demo-zip','zip','primary','backup','token','delay-ms'].map(k=>[k,{type:'string'}]));
+for(const k of ['skip-demo','force-stop','restart','help']) options[k]={type:'boolean'};
 const {values:v}=parseArgs({args,options});
-const usage='studio.mjs doctor | setup [--demo-zip PATH | --skip-demo] | start | stop | status | health | update [--force-stop] | download-demo [--zip PATH] | set-remote --primary URL [--backup URL] [--token TOKEN]';
+const usage='studio.mjs doctor | setup [--demo-zip PATH | --skip-demo] | start | stop | status | health | update [--force-stop] [--restart] [--delay-ms MS] | download-demo [--zip PATH] | set-remote --primary URL [--backup URL] [--token TOKEN]';
 const p=(...a)=>path.join(repo,...a);
 const runtime=p('.studio-runtime.json');
+const updateStatusPath=p('.studio-logs','update-status.json');
 const venv=p('engine','.venv',win?'Scripts':'bin',win?'python.exe':'python');
 const ports=[env.H3_ENGINE_PORT||8199,env.WORKBENCH_BRIDGE_PORT||17373,env.WORKBENCH_WEB_PORT||17372].map(Number);
 const urls=ports.map(n=>'http://127.0.0.1:'+n);
@@ -143,9 +144,33 @@ function versionCheck() {
   execFile('git',['ls-remote','origin','refs/heads/main'],{cwd:repo,timeout:2900,windowsHide:true,env:{...env,GIT_TERMINAL_PROMPT:'0'}},(err,out)=>{
     if(!err && out.trim()) {
       const head=spawnSync('git',['rev-parse','HEAD'],{cwd:repo,encoding:'utf8'}).stdout?.trim();
-      if(head && head!==out.split(/\s/)[0]) console.log('发现新版本，可运行无损更新脚本');
+      if(head && head!==out.split(/\s/)[0]) console.log('发现工作台新版本，可在网页顶部点击「一键更新并重启」或运行 node scripts/studio.mjs update --force-stop --restart');
     }
   });
+}
+function writeUpdateStatus(payload) {
+  const data=JSON.stringify({...payload,updatedAt:new Date().toISOString()},null,2);
+  fs.mkdirSync(path.dirname(updateStatusPath),{recursive:true});
+  const temp=updateStatusPath+'.'+process.pid+'.tmp';
+  try {
+    fs.writeFileSync(temp,data,'utf8');
+    fs.renameSync(temp,updateStatusPath);
+  } catch {
+    try{fs.rmSync(temp,{force:true});}catch{}
+    fs.writeFileSync(updateStatusPath,data,'utf8');
+  }
+}
+async function waitPortsFree(portList, timeoutMs=8000) {
+  const deadline=Date.now()+timeoutMs;
+  while(true) {
+    try {
+      await Promise.all(portList.map(free));
+      return;
+    } catch(err) {
+      if(Date.now()>=deadline) throw err;
+      await delay(200);
+    }
+  }
 }
 function identity(pid) {
   if(!Number.isSafeInteger(pid)||pid<2) return '';
@@ -155,11 +180,14 @@ function identity(pid) {
 async function stop(state) {
   for(const {pid,birth} of [...state.processes].reverse()) {
     if(!birth || identity(pid)!==birth) continue;
-    if(win) run('taskkill.exe',['/PID',String(pid),'/T','/F'],{stdio:'ignore'});
-    else {
-      process.kill(-pid,'SIGTERM');
+    if(win) {
+      // Omit /T when killing our own parent (Bridge) so the detached updater survives to pull and restart.
+      const killArgs=pid===process.ppid?['/PID',String(pid),'/F']:['/PID',String(pid),'/T','/F'];
+      spawnSync('taskkill.exe',killArgs,{stdio:'ignore',windowsHide:true});
+    } else {
+      try{process.kill(-pid,'SIGTERM');}catch{}
       for(let i=0;i<20 && identity(pid)===birth;i++) await delay(100);
-      if(identity(pid)===birth) process.kill(-pid,'SIGKILL');
+      if(identity(pid)===birth) {try{process.kill(-pid,'SIGKILL');}catch{}}
     }
   }
   fs.rmSync(runtime,{force:true});
@@ -342,30 +370,62 @@ async function main(){
     case 'download-demo':return demo(root,v.zip);
     case 'set-remote':return setRemote();
     case 'update':{
-      if(fs.existsSync(runtime)) {
-        if(!v['force-stop']) throw Error('请确认生成任务已结束，再 stop 或 update --force-stop');
-        const state=readState();
-        const engine=state.processes.find(s=>s.name==='engine');
-        if(engine && identity(engine.pid)===engine.birth) {
-          const reply=await fetch('http://127.0.0.1:'+state.ports[0]+'/api/jobs',{signal:AbortSignal.timeout(3000)});
-          if(!reply.ok || (await reply.json()).jobs.some(j=>['queued','running'].includes(j.status))) throw Error('任务尚未结束或无法确认，请稍后更新');
+      const delayMs=Math.min(5000,Math.max(0,Number(v['delay-ms']||0)||0));
+      if(delayMs>0) await delay(delayMs);
+      const beforeHead=git('rev-parse','HEAD');
+      let stoppedForRestart=false;
+      let startingPhase=false;
+      writeUpdateStatus({state:'updating',phase:'checking',message:'正在检查任务状态并准备更新...',beforeCommit:beforeHead});
+      try {
+        if(spawnSync('git',['diff','--quiet'],{cwd:repo,windowsHide:true}).status!==0 || spawnSync('git',['diff','--cached','--quiet'],{cwd:repo,windowsHide:true}).status!==0) {
+          throw Error('工作区有未提交的代码改动，为避免覆盖已暂停自动更新');
         }
-        await stop(state);
+        if(fs.existsSync(runtime)) {
+          if(!v['force-stop']) throw Error('请确认生成任务已结束，再 stop 或 update --force-stop');
+          const state=readState();
+          const engine=state.processes.find(s=>s.name==='engine');
+          if(engine && identity(engine.pid)===engine.birth) {
+            const reply=await fetch('http://127.0.0.1:'+state.ports[0]+'/api/jobs',{signal:AbortSignal.timeout(3000)});
+            if(!reply.ok || (await reply.json()).jobs.some(j=>['queued','running'].includes(j.status))) throw Error('任务尚未结束或无法确认，请稍后更新');
+          }
+          await stop(state);
+          stoppedForRestart=true;
+          await waitPortsFree(state.ports||ports,8000);
+        }
+        writeUpdateStatus({state:'updating',phase:'pulling',message:'正在拉取最新代码并同步界面、后台与技能...',beforeCommit:beforeHead});
+        git('fetch');
+        if(git('ls-files','--','.env.local')||git('ls-tree','--name-only','@{upstream}','--','.env.local')) throw Error('更新目标跟踪了 .env.local，已中止');
+        const pending=p('.studio-logs','dependency-update-base');
+        const before=fs.existsSync(pending)?fs.readFileSync(pending,'utf8').trim():git('rev-parse','HEAD');
+        const target=git('rev-parse','@{upstream}');
+        fs.mkdirSync(path.dirname(pending),{recursive:true});
+        if(!fs.existsSync(pending)) fs.writeFileSync(pending,before,{flag:'wx'});
+        // Pull exactly the revision checked above, including when the upstream advances concurrently.
+        git('pull','--ff-only','.',target);
+        writeUpdateStatus({state:'updating',phase:'deps',message:'正在检查并更新依赖...',beforeCommit:beforeHead});
+        const changes=git('diff','--name-only',before,'HEAD').split(/\r?\n/);
+        if(changes.includes('engine/requirements.txt')) dependencies('engine');
+        for(const name of ['bridge','web']) if(changes.some(f=>['package.json','package-lock.json','pnpm-lock.yaml'].includes(path.basename(f)) && path.posix.dirname(f)==='workbench/'+name)) dependencies(name);
+        fs.unlinkSync(pending);
+        const afterHead=git('rev-parse','HEAD');
+        if(v.restart) {
+          startingPhase=true;
+          writeUpdateStatus({state:'updating',phase:'restarting',message:'更新完成，正在重新启动工作台...',beforeCommit:beforeHead,currentCommit:afterHead});
+          run(process.execPath,[p('scripts','studio.mjs'),'start'],{cwd:repo});
+          writeUpdateStatus({state:'succeeded',phase:'done',message:'工作台已更新到最新版本并完成重启',beforeCommit:beforeHead,currentCommit:afterHead});
+        } else {
+          writeUpdateStatus({state:'succeeded',phase:'done',message:'工作台已更新到最新版本',beforeCommit:beforeHead,currentCommit:afterHead});
+        }
+        console.log('程序更新完成');
+        break;
+      } catch(err) {
+        const errMsg=err instanceof Error?err.message:String(err);
+        writeUpdateStatus({state:'failed',phase:'failed',message:errMsg,beforeCommit:beforeHead});
+        if(v.restart && stoppedForRestart && !startingPhase && !fs.existsSync(runtime)) {
+          spawnSync(process.execPath,[p('scripts','studio.mjs'),'start'],{cwd:repo,stdio:'ignore',windowsHide:true});
+        }
+        throw err;
       }
-      git('fetch');
-      if(git('ls-files','--','.env.local')||git('ls-tree','--name-only','@{upstream}','--','.env.local')) throw Error('更新目标跟踪了 .env.local，已中止');
-      const pending=p('.studio-logs','dependency-update-base');
-      const before=fs.existsSync(pending)?fs.readFileSync(pending,'utf8').trim():git('rev-parse','HEAD');
-      const target=git('rev-parse','@{upstream}');
-      fs.mkdirSync(path.dirname(pending),{recursive:true});
-      if(!fs.existsSync(pending)) fs.writeFileSync(pending,before,{flag:'wx'});
-      // Pull exactly the revision checked above, including when the upstream advances concurrently.
-      git('pull','--ff-only','.',target);
-      const changes=git('diff','--name-only',before,'HEAD').split(/\r?\n/);
-      if(changes.includes('engine/requirements.txt')) dependencies('engine');
-      for(const name of ['bridge','web']) if(changes.some(f=>['package.json','package-lock.json','pnpm-lock.yaml'].includes(path.basename(f)) && path.posix.dirname(f)==='workbench/'+name)) dependencies(name);
-      fs.unlinkSync(pending);
-      console.log('程序更新完成');break;
     }
     default:throw Error(usage);
   }

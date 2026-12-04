@@ -1,0 +1,36 @@
+【发给朋友先看的 3 句话说明（不用发给 AI）】
+1. 在你电脑上打开一个能操作本地文件的桌面 AI 助手（T3 Code、Codex、Cursor、TRAE 或腾讯 WorkBuddy 都可以；网页版/纯聊天版豆包连不上本地画布，请勿使用）。
+2. 把我刚在微信里填好【主网址】（以及可选备用网址/口令）的下方整段话，从「=== 从下面开始复制发给 AI ===」以下全选复制发给 AI 助手即可；如果电脑缺基础软件，它会自动先体检并帮你补齐。
+3. 等它回复“已启动”后，把本地画布网址贴进 AI 助手右侧内置浏览器打开，也可以在仓库 docs/ 里双击打开 FRIEND_TUTORIAL.html 离线看图文攻略。
+
+=== 从下面开始复制发给 AI（注意先替换括号里的云端网址） ===
+
+请帮我从零部署并启动 AIGC Director Studio（好友版）：https://github.com/Helilyiaan3126/aigc-director-studio
+
+请你全程严格按照仓库里的 docs/AGENT_DEPLOY_GUIDE.md 执行，不要遗漏任何一步：
+
+1. 环境体检与缺项补齐：
+   - 克隆仓库到本地后，先运行 node scripts/studio.mjs doctor（若当前电脑连 Node.js 都没装，请先按指南装好 Git、Node.js >=22.18 LTS 与 Python >=3.10，Windows 特别留意避开微软商店占位假 Python）。
+   - 注意：一旦 Node.js 就位，一律优先跑 node scripts/studio.mjs <子命令> 绕开 Windows PowerShell 脚本拦截；如果电脑里没有安装 Codex CLI 属于正常可选项，绝不要报错阻断，工作台会自动切换云端生图。
+
+2. 初始化依赖与示范工程：
+   - 运行 node scripts/studio.mjs setup，等待后台依赖与《植青小屋》示范工程（zhiqing-demo）拉取完成（如国内网络拉取示范工程超时，按指南带代理重试或提醒我问朋友拿离线包，先 --skip-demo 也能先用）。
+
+3. 加载最新 V4 导演提示词技能与连接画布 MCP：
+   - 加载并对齐仓库内最新版已适配好友版的 skills/h3 技能（主入口 skills/h3/SKILL.md，配合按需附页 references/modes-and-tags.md、references/director-craft.md、references/workbench-and-profiles.md），以后写或改分镜提示词严格遵守该规范。
+   - 按你当前的客户端类型运行 node scripts/install-mcp.mjs --client <codex|t3|cursor|trae|workbuddy> 注册 aigc-workbench 的 stdio MCP（若无对应参数或不支持自动写入，运行 --client print 打印配置引导我或改用 node scripts/workbench-cli.mjs）。
+
+4. 安全写入我的云端显卡配置（严禁提交到 Git，严禁打印完整口令）：
+   - 运行 node scripts/studio.mjs set-remote 把下面地址写入本地 .env.local：
+     主网址：https://【这里替换成微信收到的主网址】
+     备用网址（没有请整行删掉）：https://【可选】
+     访问口令（没有请整行删掉）：【可选】
+
+5. 启动工作台并做健康验收：
+   - 运行 node scripts/studio.mjs start 启动全部本地服务；
+   - 运行 node scripts/studio.mjs health 逐项确认引擎、Bridge、前端、生图通路与云端地址配置均正常。
+
+6. 全部完成后，用简单直白的大白话告诉我：
+   - 我可以直接打开的两个本地网址（优先推荐嵌在右侧小窗口用的 http://127.0.0.1:17372/embed，以及大屏总控台 http://127.0.0.1:17372）；
+   - 当前生图是走本机 Codex（免云端算力）还是自动走云端 H3 备用，以及云端显卡当前是否在线（若尚未开机提示我正常，开机后首页点「测连通」即可）；
+   - 提醒我遇到不懂的操作可双击仓库里的 docs/FRIEND_TUTORIAL.html，后续有新版更新只需在工作台网页顶部直接点「一键更新并重启」（界面、后台和技能会一并升级，绝不删我的任何作品和配置）。

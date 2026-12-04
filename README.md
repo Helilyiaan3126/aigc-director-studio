@@ -10,9 +10,9 @@
 
 不需要自己敲命令，直接把本仓库与维护者微信私发的云端地址交给你的 AI 助手（T3 Code / Codex / Cursor / TRAE / WorkBuddy 等）：
 
-1. **首次体检与安装**：让你的 AI 助手读取并执行 [docs/AGENT_DEPLOY_GUIDE.md](docs/AGENT_DEPLOY_GUIDE.md)（内含 `doctor` 一键体检与缺依赖安装命令）。
+1. **首次体检与安装**：把 [docs/FRIEND_START_PROMPT.txt](docs/FRIEND_START_PROMPT.txt)（填入微信发来的云端网址后整段转发）或 [docs/AGENT_DEPLOY_GUIDE.md](docs/AGENT_DEPLOY_GUIDE.md) 交给 AI 助手，内含 `doctor` 一键体检与缺依赖安装命令。
 2. **填入云端地址**：把维护者微信发你的主/备 6006 地址发给助手，写入本地 `.env.local`（不会进 Git）。
-3. **启动创作**：打开 `http://127.0.0.1:17372/embed`（或 `http://127.0.0.1:17372`），在首页状态大卡一眼确认服务与云端连通后，从「生图 → 转视频（首尾帧）→ 2K 超分」开始拍片。
+3. **启动创作与一键升级**：打开 `http://127.0.0.1:17372/embed`（或 `http://127.0.0.1:17372`），在首页状态大卡一眼确认服务与云端连通后，从「生图 → 转视频（首尾帧）→ 2K 超分」开始拍片；后续版本更新直接在网页顶栏点「一键更新并重启」即可把界面、后台与技能一并无损升级。
 
 新手朋友可直接双击打开离线交互教程：[docs/FRIEND_TUTORIAL.html](docs/FRIEND_TUTORIAL.html)（图文+一键复制话术）；纯文字简版见 [docs/HUMAN_QUICKSTART.md](docs/HUMAN_QUICKSTART.md)。
 
@@ -25,8 +25,8 @@
 ├── 程序仓（本仓库，几 MB，可随时无损 git pull 更新）
 │   ├── workbench/     无限画布前端 (:17372) + Bridge (:17373，含 Codex 内置生图) + 7 工具 stdio MCP
 │   ├── engine/        H3 调度引擎 (:8199) + 首期 6 套主力云端工作流（全量 17 套）
-│   ├── skills/h3/     唯一外发技能（MiniMax H3 官方机械忠实版 + 工作台联动）
-│   ├── scripts/       Win+Mac 跨平台启停/安装/无损更新、MCP 注册与无 MCP CLI
+│   ├── skills/h3/     唯一外发技能（V4 官方机械忠实版 + 按需导演物理调度附页 + 工作台联动）
+│   ├── scripts/       Win+Mac 跨平台启停/安装/一键无损更新并重启、MCP 注册与无 MCP CLI
 │   └── .env.local     本地私密配置（仅存微信私发的主/备云端 URL，Git 忽略）
 │
 └── 独立创作目录（默认 ~/AIGC-Studio，更新程序绝不覆盖）
@@ -51,8 +51,9 @@
 
 | 面向谁 | 文档路径 | 说明 |
 |---|---|---|
+| 发给朋友一键转 AI | [docs/FRIEND_START_PROMPT.txt](docs/FRIEND_START_PROMPT.txt) | 填好云端网址即可直接微信转发的一站式装机启动词 |
 | 朋友（交互网页） | [docs/FRIEND_TUTORIAL.html](docs/FRIEND_TUTORIAL.html) | 双击即看，含状态图示、档位对比与一键复制话术 |
 | 朋友（Markdown） | [docs/HUMAN_QUICKSTART.md](docs/HUMAN_QUICKSTART.md) | 极简 3 步部署与日常使用指南 |
 | 朋友的 AI Agent | [docs/AGENT_DEPLOY_GUIDE.md](docs/AGENT_DEPLOY_GUIDE.md) | 机器可执行部署、MCP 接驳、微信凭据注入与无损更新 |
-| 写提示词与改画布 | [skills/h3/SKILL.md](skills/h3/SKILL.md) | 唯一外发 MiniMax H3 官方机械忠实版技能 |
+| 写提示词与改画布 | [skills/h3/SKILL.md](skills/h3/SKILL.md) | 唯一外发 V4 MiniMax H3 技能（含 `director-craft.md` 等 3 张按需附页） |
 | 维护者（云端运维） | [docs/AUTODL_IMAGE_CHECKLIST.md](docs/AUTODL_IMAGE_CHECKLIST.md) | AutoDL 基础镜像 10 分钟一键固化与双实例验收单 |

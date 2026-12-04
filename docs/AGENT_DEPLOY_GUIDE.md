@@ -119,11 +119,11 @@ node scripts/workbench-cli.mjs resolve zhiqing-demo A01 "已按批注修改提�
 ```
 
 ### 4.3 加载唯一提示词技能
-本仓只外发一套官方机械忠实版 MiniMax H3 技能：
+本仓只外发一套已适配好友版的最新 V4 官方机械忠实版 MiniMax H3 技能（含 Codex 优先路由、4 主力模式/17 套配方选型与按需导演物理手册）：
 - 入口文件：`skills/h3/SKILL.md`
-- 配套速查：`skills/h3/references/modes-and-tags.md`、`skills/h3/references/workbench-and-profiles.md`
+- 按需附页：`skills/h3/references/modes-and-tags.md`、`skills/h3/references/director-craft.md`、`skills/h3/references/workbench-and-profiles.md`
 
-将 `skills/h3` 链接或复制到当前客户端的技能目录（或每次写/改 H3 分镜前直接读取 `skills/h3/SKILL.md`）。
+将 `skills/h3` 链接或复制到当前客户端的技能目录（或每次写/改 H3 分镜前直接读取 `skills/h3/SKILL.md`）；给朋友直接粘贴转发的一站式装机启动词见 `docs/FRIEND_START_PROMPT.txt`。
 
 ### 4.4 Codex 宿主专属：确认内置生图口子与默认路由（必检）
 只要朋友电脑上安装的是 **Codex**（或能在本机执行 `codex` CLI），工作台已预留「无限画布 / 生图台 → Bridge `codex_builtin_image` → 本机 Codex 内置 `image_generation`」直连通道。**安装时务必核对并遵守以下规则**：
@@ -178,17 +178,19 @@ node scripts/studio.mjs health
 
 ---
 
-## 6. 无损更新流程
+## 6. 无损更新流程（网页自动一键更新 + 终端命令）
 
-当启动提示有新版本或维护者通知更新时：
+### 方式 A：网页端内置自动检测与「一键更新并重启」（推荐）
+1. Bridge 提供 `GET /api/system/update-status`（默认 10 分钟检查缓存，`?force=1` 强制检查）与 `POST /api/system/update`。
+2. 工作台顶栏检测到远端更新时会提示「发现工作台新版本」，首页「本地服务」卡片右上角也提供「检查更新」触发按钮。
+3. 点击「一键更新并重启」后，Bridge 会先校验当前由 `studio.mjs start` 拉起、Engine `GET /api/jobs` 无 `queued`/`running` 任务且 Git 跟踪区干净，再脱离启动独立进程执行 `node scripts/studio.mjs update --force-stop --restart --delay-ms 500`；界面、后台引擎/Bridge 与 `skills/h3` 一并升级并自动重启刷新，**严格不碰 `.env.local` 与 `STUDIO_ROOT`**。
 
+### 方式 B：AI 助手或终端手动更新
 1. 先询问用户或检查 `http://127.0.0.1:8199/api/jobs` 确认**没有正在运行中的生成任务**；
-2. 执行无损更新脚本：
-   - Windows：`.\scripts\update.ps1`
-   - macOS / Linux：`bash scripts/update.sh`
-   - 通用：`node scripts/studio.mjs update`
-3. 更新脚本只对本程序仓执行 `git pull --ff-only` 并在依赖变动时增量安装，**严格不碰 `.env.local`、不碰 `STUDIO_ROOT`、不覆盖任何已有项目或 `zhiqing-demo`**。
-4. 更新完成后重新运行启动脚本即可。
+2. 执行无损更新与自动重启命令（Windows 下由 `studio.mjs` 统一执行同样有效）：
+   - 通用（一步完成安全停止、拉取、依赖增量更新与重启）：`node scripts/studio.mjs update --force-stop --restart`
+   - 或先停止服务后再运行平台脚本：`.\scripts\update.ps1`（Windows）/ `bash scripts/update.sh`（macOS / Linux），完成后再运行启动脚本。
+3. 更新只对本程序仓执行 `git pull --ff-only` 并在依赖变动时增量安装，**严格不碰 `.env.local`、不碰 `STUDIO_ROOT`、不覆盖任何已有项目或 `zhiqing-demo`**。
 
 ---
 

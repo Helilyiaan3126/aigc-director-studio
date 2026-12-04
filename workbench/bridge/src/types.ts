@@ -393,3 +393,19 @@ export type BridgeHealth = {
         backup: RemoteEndpointHealth;
     };
 };
+
+export type SystemUpdateState = "idle" | "updating" | "succeeded" | "failed";
+
+export type SystemUpdateStatus = {
+    supported: boolean;
+    canAutoRestart: boolean;
+    state: SystemUpdateState;
+    phase?: string;
+    currentCommit: string | null;
+    remoteCommit: string | null;
+    hasUpdate: boolean;
+    checkedAt?: string;
+    updatedAt?: string;
+    message?: string;
+    checkError?: string;
+};

@@ -1,7 +1,7 @@
 import { create } from "zustand";
 
 import { studioApi } from "../api";
-import type { BridgeHealth, StudioProjectSummary } from "../types";
+import type { BridgeHealth, StudioProjectSummary, SystemUpdateStatus } from "../types";
 import { useEngineProfilesStore } from "./use-engine-profiles-store";
 
 type StudioStore = {
@@ -13,6 +13,11 @@ type StudioStore = {
     codexImageAvailable: boolean;
     remoteComfy: BridgeHealth["remoteComfy"] | null;
     probingRemote: boolean;
+    updateStatus: SystemUpdateStatus | null;
+    checkingUpdate: boolean;
+    updatingStudio: boolean;
+    updateActionError: string | null;
+    updateDismissedCommit: string | null;
     studioRoot: string;
     activeProjectId: string | null;
     projects: StudioProjectSummary[];
@@ -20,12 +25,16 @@ type StudioStore = {
     init: () => Promise<void>;
     refresh: () => Promise<void>;
     probeRemote: () => Promise<void>;
+    checkUpdate: (force?: boolean) => Promise<void>;
+    startUpdate: () => Promise<void>;
+    dismissUpdateNotice: () => void;
     switchProject: (projectId: string) => Promise<void>;
     createProject: (input: { projectId: string; title: string; summary?: string; aspect?: string }) => Promise<StudioProjectSummary>;
 };
 
 let pollTimer: number | null = null;
 let initPromise: Promise<void> | null = null;
+let initialUpdateChecked = false;
 
 export const useStudioStore = create<StudioStore>((set, get) => ({
     initialized: false,
@@ -36,6 +45,11 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     codexImageAvailable: false,
     remoteComfy: null,
     probingRemote: false,
+    updateStatus: null,
+    checkingUpdate: false,
+    updatingStudio: false,
+    updateActionError: null,
+    updateDismissedCommit: null,
     studioRoot: "",
     activeProjectId: null,
     projects: [],
@@ -79,6 +93,10 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
                 projects: list.projects,
                 error: null,
             });
+            if (health.ok && !initialUpdateChecked) {
+                initialUpdateChecked = true;
+                void get().checkUpdate(false);
+            }
             const profileState = useEngineProfilesStore.getState();
             const codexAvailable = Boolean(health.codexImageAvailable);
             if (health.ok && (health.engineHealthy || codexAvailable)) {
@@ -126,6 +144,125 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
         } finally {
             set({ probingRemote: false });
         }
+    },
+
+    checkUpdate: async (force = false) => {
+        if (get().checkingUpdate) return;
+        set({ checkingUpdate: true, updateActionError: null });
+        try {
+            const status = await studioApi.getSystemUpdateStatus({ force });
+            set({
+                updateStatus: status,
+                checkingUpdate: false,
+                ...(force ? { updateDismissedCommit: null } : {}),
+            });
+        } catch (err) {
+            set({
+                checkingUpdate: false,
+                ...(force
+                    ? {
+                          updateActionError:
+                              err instanceof Error ? err.message : "检查更新失败",
+                      }
+                    : {}),
+            });
+        }
+    },
+
+    dismissUpdateNotice: () => {
+        set((s) => ({
+            updateActionError: null,
+            updateDismissedCommit: s.updateStatus?.remoteCommit ?? s.updateDismissedCommit,
+            updateStatus:
+                s.updateStatus?.state === "failed"
+                    ? { ...s.updateStatus, state: "idle", message: undefined }
+                    : s.updateStatus,
+        }));
+    },
+
+    startUpdate: async () => {
+        if (get().updatingStudio) return;
+        const beforeCommit = get().updateStatus?.currentCommit ?? null;
+        set((s) => ({
+            updatingStudio: true,
+            updateActionError: null,
+            updateStatus: s.updateStatus
+                ? {
+                      ...s.updateStatus,
+                      state: "updating",
+                      phase: "starting",
+                      message: "正在检查任务并准备更新（界面与后台将一并升级，不删作品）...",
+                  }
+                : s.updateStatus,
+        }));
+        try {
+            const res = await studioApi.triggerSystemUpdate();
+            set({ updateStatus: res.status });
+        } catch (err) {
+            set({
+                updatingStudio: false,
+                updateActionError: err instanceof Error ? err.message : "启动更新失败",
+            });
+            return;
+        }
+
+        let sawOffline = false;
+        for (let i = 0; i < 90; i += 1) {
+            await new Promise((r) => setTimeout(r, 2000));
+            try {
+                const status = await studioApi.getSystemUpdateStatus({ force: false });
+                set({ updateStatus: status });
+                if (status.state === "failed") {
+                    set({
+                        updatingStudio: false,
+                        updateActionError:
+                            status.message || "更新失败，请查看 .studio-logs/update.log",
+                    });
+                    return;
+                }
+                if (
+                    status.state === "succeeded" ||
+                    (beforeCommit &&
+                        status.currentCommit &&
+                        status.currentCommit !== beforeCommit) ||
+                    (sawOffline && status.state === "idle")
+                ) {
+                    set({
+                        updateStatus: {
+                            ...status,
+                            state: "succeeded",
+                            message: "工作台已更新到最新版本，正在自动刷新页面...",
+                        },
+                    });
+                    await new Promise((r) => setTimeout(r, 400));
+                    if (typeof window !== "undefined") {
+                        window.location.reload();
+                    }
+                    return;
+                }
+            } catch {
+                sawOffline = true;
+                set((s) => ({
+                    updateStatus: {
+                        supported: true,
+                        canAutoRestart: true,
+                        ...(s.updateStatus || {}),
+                        state: "updating",
+                        phase: "restarting",
+                        currentCommit: s.updateStatus?.currentCommit ?? beforeCommit,
+                        remoteCommit: s.updateStatus?.remoteCommit ?? null,
+                        hasUpdate: true,
+                        message: "正在重启本地工作台（界面与后台将一并生效）...",
+                    },
+                }));
+            }
+        }
+
+        set({
+            updatingStudio: false,
+            updateActionError:
+                "更新重启等待超时，请手动刷新页面或查看 .studio-logs/update.log",
+        });
     },
 
     switchProject: async (projectId: string) => {

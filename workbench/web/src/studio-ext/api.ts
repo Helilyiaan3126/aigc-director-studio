@@ -8,6 +8,7 @@ import type {
     ProjectAsset,
     ShotBoardItem,
     StudioProjectSummary,
+    SystemUpdateStatus,
     VideoCard,
     WorkbenchAnnotation,
     WorkbenchAnnotationDetail,
@@ -91,6 +92,16 @@ export function getEngineImageJob(jobId: string, projectId?: string | null, sign
 export const studioApi = {
     getHealth: (opts?: { probeRemote?: boolean }) =>
         requestJson<BridgeHealth>(opts?.probeRemote ? "/api/health?probeRemote=1" : "/api/health"),
+
+    getSystemUpdateStatus: (opts?: { force?: boolean }) =>
+        requestJson<SystemUpdateStatus>(
+            opts?.force ? "/api/system/update-status?force=1" : "/api/system/update-status",
+        ),
+
+    triggerSystemUpdate: () =>
+        requestJson<{ ok: true; status: SystemUpdateStatus }>("/api/system/update", {
+            method: "POST",
+        }),
 
     listProjects: () => requestJson<{ activeProjectId: string | null; studioRoot: string; projects: StudioProjectSummary[] }>("/api/projects"),
 

@@ -53,6 +53,7 @@ import { createEngineClient, defaultEngineUrl, EngineClientError } from "./engin
 import { createEventBus } from "./events.ts";
 import { dispatchImage, getImageJob, resolveCachedImage, type ImageDispatch } from "./image-dispatch.ts";
 import { HttpError, resolveSafeInside } from "./fs-utils.ts";
+import { createSystemUpdater, type SystemUpdater } from "./system-update.ts";
 import {
     createProject,
     getProjectDir,
@@ -79,6 +80,8 @@ export type BridgeServerOptions = {
     port?: number;
     host?: string;
     codexEnv?: NodeJS.ProcessEnv;
+    repoRoot?: string;
+    systemUpdater?: SystemUpdater;
 };
 
 function setCorsHeaders(res: ServerResponse): void {
@@ -154,6 +157,12 @@ export function createBridgeServer(options: BridgeServerOptions) {
 
     const engineClient = createEngineClient(resolveEngineUrl);
     const eventBus = createEventBus();
+    const systemUpdater =
+        options.systemUpdater ??
+        createSystemUpdater({
+            repoRoot: options.repoRoot,
+            getEngineUrl: resolveEngineUrl,
+        });
 
     const remoteProbeCache: Partial<
         Record<"primary" | "backup", { url: string; reachable: boolean; checkedAt: string; ts: number }>
@@ -268,6 +277,17 @@ export function createBridgeServer(options: BridgeServerOptions) {
                 remoteComfy,
             };
             sendJson(res, 200, payload);
+            return;
+        }
+
+        // GET /api/system/update-status & POST /api/system/update
+        if (method === "GET" && pathname === "/api/system/update-status") {
+            const force = query.get("force") === "1" || query.get("force") === "true";
+            sendJson(res, 200, await systemUpdater.getStatus(force));
+            return;
+        }
+        if (method === "POST" && pathname === "/api/system/update") {
+            sendJson(res, 202, { ok: true, status: await systemUpdater.triggerUpdate() });
             return;
         }
 

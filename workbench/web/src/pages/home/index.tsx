@@ -57,6 +57,11 @@ export default function IndexPage() {
     const remoteComfy = useStudioStore((s) => s.remoteComfy);
     const probingRemote = useStudioStore((s) => s.probingRemote);
     const probeRemote = useStudioStore((s) => s.probeRemote);
+    const updateStatus = useStudioStore((s) => s.updateStatus);
+    const checkingUpdate = useStudioStore((s) => s.checkingUpdate);
+    const updatingStudio = useStudioStore((s) => s.updatingStudio);
+    const checkUpdate = useStudioStore((s) => s.checkUpdate);
+    const startUpdate = useStudioStore((s) => s.startUpdate);
     const activeProjectId = useStudioStore((s) => s.activeProjectId);
     const activeProject = useStudioStore(selectActiveProject);
     const refreshStudio = useStudioStore((s) => s.refresh);
@@ -282,7 +287,12 @@ export default function IndexPage() {
                             codexImageAvailable={codexImageAvailable}
                             remoteComfy={remoteComfy}
                             probingRemote={probingRemote}
+                            updateStatus={updateStatus}
+                            checkingUpdate={checkingUpdate}
+                            updatingStudio={updatingStudio}
                             onProbeRemote={() => void probeRemote()}
+                            onCheckUpdate={() => void checkUpdate(true)}
+                            onStartUpdate={() => void startUpdate()}
                         />
 
                         <section
@@ -504,7 +514,12 @@ function StudioStatusOverviewCard({
     codexImageAvailable,
     remoteComfy,
     probingRemote,
+    updateStatus,
+    checkingUpdate,
+    updatingStudio,
     onProbeRemote,
+    onCheckUpdate,
+    onStartUpdate,
 }: {
     isZh: boolean;
     bridgeOnline: boolean;
@@ -512,7 +527,12 @@ function StudioStatusOverviewCard({
     codexImageAvailable: boolean;
     remoteComfy: ReturnType<typeof useStudioStore.getState>["remoteComfy"];
     probingRemote: boolean;
+    updateStatus: ReturnType<typeof useStudioStore.getState>["updateStatus"];
+    checkingUpdate: boolean;
+    updatingStudio: boolean;
     onProbeRemote: () => void;
+    onCheckUpdate: () => void;
+    onStartUpdate: () => void;
 }) {
     const primary = remoteComfy?.primary;
     const backup = remoteComfy?.backup;
@@ -532,9 +552,17 @@ function StudioStatusOverviewCard({
         : engineHealthy
           ? (isZh ? "已就绪" : "Ready")
           : (isZh ? "引擎未启动" : "Engine offline");
+    const upToDateSuffix =
+        bridgeOnline &&
+        !updatingStudio &&
+        updateStatus?.checkedAt &&
+        !updateStatus.hasUpdate &&
+        !updateStatus.checkError
+            ? (isZh ? " · 已是最新" : " · Up to date")
+            : "";
     const localDesc = !bridgeOnline
         ? (isZh ? "请先启动本地工作台服务" : "Start local studio services first")
-        : (isZh ? "仅负责画布与任务调度，不占本地显存" : "Canvas & queue only; zero local VRAM");
+        : `${isZh ? "仅负责画布与任务调度，不占本地显存" : "Canvas & queue only; zero local VRAM"}${upToDateSuffix}`;
 
     const imageDot = !bridgeOnline
         ? "bg-stone-400 dark:bg-stone-500"
@@ -588,25 +616,54 @@ function StudioStatusOverviewCard({
     const remoteDesc = !bridgeOnline
         ? (isZh ? "连接工作台后可测云端显卡" : "Connect Bridge to check cloud GPU")
         : !anyConfigured
-          ? (isZh ? "拿到微信 6006 地址后写入 .env.local 即可出视频" : "Set remote ComfyUI URL in .env.local")
+          ? (isZh ? "拿到云端显卡网址写入 .env.local 即可出视频" : "Set remote ComfyUI URL in .env.local")
           : anyOffline
             ? `${slotText}${isZh ? "（若云端尚未开机属正常）" : " (normal if instance is stopped)"}`
             : slotText;
+
+    const showHasUpdateBtn = Boolean(bridgeOnline && updateStatus?.hasUpdate);
 
     return (
         <section
             aria-label={isZh ? "运行状态直览" : "Studio connection overview"}
             className="mb-8 grid grid-cols-1 divide-y divide-stone-200 rounded-xl border border-stone-200 bg-card md:grid-cols-3 md:divide-x md:divide-y-0 dark:divide-stone-800 dark:border-stone-800"
         >
-            <div className="px-4 py-3.5 sm:px-5">
-                <div className="text-xs font-medium text-stone-500 dark:text-stone-400">
-                    {isZh ? "本地服务" : "Local workbench"}
+            <div className="flex items-start justify-between gap-3 px-4 py-3.5 sm:px-5">
+                <div className="min-w-0">
+                    <div className="text-xs font-medium text-stone-500 dark:text-stone-400">
+                        {isZh ? "本地服务" : "Local workbench"}
+                    </div>
+                    <div className="mt-1 flex items-center gap-2 text-sm font-semibold text-stone-950 dark:text-stone-50">
+                        <span className={cn("inline-block size-2 shrink-0 rounded-full", localDot)} />
+                        <span>{localTitle}</span>
+                    </div>
+                    <p className="mt-1 text-xs leading-5 text-stone-500 dark:text-stone-400">{localDesc}</p>
                 </div>
-                <div className="mt-1 flex items-center gap-2 text-sm font-semibold text-stone-950 dark:text-stone-50">
-                    <span className={cn("inline-block size-2 shrink-0 rounded-full", localDot)} />
-                    <span>{localTitle}</span>
-                </div>
-                <p className="mt-1 text-xs leading-5 text-stone-500 dark:text-stone-400">{localDesc}</p>
+                {showHasUpdateBtn ? (
+                    <Button
+                        size="small"
+                        type="primary"
+                        className="shrink-0"
+                        loading={updatingStudio}
+                        onClick={() => {
+                            if (updateStatus?.canAutoRestart) onStartUpdate();
+                            else onCheckUpdate();
+                        }}
+                    >
+                        {isZh ? "有新版" : "Update"}
+                    </Button>
+                ) : (
+                    <Button
+                        size="small"
+                        className="shrink-0"
+                        icon={<RefreshCw className={cn("size-3", checkingUpdate && "animate-spin")} />}
+                        loading={checkingUpdate}
+                        disabled={!bridgeOnline || updatingStudio}
+                        onClick={onCheckUpdate}
+                    >
+                        {isZh ? "检查更新" : "Check update"}
+                    </Button>
+                )}
             </div>
 
             <div className="px-4 py-3.5 sm:px-5">

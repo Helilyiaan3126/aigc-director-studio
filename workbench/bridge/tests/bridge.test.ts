@@ -11,6 +11,7 @@ import {
     extractCodexThreadIdFromJsonl,
 } from "../src/codex-image.ts";
 import { createBridgeServer } from "../src/server.ts";
+import { createSystemUpdater } from "../src/system-update.ts";
 import type {
     BridgeHealth,
     CanvasDocument,
@@ -18,6 +19,7 @@ import type {
     ProjectAsset,
     ShotBoardItem,
     StudioProjectSummary,
+    SystemUpdateStatus,
     VideoCard,
 } from "../src/types.ts";
 
@@ -234,6 +236,11 @@ async function startFakeEngine(externalOutputDir: string) {
                 send(202, { ok: true, batch_id: batchId, job_id: jobId, status: "queued" });
                 return;
             }
+        }
+
+        if (method === "GET" && pathname === "/api/jobs") {
+            send(200, { jobs: Array.from(state.jobs.values()) });
+            return;
         }
 
         const jobMatch = /^\/api\/jobs\/([^/]+)$/.exec(pathname);
@@ -1590,6 +1597,116 @@ console.log(JSON.stringify({ type: "turn.completed" }));
             await bridge.stop();
             await fakeEngine.close();
             await new Promise<void>((resolve) => mockComfy.close(() => resolve()));
+            await fs.rm(tmpRoot, { recursive: true, force: true });
+        }
+    });
+
+    test("/api/system/update-status and POST /api/system/update enforce runtime, active-job, and clean-tree guards", async () => {
+        const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "studio-sys-update-"));
+        const studioRoot = path.join(tmpRoot, "studio");
+        const repoRoot = path.join(tmpRoot, "repo");
+        await fs.mkdir(path.join(studioRoot, "projects"), { recursive: true });
+        await fs.mkdir(path.join(repoRoot, "scripts"), { recursive: true });
+        await fs.mkdir(path.join(repoRoot, ".git"), { recursive: true });
+        await fs.writeFile(
+            path.join(studioRoot, "studio.json"),
+            JSON.stringify({ studio_root: studioRoot, active_project: null }),
+        );
+        await fs.writeFile(path.join(repoRoot, "scripts", "studio.mjs"), "// stub updater");
+
+        const fakeEngine = await startFakeEngine(path.join(tmpRoot, "ext"));
+        const headSha = "1111111111111111111111111111111111111111";
+        let remoteSha = "2222222222222222222222222222222222222222";
+        let dirtyTree = false;
+        let spawnCount = 0;
+
+        const updater = createSystemUpdater({
+            repoRoot,
+            getEngineUrl: async () => fakeEngine.url,
+            runGit: async (_cwd, args) => {
+                if (args[0] === "rev-parse") {
+                    return { ok: true, status: 0, stdout: headSha, stderr: "" };
+                }
+                if (args[0] === "ls-remote") {
+                    return { ok: true, status: 0, stdout: `${remoteSha}\trefs/heads/main`, stderr: "" };
+                }
+                if (args[0] === "diff") {
+                    return dirtyTree
+                        ? { ok: false, status: 1, stdout: "", stderr: "" }
+                        : { ok: true, status: 0, stdout: "", stderr: "" };
+                }
+                return { ok: false, status: 1, stdout: "", stderr: "unexpected git command" };
+            },
+            spawnUpdate: () => {
+                spawnCount += 1;
+            },
+        });
+
+        const bridge = createBridgeServer({
+            studioRoot,
+            port: 0,
+            host: "127.0.0.1",
+            engineUrl: fakeEngine.url,
+            repoRoot,
+            systemUpdater: updater,
+            codexEnv: { ...process.env, CODEX_IMAGE_ENABLED: "false" },
+        });
+        const info = await bridge.start();
+        try {
+            // 1. Update status shows hasUpdate=true and canAutoRestart=false before .studio-runtime.json exists
+            const s1 = await apiJson<SystemUpdateStatus>(info.url, "/api/system/update-status");
+            assert.equal(s1.status, 200);
+            assert.equal(s1.data.supported, true);
+            assert.equal(s1.data.hasUpdate, true);
+            assert.equal(s1.data.canAutoRestart, false);
+            assert.equal(s1.data.currentCommit, headSha);
+            assert.equal(s1.data.remoteCommit, remoteSha);
+
+            // 2. Trigger update returns 409 when canAutoRestart is false
+            const u1 = await apiJson<{ error: string }>(info.url, "/api/system/update", { method: "POST" });
+            assert.equal(u1.status, 409);
+            assert.equal(spawnCount, 0);
+
+            // 3. With runtime file present, active running job blocks update with 409
+            await fs.writeFile(path.join(repoRoot, ".studio-runtime.json"), JSON.stringify({ ports: [8199, 17373, 17372], processes: [] }));
+            fakeEngine.state.jobs.set("j_running", { job_id: "j_running", status: "running" });
+            const u2 = await apiJson<{ error: string }>(info.url, "/api/system/update", { method: "POST" });
+            assert.equal(u2.status, 409);
+            assert.match(u2.data.error, /正在生成/);
+            assert.equal(spawnCount, 0);
+
+            // 4. Dirty tracked git tree blocks update with 409 even after engine jobs finish
+            fakeEngine.state.jobs.set("j_running", { job_id: "j_running", status: "done" });
+            dirtyTree = true;
+            const u3 = await apiJson<{ error: string }>(info.url, "/api/system/update", { method: "POST" });
+            assert.equal(u3.status, 409);
+            assert.match(u3.data.error, /未提交修改/);
+            assert.equal(spawnCount, 0);
+
+            // 5. Idle engine + clean tree succeeds with 202, invokes spawnUpdate once, and writes updating status file
+            dirtyTree = false;
+            const u4 = await apiJson<{ ok: boolean; status: SystemUpdateStatus }>(info.url, "/api/system/update", {
+                method: "POST",
+            });
+            assert.equal(u4.status, 202);
+            assert.equal(u4.data.ok, true);
+            assert.equal(u4.data.status.state, "updating");
+            assert.equal(spawnCount, 1);
+
+            const diskStatus = JSON.parse(
+                await fs.readFile(path.join(repoRoot, ".studio-logs", "update-status.json"), "utf8"),
+            ) as { state: string; beforeCommit?: string };
+            assert.equal(diskStatus.state, "updating");
+            assert.equal(diskStatus.beforeCommit, headSha);
+
+            // 6. Status endpoint reflects updating state immediately without failing
+            remoteSha = headSha;
+            const s2 = await apiJson<SystemUpdateStatus>(info.url, "/api/system/update-status");
+            assert.equal(s2.status, 200);
+            assert.equal(s2.data.state, "updating");
+        } finally {
+            await bridge.stop();
+            await fakeEngine.close();
             await fs.rm(tmpRoot, { recursive: true, force: true });
         }
     });
