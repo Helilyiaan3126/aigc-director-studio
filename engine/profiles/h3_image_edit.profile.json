@@ -1,5 +1,6 @@
 {
   "id": "h3_image_edit",
+  "order": 70,
   "label": "云端 H3 参考改图（备用）",
   "backend": "remote_http",
   "mode": "image_edit",

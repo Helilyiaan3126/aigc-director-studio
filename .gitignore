@@ -32,6 +32,9 @@ workbench/canvas-agent/dist/
 # Large release zips (uploaded as GitHub Release assets, not tracked in Git)
 release-artifacts/
 
+# Local research notes & downloaded reference media (never commit)
+research/
+
 # OS noise
 .DS_Store
 Thumbs.db

@@ -24,9 +24,9 @@
 朋友电脑（Win / Mac，零权重、零 SSH）
 ├── 程序仓（本仓库，几 MB，可随时无损 git pull 更新）
 │   ├── workbench/     无限画布前端 (:17372) + Bridge (:17373，含 Codex 内置生图) + 7 工具 stdio MCP
-│   ├── engine/        H3 调度引擎 (:8199) + 首期 6 套主力云端工作流 + AutoDL 自动开机与空闲停表
+│   ├── engine/        H3 调度引擎 (:8199) + 7 套现役 U32/FL2VA/2K/生图工作流 + AutoDL 自动开关机 + 轻量预检
 │   ├── skills/h3/     唯一外发技能（V4 官方机械忠实版 + 按需导演物理调度附页 + 工作台联动）
-│   ├── scripts/       Win+Mac 跨平台启停/安装/一键无损更新并重启、MCP 注册与无 MCP CLI
+│   ├── scripts/       Win+Mac 跨平台启停/安装/一键无损更新、云端预检与增量补件、MCP 注册与无 MCP CLI
 │   └── .env.local     本地私密配置（仅存 AutoDL 密钥/实例 ID 或静态 URL，Git 忽略）
 │
 └── 独立创作目录（默认 ~/AIGC-Studio，更新程序绝不覆盖）

@@ -298,10 +298,10 @@ export function CanvasVideoCardPopover({
         if (!projectId) return;
         setCreating(true);
         try {
-            const defaultSchema = profiles.find((p) => p.id === "local_cobijada_768p") || profiles[0];
+            const defaultSchema = profiles.find((p) => p.id === "cloud_u32_768p") || profiles[0];
             const created = await createCard(projectId, {
                 title: initialPrompt.slice(0, 16) || "画布视频卡",
-                profileId: defaultSchema?.id || "local_cobijada_768p",
+                profileId: defaultSchema?.id || "cloud_u32_768p",
                 promptPrimary: initialPrompt,
                 promptZhNote: "",
                 slots: {},

@@ -6,7 +6,7 @@
       "weight_dtype": "default"
     },
     "_meta": {
-      "title": "Cobijada H3 Hybrid b25-49 INT8 (云端共享主底模)"
+      "title": "MiniMax H3 Cobijada 混合底模 INT8 (FL2VA+Ref2VA)"
     }
   },
   "11": {
@@ -115,13 +115,14 @@
     }
   },
   "20": {
-    "class_type": "MiniMaxH3ReferenceToVideo",
+    "class_type": "ki_MiniMaxH3ReferenceToVideo",
     "inputs": {
       "prompt": "__PROMPT__",
       "width": 1920,
       "height": 1088,
       "length": 192,
       "ref_image_size": "match",
+      "reference_fps": 24,
       "clip": [
         "17",
         0
@@ -172,7 +173,7 @@
       ]
     },
     "_meta": {
-      "title": "MiniMax H3 Ref2VA (1920x1088 1080P)"
+      "title": "ki MiniMax H3 Ref2VA (1920x1088 1080P)"
     }
   },
   "22": {

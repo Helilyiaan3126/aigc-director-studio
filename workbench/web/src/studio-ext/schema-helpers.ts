@@ -78,6 +78,34 @@ export function resolveCardSlotBindings(card: Pick<VideoCard, "slots" | "missing
     }));
 }
 
+const KEYFRAME_GUIDE_KEYS = new Set(["first_frame", "last_frame"]);
+
+export function partitionCardSlots(slots: ResolvedCardSlot[]): {
+    guideSlots: ResolvedCardSlot[];
+    refSlots: ResolvedCardSlot[];
+} {
+    const guideSlots = slots.filter((slot) => KEYFRAME_GUIDE_KEYS.has(slot.key));
+    const refSlots = slots.filter((slot) => !KEYFRAME_GUIDE_KEYS.has(slot.key));
+    if (guideSlots.length > 0 && refSlots.length > 0) {
+        return { guideSlots, refSlots };
+    }
+    return { guideSlots: [], refSlots: slots };
+}
+
+export function resolveVideoHandoffProfileId(
+    existingProfileId: string,
+    targetSlot: "first_frame" | "last_frame",
+    profiles: ProfileSchema[],
+    fallbackProfileId: string,
+): string {
+    if (existingProfileId === fallbackProfileId) return existingProfileId;
+    const schema = profiles.find((p) => p.id === existingProfileId);
+    if (schema?.slots.some((slot) => slot.key === targetSlot)) {
+        return existingProfileId;
+    }
+    return fallbackProfileId;
+}
+
 export function defaultParamsForSchema(schema?: ProfileSchema | null): Record<string, unknown> {
     if (!schema) return {};
     const out: Record<string, unknown> = {};

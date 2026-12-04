@@ -11,7 +11,7 @@ description: "MiniMax H3 官方机械忠实版提示词、按需导演物理参�
 |---|---|
 | 写特殊模式（`I2VA`/`FL2VA`/`L2VA`/`Hybrid`/静态生图改图）或查运镜/枚举全表 | [references/modes-and-tags.md](references/modes-and-tags.md) |
 | 拍复杂戏（多镜连拍、空间走位、180° 反打、打斗持械、近景微表情、返工修穿帮） | [references/director-craft.md](references/director-craft.md) |
-| 读写无限画布、处理批注、生图默认路由（Codex 优先）或查 4 主力模式 / 17 套配方 | [references/workbench-and-profiles.md](references/workbench-and-profiles.md) |
+| 读写无限画布、处理批注、生图默认路由（Codex 优先）或查 7 套启用主力 / 19 套配方 | [references/workbench-and-profiles.md](references/workbench-and-profiles.md) |
 
 默认使用中文撰写自然语言描述，协议规定的英文段名、任务类型、关系标记、对齐头行与 `<d>` 对白标签保持官方英文原样。
 
@@ -21,13 +21,13 @@ description: "MiniMax H3 官方机械忠实版提示词、按需导演物理参�
 
 只根据本次实际喂给模型的输入选一种官方结构，绝不自创中文分栏模板：
 
-### 1. 多模态参考视频（Ref2VA：`cobijada_480p` / `local_cobijada_768p` 等多图或音视频参考）
-多数角色+场景多图参考镜头走这一套，严格按以下 6 段顺序输出（不得改名、调换或合并；如折叠展开 `hybrid_cobijada_768p` 实验首帧+多参考混合写法见 [references/modes-and-tags.md](references/modes-and-tags.md)）：
+### 1. 多模态参考视频（Ref2VA：`cloud_u32_768p` / `cloud_u32_480p` / `cloud_u32_1080p` 等多图或可选首尾帧+多图参考）
+多数角色+场景多图参考镜头走这一套，严格按以下 6 段顺序输出（不得改名、调换或合并；U32 三档统一采用 Cobijada 混合底座，若额外绑定了可选 `first_frame` / `last_frame` 首尾帧锚定槽位，详细混合写法与 `summary` 前缀说明见 [references/modes-and-tags.md](references/modes-and-tags.md)）：
 
 ```text
 subject_definitions:
 <Subject 1> 是 <Picture 1> 中的...
-<Picture 2> 是...（仅当该图承担首帧/关键帧/尾帧/构图锚点时单列）
+<Picture 2> 是...（在 U32 仅将 image1..image9 排入 <Picture 1..N>；单独填入 first_frame / last_frame 槽位的首尾帧不占 <Picture N> 编号）
 
 summary:
 [reference generation] 一句话说清目标视频的主要主体、动作与参考关系。
@@ -72,9 +72,10 @@ non_diegetic_music:
 ## 二、标签、对白与篇幅的机械铁律
 
 1. **`<Picture N>` 与 `<Subject N>` 分工清晰、从头到尾点名**
-   - 底层多模态编码器按槽位顺序硬识别 `<Picture 1..N>`、`<Video 1..N>`、`<Audio 1..N>`；槽号必须与实际输入一一对应，绝不跳号，也绝不捏造没传入的参考图。
+   - 底层多模态编码器按 `image1..image9` 多图槽位顺序硬识别 `<Picture 1..N>`、`<Video 1..N>`、`<Audio 1..N>`；槽号必须与实际 `image1..N` 一一对应，绝不跳号，也绝不捏造没传入的参考图。
+   - **U32 可选首尾帧与 `<Picture N>` 严格分离**：在 `cloud_u32_480p` / `cloud_u32_768p` / `cloud_u32_1080p` 中，`first_frame` / `last_frame` 通过 `MiniMaxH3AddGuide(frame_idx=0/-1)` 锚定第 0 帧与末帧构图画风，**不会占用 `<Picture 1..N>` 编号**（严禁再把首尾帧重复塞进 `image1..N`）；留空首尾帧时自动退化为纯多参。仅当某张图放进 `image1..N` 本身并承担首帧/尾帧职责（或旧 `FL2VA` 双图）时才按 `<Picture N>` 点名。
    - 在 `subject_definitions` 里先声明 `<Subject N>` 来自哪张 `<Picture N>`（只用 1 句定清身份与关键服饰特征，不抄长篇外貌清单）。
-   - 如果某张图本身就是第 0 秒首帧、关键帧或尾帧锚点，单列 `<Picture N>` 说明它对齐哪个镜头与时刻；`FL2VA` 首尾帧模式在 `integrated_multimodal_description` 开场与落地收尾处必须再次明确点名 `Picture 1` 和 `Picture 2`。
+   - `FL2VA` 首尾帧模式在 `integrated_multimodal_description` 开场与落地收尾处必须再次明确点名 `Picture 1` 和 `Picture 2`。
    - **正文时间轴（`detailed_description`）每一拍都要持续用 `<Subject N>` / `<Picture N>` 点名**，不能只在开头绑定、正文里漏掉标签。
 2. **对白和歌词必须用 `<d>` 专用标签 + 稳定说话人编号**
    - 统一写法：`<Subject 1>（S1）用急促压低的声音说：<d>[Chinese] 别出声，快进来。</d>`
@@ -95,7 +96,7 @@ non_diegetic_music:
 2. **时间轴不堆细碎摩擦噪词**：不要在 `detailed_description` / `integrated_multimodal_description` 里堆“沙沙声、衣料摩擦、细微脚步蹭地、空气底噪、吞咽声、微弱喘息声”等高频杂音词（8 步加速模型极易把它们糊成持续白噪）。时间轴里只留清晰的对白和关键大实声，其余收口到 `overall_soundscape`；无涉水剧情时避免出现“水/潮湿/波浪/回音”字眼；不需要配乐时 `non_diegetic_music` 直接写 `N/A`。
 3. **禁用静止锁死词与加速模型慢动作词**：
    - 不要写“构图纹丝不动”“冷寂停顿”“静止定格”“画面定住”或机械化的“静默停顿 0.7 秒”（在 2D 动画语料上极易诱发 6fps 幻灯片定格感）；机位和主体动作应保持自然的持续动态。
-   - 在开启速度控制滑块的 8 步多图参考工作流（`cobijada_480p`、`local_cobijada_768p`）中，**编译器会硬拦截**`慢动作 / slow motion / slow-motion / slowmo`（连“绝无慢动作”也不要写）；在 `fl2va_8step` 这类 8 步加速工作流中同样不要写“慢动作 / 升格”。
+   - 主力 U32 工作流（`cloud_u32_480p` / `cloud_u32_768p` / `cloud_u32_1080p`）已移除 `speed_slider`；在传统 8 步速度滑块分支（如 `cobijada_480p`、`local_cobijada_768p`）中**编译器仍会硬拦截**`慢动作 / slow motion / slow-motion / slowmo`。所有 8 步 / 11 步加速视频工作流均不要主动写“慢动作 / 升格”。
 4. **画风只跟当前项目和参考图走，护栏分层保留**：
    - 绝不套用其他项目的旧画风模板，只按本次参考图和用户口述写清可见画风质感（如二维赛璐璐动画、写实电影质感等）。
    - 画面里的物理状态用正向描写（如“后背衣料平整贴墙”替代“背后没有书包”），但**系统防偷跑护栏必须明文写清**：
@@ -141,7 +142,7 @@ N/A
 
 ## 六、AIGC 工作台画布与批注联动
 
-当用户让你看画布、改镜头卡、处理批注，或把生图送进视频卡渲染时，按以下顺序操作（详细接口、Codex 生图优先策略与 4 主力模式 / 17 套配方选型见 [references/workbench-and-profiles.md](references/workbench-and-profiles.md)）：
+当用户让你看画布、改镜头卡、处理批注，或把生图送进视频卡渲染时，按以下顺序操作（详细接口、Codex 生图优先策略与 7 套启用主力 / 19 套配方选型见 [references/workbench-and-profiles.md](references/workbench-and-profiles.md)）：
 
 1. **优先走标准 stdio MCP 工具**（若当前客户端无 MCP，改用仓库自带 `node scripts/workbench-cli.mjs ...` 调本地 Bridge `http://127.0.0.1:17373`）。
 2. **先看摘要，不倾倒整张画布**：调用 `workbench_get_digest` 获取当前画布概览、待处理批注和关联镜头卡。

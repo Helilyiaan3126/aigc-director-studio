@@ -10,10 +10,10 @@ import {parseArgs} from 'node:util';
 import {repo,local,template,env,win,userRoot,run,python,inspectPython,maskRemoteHost,archive} from './shared.mjs';
 
 const [command,...args]=process.argv.slice(2);
-const options=Object.fromEntries(['demo-zip','zip','primary','backup','token','autodl-token','autodl-primary','autodl-backup','idle-minutes','delay-ms'].map(k=>[k,{type:'string'}]));
-for(const k of ['skip-demo','force-stop','restart','help']) options[k]={type:'boolean'};
+const options=Object.fromEntries(['demo-zip','zip','primary','backup','token','autodl-token','autodl-primary','autodl-backup','idle-minutes','delay-ms','url'].map(k=>[k,{type:'string'}]));
+for(const k of ['skip-demo','force-stop','restart','help','all','json']) options[k]={type:'boolean'};
 const {values:v}=parseArgs({args,options});
-const usage='studio.mjs doctor | setup [--demo-zip PATH | --skip-demo] | start | stop | status | health | update [--force-stop] [--restart] [--delay-ms MS] | download-demo [--zip PATH] | set-remote [--autodl-token TOK --autodl-primary UUID] [--autodl-backup UUID] [--idle-minutes N] [--primary URL] [--backup URL] [--token TOKEN]';
+const usage='studio.mjs doctor | setup [--demo-zip PATH | --skip-demo] | start | stop | status | health | check-workflow [profile|api.json ...] [--all] [--json] | update [--force-stop] [--restart] [--delay-ms MS] | download-demo [--zip PATH] | set-remote [--autodl-token TOK --autodl-primary UUID] [--autodl-backup UUID] [--idle-minutes N] [--primary URL] [--backup URL] [--token TOKEN]';
 const p=(...a)=>path.join(repo,...a);
 const runtime=p('.studio-runtime.json');
 const updateStatusPath=p('.studio-logs','update-status.json');
@@ -394,9 +394,18 @@ async function doctor() {
     console.log('\n体检通过，可继续运行 setup 安装依赖或 start 启动工作台。');
   }
 }
+function checkWorkflow() {
+  const pyArgs=[p('engine','src','cloud_preflight.py'),...args];
+  const r=fs.existsSync(venv)
+    ? spawnSync(venv,pyArgs,{cwd:repo,env,stdio:'inherit',windowsHide:true})
+    : (()=>{const [cmd,...base]=python();return spawnSync(cmd,[...base,...pyArgs],{cwd:repo,env,stdio:'inherit',windowsHide:true});})();
+  if(r.error) throw r.error;
+  process.exitCode=r.status??1;
+}
 async function main(){
   if(!command||command==='--help'||v.help) return console.log(usage);
   if(command==='doctor') return doctor();
+  if(command==='check-workflow') return checkWorkflow();
   if(Number(process.versions.node.split('.')[0])<22) throw Error('需要 Node >=22');
   const root=userRoot();
   const readState=()=>JSON.parse(fs.readFileSync(runtime,'utf8'));

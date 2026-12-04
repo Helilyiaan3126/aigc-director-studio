@@ -85,6 +85,7 @@ export type ProfileSchema = {
     fps: number;
     uses_speed_slider: boolean;
     max_refs?: number;
+    supports_keyframe_guides?: boolean;
     default_duration_sec?: number;
     default_upscale_2k?: boolean;
     presets: Record<string, string>;

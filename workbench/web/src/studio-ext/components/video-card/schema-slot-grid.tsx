@@ -3,7 +3,7 @@ import { AlertTriangle, Film, FolderOpen, Image as ImageIcon, Music, Trash2, Upl
 import { App, Button, Empty, Input, Modal, Tag, Tooltip } from "antd";
 
 import { projectFileUrl } from "@/studio-ext/api";
-import { resolveCardSlotBindings, type ResolvedCardSlot } from "@/studio-ext/schema-helpers";
+import { partitionCardSlots, resolveCardSlotBindings, type ResolvedCardSlot } from "@/studio-ext/schema-helpers";
 import { useProjectAssetsStore } from "@/studio-ext/stores/use-project-assets-store";
 import type { ProfileSchema, ProfileSlotSchema, ProjectAsset } from "@/studio-ext/types";
 
@@ -148,104 +148,130 @@ export function SchemaSlotGrid({
         ) : null;
     }
 
-    return (
-        <div className="space-y-2">
+    const { guideSlots, refSlots } = partitionCardSlots(resolvedSlots);
+    const gridClassFor = (count: number) =>
+        compact
+            ? "grid grid-cols-2 gap-2"
+            : count === 1
+              ? "grid grid-cols-1 gap-3"
+              : "grid grid-cols-1 gap-3 sm:grid-cols-2";
+
+    const renderSlotCard = (slot: ResolvedCardSlot) => {
+        const isGuideSlot = slot.key === "first_frame" || slot.key === "last_frame";
+        return (
             <div
-                className={
-                    compact
-                        ? "grid grid-cols-2 gap-2"
-                        : resolvedSlots.length === 1
-                          ? "grid grid-cols-1 gap-3"
-                          : "grid grid-cols-1 gap-3 sm:grid-cols-2"
+                key={slot.key}
+                data-annotatable="card_slot"
+                data-card-id={cardId || ""}
+                data-slot-key={slot.key}
+                data-annotatable-title={slot.label}
+                data-asset-relpath={slot.boundRelPath || ""}
+                data-image-src={
+                    slot.boundRelPath && slot.mediaType === "image"
+                        ? projectFileUrl(projectId, slot.boundRelPath)
+                        : ""
                 }
+                className={`flex flex-col justify-between rounded-lg border p-2.5 transition-colors ${
+                    slot.missingOnDisk
+                        ? "border-red-400 bg-red-50/40 dark:border-red-800 dark:bg-red-950/20"
+                        : isGuideSlot && guideSlots.length > 0
+                          ? "border-cyan-200 bg-cyan-50/35 dark:border-cyan-900/70 dark:bg-cyan-950/20"
+                          : "border-stone-200 bg-stone-50/50 dark:border-stone-800 dark:bg-stone-900/40"
+                }`}
             >
-                {resolvedSlots.map((slot) => (
-                    <div
-                        key={slot.key}
-                        data-annotatable="card_slot"
-                        data-card-id={cardId || ""}
-                        data-slot-key={slot.key}
-                        data-annotatable-title={slot.label}
-                        data-asset-relpath={slot.boundRelPath || ""}
-                        data-image-src={
-                            slot.boundRelPath && slot.mediaType === "image"
-                                ? projectFileUrl(projectId, slot.boundRelPath)
-                                : ""
-                        }
-                        className={`flex flex-col justify-between rounded-lg border p-2.5 transition-colors ${
-                            slot.missingOnDisk
-                                ? "border-red-400 bg-red-50/40 dark:border-red-800 dark:bg-red-950/20"
-                                : "border-stone-200 bg-stone-50/50 dark:border-stone-800 dark:bg-stone-900/40"
-                        }`}
-                    >
-                        <div className="mb-2 flex items-center justify-between gap-1.5">
-                            <div className="flex min-w-0 items-center gap-1.5">
-                                <SlotMediaIcon mediaType={slot.mediaType} />
-                                <span className="truncate text-xs font-medium">{slot.label}</span>
-                            </div>
-                            <div className="flex shrink-0 items-center gap-1">
-                                <Tag className="!m-0 !px-1.5 !text-[10px]" color="default">
-                                    {MEDIA_LABEL[slot.mediaType]}
-                                </Tag>
-                                <Tag className="!m-0 !px-1.5 !text-[10px]" color={slot.required ? "orange" : "default"}>
-                                    {slot.required ? "必填" : "可选"}
-                                </Tag>
-                                {slot.missingOnDisk ? (
-                                    <Tag className="!m-0 !px-1.5 !text-[10px]" color="error" icon={<AlertTriangle className="inline size-2.5 mr-0.5" />}>
-                                        上游缺失
-                                    </Tag>
-                                ) : null}
-                            </div>
-                        </div>
+                <div className="mb-2 flex items-center justify-between gap-1.5">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                        <SlotMediaIcon mediaType={slot.mediaType} />
+                        <span className="truncate text-xs font-medium">{slot.label}</span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                        {isGuideSlot && guideSlots.length > 0 ? (
+                            <Tag className="!m-0 !px-1.5 !text-[10px]" color="cyan">
+                                首尾帧锚定
+                            </Tag>
+                        ) : null}
+                        <Tag className="!m-0 !px-1.5 !text-[10px]" color="default">
+                            {MEDIA_LABEL[slot.mediaType]}
+                        </Tag>
+                        <Tag className="!m-0 !px-1.5 !text-[10px]" color={slot.required ? "orange" : "default"}>
+                            {slot.required ? "必填" : "可选"}
+                        </Tag>
+                        {slot.missingOnDisk ? (
+                            <Tag className="!m-0 !px-1.5 !text-[10px]" color="error" icon={<AlertTriangle className="inline size-2.5 mr-0.5" />}>
+                                上游缺失
+                            </Tag>
+                        ) : null}
+                    </div>
+                </div>
 
-                        {slot.boundRelPath ? (
-                            <div className="mb-2 flex items-center gap-2 rounded-md border border-stone-200 bg-background/80 p-1.5 dark:border-stone-800">
-                                <SlotPreviewThumb projectId={projectId} relPath={slot.boundRelPath} mediaType={slot.mediaType} missing={slot.missingOnDisk} compact={compact} />
-                                <div className="min-w-0 flex-1">
-                                    <Tooltip title={slot.boundRelPath}>
-                                        <div className="truncate text-xs font-medium">{slot.boundRelPath.split("/").pop()}</div>
-                                    </Tooltip>
-                                    <div className="truncate text-[10px] text-stone-500 dark:text-stone-400">{slot.boundRelPath}</div>
-                                </div>
-                            </div>
-                        ) : (
-                            <div
-                                className={`mb-2 flex items-center justify-center rounded-md border border-dashed border-stone-300 text-xs text-stone-400 dark:border-stone-700 ${
-                                    compact ? "h-11" : "h-16"
-                                }`}
-                            >
-                                {slot.description || `未绑定${MEDIA_LABEL[slot.mediaType]}`}
-                            </div>
-                        )}
-
-                        <div className="flex flex-wrap items-center gap-1.5">
-                            <Button
-                                size="small"
-                                icon={<FolderOpen className="size-3" />}
-                                onClick={() => {
-                                    setSearchText("");
-                                    setPickerSlot(slot);
-                                    if (projectId) void loadAssets(projectId);
-                                }}
-                            >
-                                从项目选
-                            </Button>
-                            <Button
-                                size="small"
-                                icon={<Upload className="size-3" />}
-                                loading={uploadingKey === slot.key}
-                                onClick={() => triggerUpload(slot)}
-                            >
-                                上传到项目
-                            </Button>
-                            {slot.boundRelPath ? (
-                                <Button size="small" type="text" danger icon={<Trash2 className="size-3" />} onClick={() => clearSlot(slot.key)}>
-                                    清空
-                                </Button>
-                            ) : null}
+                {slot.boundRelPath ? (
+                    <div className="mb-2 flex items-center gap-2 rounded-md border border-stone-200 bg-background/80 p-1.5 dark:border-stone-800">
+                        <SlotPreviewThumb projectId={projectId} relPath={slot.boundRelPath} mediaType={slot.mediaType} missing={slot.missingOnDisk} compact={compact} />
+                        <div className="min-w-0 flex-1">
+                            <Tooltip title={slot.boundRelPath}>
+                                <div className="truncate text-xs font-medium">{slot.boundRelPath.split("/").pop()}</div>
+                            </Tooltip>
+                            <div className="truncate text-[10px] text-stone-500 dark:text-stone-400">{slot.boundRelPath}</div>
                         </div>
                     </div>
-                ))}
+                ) : (
+                    <div
+                        className={`mb-2 flex items-center justify-center rounded-md border border-dashed border-stone-300 px-2 text-center text-xs text-stone-400 dark:border-stone-700 ${
+                            compact ? "h-11" : "h-16"
+                        }`}
+                    >
+                        {slot.description || `未绑定${MEDIA_LABEL[slot.mediaType]}`}
+                    </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                    <Button
+                        size="small"
+                        icon={<FolderOpen className="size-3" />}
+                        onClick={() => {
+                            setSearchText("");
+                            setPickerSlot(slot);
+                            if (projectId) void loadAssets(projectId);
+                        }}
+                    >
+                        从项目选
+                    </Button>
+                    <Button
+                        size="small"
+                        icon={<Upload className="size-3" />}
+                        loading={uploadingKey === slot.key}
+                        onClick={() => triggerUpload(slot)}
+                    >
+                        上传到项目
+                    </Button>
+                    {slot.boundRelPath ? (
+                        <Button size="small" type="text" danger icon={<Trash2 className="size-3" />} onClick={() => clearSlot(slot.key)}>
+                            清空
+                        </Button>
+                    ) : null}
+                </div>
+            </div>
+        );
+    };
+
+    return (
+        <div className="space-y-3">
+            {guideSlots.length > 0 ? (
+                <div className="space-y-1.5 rounded-xl border border-cyan-200/80 bg-cyan-50/20 p-2.5 dark:border-cyan-900/50 dark:bg-cyan-950/10">
+                    <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] font-medium text-cyan-800 dark:text-cyan-300">
+                        <span>首尾帧锚定（可选 · 锁构图与画风，不占 &lt;Picture N&gt; 编号，留空退化为纯多参）</span>
+                    </div>
+                    <div className={gridClassFor(guideSlots.length)}>{guideSlots.map(renderSlotCard)}</div>
+                </div>
+            ) : null}
+
+            <div className="space-y-1.5">
+                {guideSlots.length > 0 ? (
+                    <div className="text-[11px] font-medium text-stone-600 dark:text-stone-400">
+                        多图参考槽位（&lt;Picture 1..N&gt; · 锁角色脸与设定）
+                    </div>
+                ) : null}
+                <div className={gridClassFor(refSlots.length)}>{refSlots.map(renderSlotCard)}</div>
             </div>
 
             <input

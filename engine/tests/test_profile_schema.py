@@ -20,6 +20,7 @@ SRC_DIR = ENGINE_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+import cloud_preflight
 import compiler
 import review_store
 import server
@@ -154,20 +155,23 @@ class ProfileSchemaTests(unittest.TestCase):
     def test_builtin_profiles_schema_completeness_and_backward_compat(self) -> None:
         enabled_profiles = compiler.list_profiles(self._orig_profiles_dir)
         self.assertEqual(
-            {p["id"] for p in enabled_profiles},
-            {
-                "cobijada_480p",
-                "local_cobijada_768p",
+            [p["id"] for p in enabled_profiles],
+            [
+                "cloud_u32_768p",
+                "cloud_u32_480p",
+                "cloud_u32_1080p",
                 "fl2va_8step",
                 "relayvsr_2k",
                 "h3_image_t2i",
                 "h3_image_edit",
-            },
+            ],
         )
         profiles = compiler.list_profiles(self._orig_profiles_dir, include_disabled=True)
         by_id = {p["id"]: p for p in profiles}
 
         expected_ids = {
+            "cloud_u32_480p",
+            "cloud_u32_768p",
             "cobijada_480p",
             "local_cobijada_768p",
             "cloud_u32_1080p",
@@ -199,6 +203,7 @@ class ProfileSchemaTests(unittest.TestCase):
         image = str(self._make_dummy_png("profile.png"))
         video = self.tmp_assets / "profile.mp4"
         video.write_bytes(b"dummy video")
+        compiled_by_id: dict[str, dict[str, Any]] = {}
         for pid in expected_ids:
             with self.subTest(profile=pid):
                 p = by_id[pid]
@@ -207,12 +212,16 @@ class ProfileSchemaTests(unittest.TestCase):
                 for k, v in p["presets"].items():
                     self.assertRegex(v, r"^\d+x\d+$", f"{pid} preset {k}={v}")
                 required = {slot["key"] for slot in p["slots"] if slot["required"]}
+                refs_payload = {key: image for key in required - {"input_video"}}
+                if p["mode"] == "ref2va" and not refs_payload:
+                    refs_payload = {"image1": image}
                 shot = compiler.compile_shot({
                     "project_id": "test", "shot_id": pid, "profile": pid,
                     "output_dir": str(self.tmp_out), "prompt_zh": "柔光",
-                    "refs": {key: image for key in required - {"input_video"}},
+                    "refs": refs_payload,
                     "input_video": str(video),
                 }, profiles_dir=self._orig_profiles_dir)
+                compiled_by_id[pid] = shot
                 self.assertEqual(shot["mode"], p["mode"])
                 self.assertEqual(shot["backend"], "remote_http")
                 graph = shot["graph"]
@@ -221,28 +230,62 @@ class ProfileSchemaTests(unittest.TestCase):
                         if isinstance(value, list) and len(value) == 2 and isinstance(value[0], str):
                             self.assertIn(value[0], graph)
 
-        for p in by_id.values():
+        cloud_u32_ids = {"cloud_u32_480p", "cloud_u32_768p", "cloud_u32_1080p"}
+        expected_u32_ref_defaults = {
+            "cloud_u32_480p": "match",
+            "cloud_u32_768p": "1.6",
+            "cloud_u32_1080p": "match",
+        }
+        for pid, p in by_id.items():
             if p["mode"] == "ref2va":
                 ref_size_param = next(pm for pm in p["params"] if pm["key"] == "ref_image_size")
-                self.assertEqual(ref_size_param["options"], ["match", "max"])
-                self.assertEqual(ref_size_param["default"], "match")
                 self.assertNotIn("original", ref_size_param["options"])
+                if pid in cloud_u32_ids:
+                    self.assertTrue(p["supports_keyframe_guides"])
+                    self.assertEqual([s["key"] for s in p["slots"][:3]], ["first_frame", "last_frame", "image1"])
+                    self.assertFalse(p["slots"][0]["required"])
+                    self.assertEqual(ref_size_param["options"], ["match", "1.5", "1.6", "1.8", "max"])
+                    self.assertEqual(ref_size_param["default"], expected_u32_ref_defaults[pid])
+                    g = compiled_by_id[pid]["graph"]
+                    self.assertEqual(
+                        g["10"]["inputs"]["unet_name"],
+                        "Cobijada_H3_Hybrid_Uncensored_pruned_hybrid_int8_convrot_pruned.safetensors",
+                    )
+                    self.assertEqual(g["20"]["class_type"], "ki_MiniMaxH3ReferenceToVideo")
+                    self.assertEqual(g["20"]["inputs"]["ref_image_size"], expected_u32_ref_defaults[pid])
+                    self.assertEqual(g["20"]["inputs"]["reference_fps"], 24)
+                else:
+                    self.assertEqual(ref_size_param["options"], ["match", "max"])
+                    self.assertEqual(ref_size_param["default"], "match")
 
-        # Verify slot/param/hint specifics for each kind/mode
+        u32_480 = compiled_by_id["cloud_u32_480p"]
+        self.assertEqual(by_id["cloud_u32_480p"]["steps"], 9)
+        self.assertFalse(by_id["cloud_u32_480p"]["default_upscale_2k"])
+        self.assertEqual(u32_480["graph"]["24"]["inputs"]["steps"], 8)
+        self.assertEqual(u32_480["graph"]["26"]["inputs"]["transition_step"], 9)
+        self.assertEqual(u32_480["graph"]["26"]["inputs"]["lowres_scale"], 1.0)
+        self.assertEqual(u32_480["graph"]["14"]["inputs"]["end_percent"], 0.85)
+
+        u32_768 = compiled_by_id["cloud_u32_768p"]
+        self.assertEqual(by_id["cloud_u32_768p"]["steps"], 11)
+        self.assertFalse(by_id["cloud_u32_768p"]["default_upscale_2k"])
+        self.assertEqual(u32_768["graph"]["26"]["inputs"]["transition_step"], 5)
+        self.assertEqual(u32_768["graph"]["26"]["inputs"]["lowres_scale"], 0.6)
+        self.assertEqual(u32_768["graph"]["14"]["inputs"]["end_percent"], 0.85)
+
+        cloud = by_id["cloud_u32_1080p"]
+        self.assertEqual(cloud["steps"], 11)
+        self.assertTrue(cloud["default_upscale_2k"])
+        self.assertEqual(compiled_by_id["cloud_u32_1080p"]["graph"]["26"]["inputs"]["transition_step"], 6)
+        self.assertEqual(compiled_by_id["cloud_u32_1080p"]["graph"]["26"]["inputs"]["lowres_scale"], 0.5)
+        self.assertEqual(compiled_by_id["cloud_u32_1080p"]["graph"]["14"]["inputs"]["end_percent"], 0.9)
+        self.assertIn("upscale_2k", {pm["key"] for pm in cloud["params"]})
+
+        # Legacy cobijada profile remains compilable when explicitly requested
         cobi = by_id["local_cobijada_768p"]
         self.assertEqual(cobi["kind"], "video")
         self.assertEqual(len(cobi["slots"]), 9)
-        self.assertTrue(cobi["slots"][0]["required"])
-        self.assertEqual(cobi["slots"][0]["key"], "image1")
-        self.assertEqual(cobi["slots"][8]["key"], "image9")
-        self.assertFalse(cobi["slots"][1]["required"])
-        self.assertIn("ref_image_size", {pm["key"] for pm in cobi["params"]})
-        self.assertEqual(cobi["hints"]["frameGrid"], "17k+5")
         self.assertIn("慢动作", cobi["hints"]["forbiddenPhrases"])
-
-        cloud = by_id["cloud_u32_1080p"]
-        self.assertTrue(cloud["default_upscale_2k"])
-        self.assertIn("upscale_2k", {pm["key"] for pm in cloud["params"]})
 
         fl2va = by_id["fl2va_8step"]
         self.assertEqual(fl2va["max_refs"], 2)
@@ -254,6 +297,7 @@ class ProfileSchemaTests(unittest.TestCase):
 
         upscale = by_id["relayvsr_2k"]
         self.assertEqual(upscale["kind"], "upscale")
+        self.assertEqual(upscale["presets"], {"16:9": "2560x1440", "9:16": "1440x2560", "1:1": "1920x1920"})
         self.assertEqual(len(upscale["slots"]), 1)
         self.assertEqual(upscale["slots"][0]["key"], "input_video")
         self.assertEqual(upscale["slots"][0]["mediaType"], "video")
@@ -273,7 +317,7 @@ class ProfileSchemaTests(unittest.TestCase):
 
     def test_cobijada_480p_and_h3_image_int8_alignment(self) -> None:
         first = str(self._make_dummy_png("ref480.png"))
-        cobi_profiles = compiler.load_profiles(self._orig_profiles_dir)
+        cobi_profiles = compiler.load_profiles(self._orig_profiles_dir, include_disabled=True)
         self.assertEqual(
             compiler.resolve_dimensions(cobi_profiles["cobijada_480p"], aspect="16:9"),
             (864, 480),
@@ -594,7 +638,7 @@ class ProfileSchemaTests(unittest.TestCase):
         self.assertEqual(shot["prompt_exec"], "柔光")
         self.assertEqual(shot["graph"]["32"]["inputs"]["width"], 1040)
         with self.assertRaisesRegex(compiler.CompileError, "32 的倍数"):
-            compiler.resolve_dimensions(compiler.load_profiles()["local_cobijada_768p"], width=1040, height=784)
+            compiler.resolve_dimensions(compiler.load_profiles()["cloud_u32_768p"], width=1040, height=784)
         first = str(self._make_dummy_png("first.png"))
         relay = dict(spec, profile="krea2_relay_i2i", refs={"image1": first},
                      style_lora="krea2_retroanime.safetensors", lora_strength=0.55)
@@ -812,6 +856,176 @@ class ProfileSchemaTests(unittest.TestCase):
             self.assertTrue(run_res["ok"])
             self.assertEqual(run_res["batch_id"], batch_id)
             mock_enqueue.assert_called_once_with(run_res["job_id"])
+
+    def test_u32_default_routing_overrides_square_upscale_and_preflight(self) -> None:
+        first = str(self._make_dummy_png("u32_first.png"))
+
+        # 1. Default profile omitted -> resolves to cloud_u32_768p with ref_image_size="1.6"
+        default_shot = compiler.compile_shot({
+            "project_id": "proj_u32",
+            "shot_id": "s_default",
+            "refs": {"image1": first},
+            "prompt_zh": "主角推门走进老屋。",
+            "output_dir": str(self.tmp_out),
+        }, profiles_dir=self._orig_profiles_dir)
+        self.assertEqual(default_shot["profile"], "cloud_u32_768p")
+        self.assertEqual((default_shot["width"], default_shot["height"]), (1344, 768))
+        self.assertEqual(default_shot["graph"]["20"]["class_type"], "ki_MiniMaxH3ReferenceToVideo")
+        self.assertEqual(default_shot["graph"]["20"]["inputs"]["ref_image_size"], "1.6")
+        self.assertEqual(default_shot["graph"]["20"]["inputs"]["reference_fps"], 24)
+        self.assertEqual(
+            default_shot["graph"]["10"]["inputs"]["unet_name"],
+            "Cobijada_H3_Hybrid_Uncensored_pruned_hybrid_int8_convrot_pruned.safetensors",
+        )
+
+        # 2. 1:1 square upscale_2k -> preserves 1:1 (1920x1920), no 2560x1440 stretch
+        sq_shot = self._compile_profile(
+            "cloud_u32_768p",
+            refs={"image1": first},
+            aspect="1:1",
+            upscale_2k=True,
+            ref_image_size="1.5",
+        )
+        self.assertEqual((sq_shot["width"], sq_shot["height"]), (1024, 1024))
+        self.assertEqual(sq_shot["graph"]["20"]["inputs"]["ref_image_size"], "1.5")
+        self.assertEqual(sq_shot["graph"]["relay_12"]["inputs"]["width"], 1920)
+        self.assertEqual(sq_shot["graph"]["relay_12"]["inputs"]["height"], 1920)
+
+        # 3. Lightweight U32 tuning overrides (motion_repair_strength=0 prunes node 15 & rewires 24/26)
+        tuned = self._compile_profile(
+            "cloud_u32_768p",
+            refs={"image1": first},
+            motion_repair_strength=0,
+            lowres_scale=1.0,
+            transition_step=11,
+            unet_model="minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+        )
+        tg = tuned["graph"]
+        self.assertNotIn("15", tg)
+        self.assertEqual(tg["24"]["inputs"]["model"], ["14", 0])
+        self.assertEqual(tg["26"]["inputs"]["model"], ["14", 0])
+        self.assertEqual(tg["26"]["inputs"]["lowres_scale"], 1.0)
+        self.assertEqual(tg["26"]["inputs"]["transition_step"], 11)
+        self.assertEqual(
+            tg["10"]["inputs"]["unet_name"],
+            "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+        )
+
+        # Native MiniMaxH3ReferenceToVideo rejects intermediate "1.6"
+        with self.assertRaisesRegex(compiler.CompileError, "仅支持 match 或 max"):
+            self._compile_profile("local_cobijada_768p", refs={"image1": first}, ref_image_size="1.6")
+
+        # 4. cloud_preflight pure validator checks
+        fake_obj_info = {
+            "UNETLoader": {"input": {"required": {"unet_name": [["Cobijada_H3_Hybrid_Uncensored_pruned_hybrid_int8_convrot_pruned.safetensors", "minimax_h3_ref2va_pruned_int8_convrot.safetensors"], {}]}}},
+            "ModelAttentionBackend": {"input": {"required": {"model": ["MODEL"], "attention": ["COMBO", {"options": ["pytorch attention", "comfy kitchen attention"]}]}}},
+            "LoraLoaderModelOnly": {"input": {"required": {"model": ["MODEL"], "lora_name": [["minimax_h3_turbo_v4_step600_ema.safetensors", "Motion_Repair_V2.safetensors"], {}], "strength_model": ["FLOAT"]}}},
+            "KiSelfLiftH3TST": {"input": {"required": {"model": ["MODEL"], "tau": ["FLOAT"], "log_diagnostics": ["BOOLEAN"]}}},
+            "BlockSparseAttention": {"input": {"required": {"model": ["MODEL"], "selection": ["DYNAMIC_COMBO"], "start_percent": ["FLOAT"], "end_percent": ["FLOAT"], "dense_blocks": ["STRING"], "min_tokens": ["INT"], "extra_tokens": ["INT"], "sink_conditioning": ["COMBO", {"options": ["exact_kv", "exact_kv_and_rows", "off"]}], "verbose": ["BOOLEAN"]}}},
+            "CLIPLoader": {"input": {"required": {"clip_name": [["qwen3vl_32b_minimax_h3_int8_convrot.safetensors"], {}], "type": [["minimax"], {}], "device": [["default"], {}]}}},
+            "VAELoader": {"input": {"required": {"vae_name": [["minimax_h3_video_vae_fp16.safetensors", "minimax_h3_audio_vae_fp32.safetensors"], {}]}}},
+            "ki_MiniMaxH3ReferenceToVideo": {"input": {"required": {"clip": ["CLIP"], "vae": ["VAE"], "audio_vae": ["VAE"], "prompt": ["STRING"], "width": ["INT"], "height": ["INT"], "length": ["INT"], "ref_image_size": ["COMBO", {"options": ["match", "1.5", "1.6", "1.8", "max"]}], "reference_fps": ["INT"]}, "optional": {"ref_images": ["AUTOGROW", {}]}}},
+            "MiniMaxH3AddGuide": {"input": {"required": {"positive": ["CONDITIONING"], "latent": ["LATENT"], "frame_idx": ["INT"]}, "optional": {"vae": ["VAE"], "audio_vae": ["VAE"], "image": ["IMAGE"], "audio": ["AUDIO"]}}},
+            "ConditioningZeroOut": {"input": {"required": {"conditioning": ["CONDITIONING"]}}},
+            "KSamplerSelect": {"input": {"required": {"sampler_name": [["euler"], {}]}}},
+            "BasicScheduler": {"input": {"required": {"model": ["MODEL"], "scheduler": [["simple"], {}], "steps": ["INT"], "denoise": ["FLOAT"]}}},
+            "H3SigmaRefiner": {"input": {"required": {"sigmas": ["SIGMAS"], "extra_steps": ["INT"], "start_at_sigma": ["FLOAT"], "end_at_sigma": ["FLOAT"], "spacing": [["cosine", "linear"], {}]}}},
+            "KiSelfLiftH3Sampler": {"input": {"required": {"model": ["MODEL"], "positive": ["CONDITIONING"], "negative": ["CONDITIONING"], "vae": ["VAE"], "latent_image": ["LATENT"], "sampler": ["SAMPLER"], "sigmas": ["SIGMAS"], "seed": ["INT"], "cfg": ["FLOAT"], "transition_step": ["INT"], "lowres_scale": ["FLOAT"], "rho": ["FLOAT"], "w_min": ["FLOAT"], "w_max": ["FLOAT"], "upscaler_model": [["none", "minimax_h3_latent_upscaler_3d_bf16.safetensors"], {}]}, "optional": {"upscale_chunk": [["32", "16"], {}]}}},
+            "VAEDecode": {"input": {"required": {"samples": ["LATENT"], "vae": ["VAE"]}}},
+            "VAEDecodeAudio": {"input": {"required": {"samples": ["LATENT"], "vae": ["VAE"]}}},
+            "CreateVideo": {"input": {"required": {"images": ["IMAGE"], "fps": ["INT"]}}},
+            "SaveVideo": {"input": {"required": {"video": ["VIDEO"], "filename_prefix": ["STRING"], "format": ["DYNAMIC_COMBO"]}}},
+            "LoadImage": {"input": {"required": {"image": [["other.png"], {}]}}},
+        }
+        schema_768 = next(p for p in compiler.list_profiles(self._orig_profiles_dir) if p["id"] == "cloud_u32_768p")
+        ok_res = cloud_preflight.validate_graph_against_object_info(
+            default_shot["graph"], fake_obj_info, profile_schema=schema_768
+        )
+        self.assertTrue(ok_res["ok"], ok_res)
+
+        no_guide_obj = {k: v for k, v in fake_obj_info.items() if k != "MiniMaxH3AddGuide"}
+        no_guide_res = cloud_preflight.validate_graph_against_object_info(
+            default_shot["graph"], no_guide_obj, profile_schema=schema_768
+        )
+        self.assertFalse(no_guide_res["ok"])
+        self.assertEqual(no_guide_res["missing_nodes"][0]["class_type"], "MiniMaxH3AddGuide")
+
+        # Missing required reference_fps & missing node/model detection
+        broken_graph = copy.deepcopy(default_shot["graph"])
+        broken_graph["20"]["inputs"].pop("reference_fps", None)
+        broken_graph["20"]["inputs"]["ref_image_size"] = "original"
+        broken_graph["12"]["inputs"]["lora_name"] = "missing_lora.safetensors"
+        broken_graph["999"] = {"class_type": "NonExistentNode", "inputs": {}}
+        bad_res = cloud_preflight.validate_graph_against_object_info(broken_graph, fake_obj_info)
+        self.assertFalse(bad_res["ok"])
+        self.assertEqual(bad_res["missing_nodes"][0]["class_type"], "NonExistentNode")
+        self.assertEqual(bad_res["missing_models"][0]["value"], "missing_lora.safetensors")
+        self.assertEqual(bad_res["invalid_enums"][0]["value"], "original")
+        self.assertEqual(bad_res["missing_required_inputs"][0]["field"], "reference_fps")
+
+    def test_u32_optional_keyframe_guides_with_addguide(self) -> None:
+        ff = str(self._make_dummy_png("u32_ff.png"))
+        lf = str(self._make_dummy_png("u32_lf.png"))
+        r1 = str(self._make_dummy_png("u32_r1.png"))
+        r2 = str(self._make_dummy_png("u32_r2.png"))
+
+        # 1. Pure multi-ref -> skips MiniMaxH3AddGuide completely
+        pure = self._compile_profile("cloud_u32_768p", refs={"image1": r1, "image2": r2})
+        pg = pure["graph"]
+        self.assertNotIn("20b", pg)
+        self.assertNotIn("20c", pg)
+        self.assertFalse(any(n.get("class_type") == "MiniMaxH3AddGuide" for n in pg.values()))
+        self.assertEqual(pg["26"]["inputs"]["positive"], ["20", 0])
+        self.assertEqual(pg["20"]["inputs"]["ref_images.ref_image_0"], ["40", 0])
+        self.assertEqual(pg["20"]["inputs"]["ref_images.ref_image_1"], ["41", 0])
+
+        # 2. first_frame + image1 + image2 -> AddGuide(frame_idx=0) without duplicating into ref_images
+        with_ff = self._compile_profile(
+            "cloud_u32_768p", refs={"first_frame": ff, "image1": r1, "image2": r2}
+        )
+        fg = with_ff["graph"]
+        self.assertEqual(fg["20b"]["class_type"], "MiniMaxH3AddGuide")
+        self.assertEqual(fg["20b"]["inputs"]["frame_idx"], 0)
+        self.assertEqual(fg["20b"]["inputs"]["positive"], ["20", 0])
+        self.assertEqual(fg["20b"]["inputs"]["latent"], ["20", 1])
+        self.assertEqual(fg["20b"]["inputs"]["image"], ["49", 0])
+        self.assertEqual(fg["26"]["inputs"]["positive"], ["20b", 0])
+        self.assertEqual(fg["22"]["inputs"]["conditioning"], ["20", 0])
+        self.assertEqual(fg["20"]["inputs"]["ref_images.ref_image_0"], ["40", 0])
+        self.assertEqual(fg["20"]["inputs"]["ref_images.ref_image_1"], ["41", 0])
+        self.assertNotIn("ref_images.ref_image_2", fg["20"]["inputs"])
+        self.assertEqual(fg["40"]["inputs"]["image"], [f for f in with_ff["input_files"] if f["node_id"] == "40"][0]["stage_name"])
+        self.assertEqual(Path([f for f in with_ff["input_files"] if f["node_id"] == "49"][0]["source_path"]), Path(ff))
+
+        # 3. first_frame + last_frame + image1 -> chained AddGuide(0) -> AddGuide(-1)
+        with_fl = self._compile_profile(
+            "cloud_u32_1080p",
+            refs={"first_frame": ff, "last_frame": lf, "image1": r1},
+            upscale_2k=False,
+        )
+        flg = with_fl["graph"]
+        self.assertEqual(flg["20b"]["inputs"]["frame_idx"], 0)
+        self.assertEqual(flg["20b"]["inputs"]["positive"], ["20", 0])
+        self.assertEqual(flg["20c"]["class_type"], "MiniMaxH3AddGuide")
+        self.assertEqual(flg["20c"]["inputs"]["frame_idx"], -1)
+        self.assertEqual(flg["20c"]["inputs"]["positive"], ["20b", 0])
+        self.assertEqual(flg["20c"]["inputs"]["image"], ["50", 0])
+        self.assertEqual(flg["26"]["inputs"]["positive"], ["20c", 0])
+        self.assertEqual(flg["20"]["inputs"]["ref_images.ref_image_0"], ["40", 0])
+        self.assertNotIn("ref_images.ref_image_1", flg["20"]["inputs"])
+
+        # 4. first_frame only (no image1..9) -> AddGuide(0) and all ref_images pruned cleanly
+        ff_only = self._compile_profile("cloud_u32_480p", refs={"first_frame": ff})
+        fog = ff_only["graph"]
+        self.assertEqual(fog["20b"]["class_type"], "MiniMaxH3AddGuide")
+        self.assertEqual(fog["26"]["inputs"]["positive"], ["20b", 0])
+        for i in range(9):
+            self.assertNotIn(f"ref_images.ref_image_{i}", fog["20"]["inputs"])
+            self.assertNotIn(str(40 + i), fog)
+
+        # 5. Empty refs rejected
+        with self.assertRaisesRegex(compiler.CompileError, "至少需要 1 张参考图"):
+            self._compile_profile("cloud_u32_768p", refs={})
 
 
 if __name__ == "__main__":

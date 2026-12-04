@@ -134,7 +134,7 @@ node scripts/workbench-cli.mjs resolve zhiqing-demo A01 "已按批注修改提�
 ```
 
 ### 4.3 加载唯一提示词技能
-本仓只外发一套已适配好友版的最新 V4 官方机械忠实版 MiniMax H3 技能（含 Codex 优先路由、4 主力模式/17 套配方选型与按需导演物理手册）：
+本仓只外发一套已适配好友版的最新 V4 官方机械忠实版 MiniMax H3 技能（含 Codex 优先路由、7 套启用主力 / 19 套配方选型与按需导演物理手册）：
 - 入口文件：`skills/h3/SKILL.md`
 - 按需附页：`skills/h3/references/modes-and-tags.md`、`skills/h3/references/director-craft.md`、`skills/h3/references/workbench-and-profiles.md`
 
@@ -180,7 +180,7 @@ node scripts/workbench-cli.mjs resolve zhiqing-demo A01 "已按批注修改提�
 node scripts/studio.mjs health
 ```
 确认以下五项均正常：
-1. `engine (:8199)` 返回健康状态，且列出首期云端主力 profiles（默认 6 套：480P/768P 多图参考视频、首尾帧生视频（尾帧可选）、2K 清晰度超分、云端 H3 文生图/改图）；
+1. `engine (:8199)` 返回健康状态，且列出当前默认启用的云端主力 profiles（默认 7 套：480P / 768P / 1080P(默认2K) 多图参考 U32、首尾帧生视频（尾帧可选）、独立 2K 清晰度超分、云端 H3 文生图/改图）；
 2. `bridge (:17373)` 返回健康状态，且 `projects` 列表包含 `zhiqing-demo`；
 3. `web (:17372)` 可正常访问且 `/studio-api/health` 代理通畅；
 4. `remote_comfy` 主地址（及可选备地址）连通性状态清晰（只打印脱敏摘要，不回显口令）；

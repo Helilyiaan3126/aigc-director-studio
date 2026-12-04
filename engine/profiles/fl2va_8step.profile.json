@@ -1,5 +1,6 @@
 {
   "id": "fl2va_8step",
+  "order": 40,
   "label": "首尾帧生视频 · 768P（尾帧可选）",
   "backend": "remote_http",
   "mode": "i2va",

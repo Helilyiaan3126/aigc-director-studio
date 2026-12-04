@@ -1,5 +1,6 @@
 {
   "id": "h3_image_t2i",
+  "order": 60,
   "label": "云端 H3 文生图（备用）",
   "backend": "remote_http",
   "mode": "t2i",

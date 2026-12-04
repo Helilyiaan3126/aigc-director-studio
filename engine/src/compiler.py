@@ -25,6 +25,11 @@ DEFAULT_MAX_REFS = {"ref2va": 9, "i2va": 1, "i2i": 1, "image_edit": 5, "styleref
 VALID_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 VALID_VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm"}
 VALID_REF_IMAGE_SIZES = ("match", "max")
+VALID_KI_REF_IMAGE_SIZES = (
+    "match", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "1.8", "1.9",
+    "2.0", "2.1", "2.2", "2.3", "2.4", "2.5", "2.6", "2.7", "2.8",
+    "2.9", "3.0", "3.1", "max",
+)
 FORBIDDEN_SPEED_SLIDER_PHRASES = ("慢动作", "slow motion", "slow-motion", "slowmo")
 
 
@@ -78,7 +83,11 @@ def load_profiles(profiles_dir: Path | None = None, *, include_disabled: bool | 
 
         data.update(id=pid, template=tpl, backend="remote_http", presets=_normalize_presets(data.get("presets")))
         profiles[pid] = data
-    return profiles
+    ordered = sorted(
+        profiles.items(),
+        key=lambda kv: (int(kv[1].get("order", 999)), kv[0]),
+    )
+    return dict(ordered)
 
 
 def _derive_slots(mode: str, max_refs: int) -> list[dict[str, Any]]:
@@ -281,6 +290,7 @@ def build_profile_schema(profile: dict[str, Any]) -> dict[str, Any]:
         "fps": fps,
         "uses_speed_slider": uses_speed_slider,
         "max_refs": max_refs,
+        "supports_keyframe_guides": bool(profile.get("supports_keyframe_guides", False)),
         "default_duration_sec": default_duration_sec,
         "default_upscale_2k": default_upscale_2k,
         "presets": {k: f"{v[0]}x{v[1]}" for k, v in presets_norm.items()},
@@ -479,6 +489,176 @@ def _apply_model_lora(
                 node["inputs"][key] = upstream.copy()
 
 
+def _apply_video_tuning_overrides(
+    graph: dict[str, Any],
+    spec: dict[str, Any],
+    profile: dict[str, Any],
+    steps: int,
+    errors: list[str],
+) -> None:
+    """Apply optional lightweight U32/video tuning overrides without duplicating .api.json files."""
+    if spec.get("motion_repair_strength") is not None:
+        repair_id = next(
+            (
+                nid for nid, node in graph.items()
+                if isinstance(node, dict)
+                and node.get("class_type") == "LoraLoaderModelOnly"
+                and (node.get("inputs") or {}).get("lora_name") == "Motion_Repair_V2.safetensors"
+            ),
+            None,
+        )
+        if repair_id is None:
+            errors.append("当前工作流不含 Motion_Repair_V2 LoRA 节点，不支持 motion_repair_strength")
+        else:
+            _apply_model_lora(
+                graph,
+                repair_id,
+                spec,
+                "motion_repair_strength",
+                errors,
+                graph[repair_id]["inputs"]["lora_name"],
+            )
+
+    selflift_nodes = [
+        node for node in graph.values()
+        if isinstance(node, dict) and node.get("class_type") == "KiSelfLiftH3Sampler"
+    ]
+    if spec.get("lowres_scale") is not None:
+        if not selflift_nodes:
+            errors.append("当前工作流不含 KiSelfLiftH3Sampler，不支持 lowres_scale")
+        else:
+            val = spec["lowres_scale"]
+            if type(val) in (int, float) and 0.25 <= float(val) <= 1.0:
+                for node in selflift_nodes:
+                    node["inputs"]["lowres_scale"] = float(val)
+            else:
+                errors.append("lowres_scale 必须在 0.25 到 1.0 之间")
+
+    if spec.get("transition_step") is not None:
+        if not selflift_nodes:
+            errors.append("当前工作流不含 KiSelfLiftH3Sampler，不支持 transition_step")
+        else:
+            val = spec["transition_step"]
+            if type(val) is int and 1 <= val <= steps:
+                for node in selflift_nodes:
+                    node["inputs"]["transition_step"] = val
+            else:
+                errors.append(f"transition_step 必须是 1 到 {steps} 之间的整数")
+
+    if spec.get("unet_model") is not None:
+        raw_unet = spec["unet_model"]
+        unet_param = next((pm for pm in (profile.get("params") or []) if pm.get("key") == "unet_model"), None)
+        unet_node = next(
+            (n for n in graph.values() if isinstance(n, dict) and n.get("class_type") == "UNETLoader"),
+            None,
+        )
+        if unet_node is None:
+            errors.append("当前工作流缺少 UNETLoader，不支持 unet_model")
+        elif unet_param is not None:
+            unet_node["inputs"]["unet_name"] = _profile_choice(
+                spec, unet_param, unet_node["inputs"]["unet_name"], errors
+            )
+        elif not isinstance(raw_unet, str) or not raw_unet.strip():
+            errors.append("unet_model 必须为非空模型文件名")
+        else:
+            clean_unet = raw_unet.strip()
+            if "/" in clean_unet or "\\" in clean_unet or ".." in clean_unet or not clean_unet.endswith(".safetensors"):
+                errors.append("unet_model 必须为单个 .safetensors 文件名")
+            else:
+                unet_node["inputs"]["unet_name"] = clean_unet
+
+
+def _stage_image_input(
+    raw_path: str,
+    slot_prefix: str,
+    slot_name: str,
+    node_id: str,
+    stage_tag: str,
+    project_id: str,
+    shot_id: str,
+    graph: dict[str, Any],
+    input_files: list[dict[str, Any]],
+    errors: list[str],
+    *,
+    error_label: str = "参考图",
+) -> bool:
+    p = Path(raw_path)
+    if not p.is_file():
+        errors.append(f"{error_label} {slot_name} 不存在: {raw_path}")
+        return False
+    if p.suffix.lower() not in VALID_IMAGE_EXTS:
+        errors.append(f"{error_label} {slot_name} 格式不支持 ({p.suffix}): {raw_path}")
+        return False
+    file_hash = _sha256_short(p)
+    stage_name = f"h3_stage/{_sanitize_token(project_id)}_{_sanitize_token(shot_id)}_{stage_tag}_{file_hash}{p.suffix.lower()}"
+    if node_id not in graph:
+        graph[node_id] = {"class_type": "LoadImage", "inputs": {"image": stage_name}}
+    else:
+        graph[node_id]["inputs"]["image"] = stage_name
+    input_files.append({
+        "slot": f"{slot_prefix} ({slot_name})",
+        "node_id": node_id,
+        "source_path": str(p.resolve()),
+        "stage_name": stage_name,
+        "sha256": file_hash,
+        "size_bytes": p.stat().st_size,
+    })
+    return True
+
+
+def _apply_ref2va_keyframe_guides(
+    graph: dict[str, Any],
+    guide_first: str | None,
+    guide_last: str | None,
+    project_id: str,
+    shot_id: str,
+    input_files: list[dict[str, Any]],
+    errors: list[str],
+) -> None:
+    """Optionally chain MiniMaxH3AddGuide(frame_idx=0/-1) after ref2va node 20; omit when empty."""
+    for stale_id in ("20b", "20c", "49", "50"):
+        graph.pop(stale_id, None)
+    pos_ref: list[Any] = ["20", 0]
+    vae_ref = list(graph["20"]["inputs"].get("vae") or ["18", 0])
+    guide_specs = (
+        ("首帧", "first_frame", guide_first, "49", "20b", "ff", 0),
+        ("尾帧", "last_frame", guide_last, "50", "20c", "lf", -1),
+    )
+    for label, slot_key, raw_p, load_nid, guide_nid, tag, frame_idx in guide_specs:
+        if not raw_p:
+            continue
+        if not _stage_image_input(
+            raw_p, label, slot_key, load_nid, tag, project_id, shot_id, graph, input_files, errors,
+            error_label=f"{label}图",
+        ):
+            continue
+        graph[guide_nid] = {
+            "class_type": "MiniMaxH3AddGuide",
+            "inputs": {
+                "positive": list(pos_ref),
+                "vae": list(vae_ref),
+                "latent": ["20", 1],
+                "image": [load_nid, 0],
+                "frame_idx": frame_idx,
+            },
+            "_meta": {"title": f"可选{label}像素锚定 (frame_idx={frame_idx})"},
+        }
+        pos_ref = [guide_nid, 0]
+
+    if pos_ref != ["20", 0]:
+        for nid, node in graph.items():
+            if nid in ("20b", "20c") or not isinstance(node, dict):
+                continue
+            if node.get("class_type") == "ConditioningZeroOut":
+                continue
+            inputs = node.get("inputs")
+            if not isinstance(inputs, dict):
+                continue
+            for field in ("positive", "conditioning"):
+                if inputs.get(field) == ["20", 0]:
+                    inputs[field] = list(pos_ref)
+
+
 def _append_upscale(graph, template_path, width, height, prefix):
     """Attach RelayVSR to the generated video so both outputs share one submission."""
     relay = json.loads(template_path.read_text(encoding="utf-8"))
@@ -503,7 +683,7 @@ def compile_shot(spec: dict[str, Any], profiles_dir: Path | None = None) -> dict
 
     project_id = str(spec.get("project_id") or "").strip()
     shot_id = str(spec.get("shot_id") or "").strip()
-    profile_id = str(spec.get("profile") or "local_cobijada_768p").strip()
+    profile_id = str(spec.get("profile") or "cloud_u32_768p").strip()
 
     if not project_id:
         errors.append("缺少必填字段: project_id")
@@ -571,52 +751,67 @@ def compile_shot(spec: dict[str, Any], profiles_dir: Path | None = None) -> dict
 
         norm_refs = _normalize_refs(spec.get("refs"))
         if mode == "ref2va":
-            if not norm_refs:
-                errors.append("ref2va 模式至少需要 1 张参考图 (refs.image1)")
-            if len(norm_refs) > max_refs:
-                errors.append(f"ref2va 最多绑定 {max_refs} 张互斥参考图，当前提供了 {len(norm_refs)} 张")
-            for idx, (slot, raw_p) in enumerate(norm_refs[:max_refs]):
-                p = Path(raw_p)
-                if not p.is_file():
-                    errors.append(f"参考图 {slot} 不存在: {raw_p}")
-                elif p.suffix.lower() not in VALID_IMAGE_EXTS:
-                    errors.append(f"参考图 {slot} 格式不支持 ({p.suffix}): {raw_p}")
-                else:
-                    file_hash = _sha256_short(p)
-                    stage_name = f"h3_stage/{_sanitize_token(project_id)}_{_sanitize_token(shot_id)}_{idx}_{file_hash}{p.suffix.lower()}"
-                    node_id = str(40 + idx)
-                    if node_id not in graph:
-                        graph[node_id] = {"class_type": "LoadImage", "inputs": {"image": stage_name}}
-                    else:
-                        graph[node_id]["inputs"]["image"] = stage_name
+            supports_guides = bool(profile.get("supports_keyframe_guides")) or any(
+                s.get("key") in ("first_frame", "last_frame") for s in (profile.get("slots") or [])
+            )
+            if supports_guides:
+                guide_first = next((p for k, p in norm_refs if k == "first_frame"), None)
+                guide_last = next((p for k, p in norm_refs if k == "last_frame"), None)
+                ref_items = [(k, p) for k, p in norm_refs if k not in ("first_frame", "last_frame")]
+                if not ref_items and not guide_first and not guide_last:
+                    errors.append("ref2va 模式至少需要 1 张参考图 (refs.image1) 或首尾帧图 (refs.first_frame)")
+            else:
+                guide_first = None
+                guide_last = None
+                ref_items = norm_refs
+                if not ref_items:
+                    errors.append("ref2va 模式至少需要 1 张参考图 (refs.image1)")
+
+            if len(ref_items) > max_refs:
+                errors.append(f"ref2va 最多绑定 {max_refs} 张互斥参考图，当前提供了 {len(ref_items)} 张")
+            for idx, (slot, raw_p) in enumerate(ref_items[:max_refs]):
+                node_id = str(40 + idx)
+                if _stage_image_input(raw_p, f"图{idx + 1}", slot, node_id, str(idx), project_id, shot_id, graph, input_files, errors):
                     graph["20"]["inputs"][f"ref_images.ref_image_{idx}"] = [node_id, 0]
-                    input_files.append({
-                        "slot": f"图{idx + 1} ({slot})",
-                        "node_id": node_id,
-                        "source_path": str(p.resolve()),
-                        "stage_name": stage_name,
-                        "sha256": file_hash,
-                        "size_bytes": p.stat().st_size,
-                    })
             # Prune unused ref image slots & LoadImage nodes cleanly
             node20_inputs = graph["20"]["inputs"]
-            for unused_idx in range(len(norm_refs), max(max_refs, 9)):
+            for unused_idx in range(len(ref_items), max(max_refs, 9)):
                 node20_inputs.pop(f"ref_images.ref_image_{unused_idx}", None)
                 graph.pop(str(40 + unused_idx), None)
+            if supports_guides:
+                _apply_ref2va_keyframe_guides(graph, guide_first, guide_last, project_id, shot_id, input_files, errors)
             node20_inputs["prompt"] = prompt_exec
             node20_inputs["width"] = width
             node20_inputs["height"] = height
             node20_inputs["length"] = frames
-            ref_size = str(spec.get("ref_image_size") or "match").strip()
-            if ref_size not in VALID_REF_IMAGE_SIZES:
-                errors.append(
-                    f"ref_image_size 仅支持 match 或 max，不支持 '{ref_size}'（ComfyUI MiniMaxH3ReferenceToVideo 原生枚举无 original）"
-                )
+            node20_ct = str(graph["20"].get("class_type") or "")
+            ref_param = next((pm for pm in (profile.get("params") or []) if pm.get("key") == "ref_image_size"), None)
+            allowed_sizes = VALID_KI_REF_IMAGE_SIZES if node20_ct == "ki_MiniMaxH3ReferenceToVideo" else VALID_REF_IMAGE_SIZES
+            default_ref_size = str(
+                (ref_param.get("default") if ref_param else None)
+                or node20_inputs.get("ref_image_size")
+                or "match"
+            ).strip()
+            raw_ref_size = spec.get("ref_image_size")
+            ref_size = (
+                default_ref_size
+                if raw_ref_size is None or str(raw_ref_size).strip() == ""
+                else str(raw_ref_size).strip()
+            )
+            if ref_size not in allowed_sizes:
+                if node20_ct == "ki_MiniMaxH3ReferenceToVideo":
+                    errors.append(
+                        f"ref_image_size 不支持 '{ref_size}'，可选 match / 1.2~3.1 / max"
+                    )
+                else:
+                    errors.append(
+                        f"ref_image_size 仅支持 match 或 max，不支持 '{ref_size}'（ComfyUI MiniMaxH3ReferenceToVideo 原生枚举无 original）"
+                    )
             else:
                 node20_inputs["ref_image_size"] = ref_size
-                if ref_size == "max" and len(norm_refs) > 3:
+                if ref_size == "max" and len(ref_items) > 3:
                     warnings.append(
-                        "已开启 ref_image_size=max 且绑定超过 3 张参考图：单张参考图编码 token 会放大数倍、耗时成倍飙升，默认建议保持 match 或精简到 ≤3 张特写图"
+                        "已开启 ref_image_size=max 且绑定超过 3 张参考图：单张参考图编码 token 会放大数倍、耗时成倍飙升，默认建议保持 match/1.6 或精简到 ≤3 张特写图"
                     )
 
         elif mode == "i2va":
@@ -672,6 +867,7 @@ def compile_shot(spec: dict[str, Any], profiles_dir: Path | None = None) -> dict
         elif mode == "t2v":
             _inject_t2v_inputs(graph, prompt_exec, width, height, frames)
 
+        _apply_video_tuning_overrides(graph, spec, profile, steps, errors)
         _inject_seed(graph, seed)
 
     elif mode in IMAGE_MODES:
@@ -827,7 +1023,12 @@ def compile_shot(spec: dict[str, Any], profiles_dir: Path | None = None) -> dict
     if upscale_2k and kind == "video":
         if "relayvsr_2k" not in profiles:
             raise CompileError(["启用 2K 超分需要 relayvsr_2k profile"])
-        target = (2560, 1440) if width >= height else (1440, 2560)
+        if width == height:
+            target = (1920, 1920)
+        elif width > height:
+            target = (2560, 1440)
+        else:
+            target = (1440, 2560)
         _append_upscale(graph, target_dir / profiles["relayvsr_2k"]["template"], *target, out_prefix)
     compile_hash = hashlib.sha256(
         json.dumps(graph, sort_keys=True, ensure_ascii=False).encode("utf-8")

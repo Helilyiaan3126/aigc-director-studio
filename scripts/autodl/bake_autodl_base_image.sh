@@ -73,11 +73,14 @@ fi
 
 manifest() {
   cat <<'MODELS'
+base diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors 20970379616 /.autodl/Comfy-Org/MiniMax-H3/diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors Comfy-Org/MiniMax-H3 diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors
 base diffusion_models/Cobijada_H3_Hybrid_Uncensored_pruned_hybrid_int8_convrot_pruned.safetensors 20970382008 /.autodl/86/77/8a/86778a03dfccf4f3d150e6ec99ae7050 Winnougan/Cobijada_Minimax-H3_Hybrid_Pruned_ComfyUI Cobijada_H3_Hybrid_Uncensored_pruned_hybrid_int8_convrot_pruned.safetensors
 base diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors 20970379616 /.autodl/Comfy-Org/MiniMax-H3/diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors Comfy-Org/MiniMax-H3 diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors
 base text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors 27141342152 /.autodl/Comfy-Org/MiniMax-H3/text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors Comfy-Org/MiniMax-H3 text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors
 base vae/minimax_h3_video_vae_fp16.safetensors 5207808496 /.autodl/Comfy-Org/MiniMax-H3/vae/minimax_h3_video_vae_fp16.safetensors Comfy-Org/MiniMax-H3 vae/minimax_h3_video_vae_fp16.safetensors
 base vae/minimax_h3_audio_vae_fp32.safetensors 605254808 /.autodl/Comfy-Org/MiniMax-H3/vae/minimax_h3_audio_vae_fp32.safetensors Comfy-Org/MiniMax-H3 vae/minimax_h3_audio_vae_fp32.safetensors
+base loras/minimax_h3_turbo_v4_step600_ema.safetensors 779849816 /.autodl/8b/b5/39/8bb5391bc99b98427e09d6d3f9868220 @PRIVATE_ASSETS_HF_REPO@ loras/minimax_h3_turbo_v4_step600_ema.safetensors
+base latent_upscale_models/minimax_h3_latent_upscaler_3d_bf16.safetensors 690592992 /.autodl/28/8b/fd/288bfdd07be4e76e06ac05cbac664cdb @PRIVATE_ASSETS_HF_REPO@ latent_upscale_models/minimax_h3_latent_upscaler_3d_bf16.safetensors
 base loras/minimax_h3_ref2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors 1956193000 /.autodl/77/0c/18/770c18b12a4560787c83d72aeea9b9d6 lightx2v/Minimax-h3-Turbo minimax_h3_ref2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors
 base loras/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors 1956193000 /.autodl/34/96/d1/3496d1ffa7bedbbb2513f541b94dfc27 lightx2v/Minimax-h3-Turbo minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors
 base loras/Motion_Repair_V2.safetensors 155110272 /.autodl/b3/b8/30/b3b830291f5df8182827ac7b318c3002 JOKER141/MiniMax-H3-General-Motion-Continuity-Repair Motion_Repair_V2.safetensors
@@ -114,6 +117,7 @@ loaders = {
     "vae": ("VAELoader", "vae_name"),
     "text_encoders": ("CLIPLoader", "clip_name"),
     "loras": ("LoraLoaderModelOnly", "lora_name"),
+    "latent_upscale_models": ("KiSelfLiftH3Sampler", "upscaler_model"),
 }
 errors = []
 
@@ -121,8 +125,9 @@ if mode == "verify":
     with urllib.request.urlopen("http://127.0.0.1:6006/object_info", timeout=30) as response:
         info = json.load(response)
     nodes = (
-        "MiniMaxH3ReferenceToVideo MiniMaxH3ImageToVideo MiniMaxH3SigmaShift "
-        "MiniMaxH3ImageConditioning RelayVSRConditioning VSRDecode LoadVideo "
+        "MiniMaxH3ReferenceToVideo MiniMaxH3ImageToVideo MiniMaxH3AddGuide MiniMaxH3SigmaShift "
+        "MiniMaxH3ImageConditioning BlockSparseAttention ModelAttentionBackend "
+        "RelayVSRConditioning VSRDecode LoadVideo "
         "GetVideoComponents VAEDecodeAudio CreateVideo SaveVideo SaveImage "
         "BasicGuider SamplerCustomAdvanced KSampler CLIPLoader VAELoader "
         "UNETLoader LoraLoaderModelOnly"
@@ -130,7 +135,7 @@ if mode == "verify":
     if "moss" in groups:
         nodes += " EmptyFlux2LatentImage"
     if private_nodes == "1":
-        nodes += " KiSelfLiftH3Sampler H3SigmaRefiner H3KitSemanticBridge"
+        nodes += " KiSelfLiftH3Sampler KiSelfLiftH3TST H3SigmaRefiner ki_MiniMaxH3ReferenceToVideo"
     for node in nodes.split():
         print("节点", node, "OK" if node in info else "缺失")
         if node not in info:
@@ -231,10 +236,14 @@ def restore(rel: str, size: int, shared: str, hf_repo: str, hf_file: str) -> str
 
     # 2. AutoDL /.autodl shared read-only pool (0 disk download)
     if source is None and shared != "-":
-        shared_path = Path(shared)
-        if valid(shared_path, size):
-            source = shared_path
-            how = "autodl_pool"
+        pool_cands = [Path(shared)]
+        if shared.startswith("/.autodl/") and not shared.startswith("/.autodl/Comfy-Org/"):
+            pool_cands.append(Path("/.autodl-model/data/" + shared[len("/.autodl/"):]))
+        for shared_path in pool_cands:
+            if valid(shared_path, size):
+                source = shared_path
+                how = "autodl_pool"
+                break
 
     # 3. EXTRA_MODELS_BASE_URL or HuggingFace fallback
     if source is None:
@@ -281,6 +290,11 @@ for line in os.fdopen(3):
         if mode == "verify":
             folder, name = rel.split("/", 1)
             loader, field = loaders[folder]
+            if loader not in info:
+                if folder == "latent_upscale_models" and private_nodes != "1":
+                    print("跳过校验(未装私有节点)", rel)
+                    continue
+                raise ValueError(f"缺少加载器 {loader}")
             spec = info[loader]["input"]["required"][field]
             choices = spec[0] if isinstance(spec[0], list) else spec[1]["options"]
             if name not in choices:

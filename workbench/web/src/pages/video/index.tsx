@@ -200,10 +200,10 @@ function StudioVideoWorkbench({ projectId }: { projectId: string }) {
         setCreating(true);
         try {
             const videoProfiles = getEngineVideoProfiles(profiles);
-            const defaultSchema = videoProfiles.find((p) => p.id === "local_cobijada_768p") || videoProfiles[0];
+            const defaultSchema = videoProfiles.find((p) => p.id === "cloud_u32_768p") || videoProfiles[0];
             const created = await createCard(projectId, {
                 title: initialPrompt.trim().slice(0, 18) || `视频卡 ${cards.length + 1}`,
-                profileId: defaultSchema?.id || "local_cobijada_768p",
+                profileId: defaultSchema?.id || "cloud_u32_768p",
                 promptPrimary: initialPrompt.trim(),
                 promptZhNote: "",
                 slots: {},

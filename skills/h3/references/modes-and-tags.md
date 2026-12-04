@@ -30,7 +30,9 @@
 - `audio reuse`：直接复制全部或部分原音轨信号
 - `audio reference`：仅参考音色、节奏、语调或曲风，不复制原信号
 
-> **Hybrid 混合模式（实验待验，对应折叠工作流 `hybrid_cobijada_768p`）**：首帧/尾帧像素锁死同时叠加多图参考时，仍走 Ref2VA 六段式：`subject_definitions` 中除各 `<Subject N>` 外，单列承担首帧锚点的 `<Picture K>` 并写明对齐 `0.00s`；`summary` 开头写 `[keyframe completion + reference generation]`；`retention_analysis` 明确标出该首帧图 `fully_preserved` 锁定开场构图与人物占比。
+> **U32 首尾帧+多参混合模式（`cloud_u32_480p` / `cloud_u32_768p` / `cloud_u32_1080p` 原生支持，与折叠 `hybrid_cobijada_768p` 区分）**：
+> - **U32 现役三档（推荐）**：`first_frame` / `last_frame` 通过独立特殊槽位走 `MiniMaxH3AddGuide(frame_idx=0 / -1)` 锁构图与画风，**不占用 `<Picture 1..N>` 编号**；`image1..image9` 专心承担 `<Picture 1..N>`（角色脸与设定）。写词仍按标准 Ref2VA 六段式：只需在 `subject_definitions` 里按 `image1..N` 定义 `<Subject N>`/`<Picture N>`，在 `summary`（或 `detailed_description` 开场）说明延用首帧开场构图与画风、从首帧环境逐步展开动作即可；未绑首尾帧时自动退化为纯多参 `[reference generation]`。
+> - **旧折叠 `hybrid_cobijada_768p`**：无独立首尾帧槽位，`image1` 同时充当第 0 帧锚点与 `<Picture 1>`，`summary` 开头写 `[keyframe completion + reference generation]`。
 
 ### `retention_analysis` 关系标记
 可见内容（`<Subject N>` / `<Picture N>` / `<Video N>`）：

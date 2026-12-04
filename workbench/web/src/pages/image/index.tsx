@@ -23,7 +23,7 @@ import { useWorkbenchAgentStore } from "@/stores/use-workbench-agent-store";
 import type { ReferenceImage } from "@/types/image";
 import i18n from "@/i18n";
 import { prepareEngineImageReferences, runEngineImageGeneration } from "@/studio-ext/image-engine";
-import { defaultParamsForSchema, extractEngineProfileId, isEngineImageModel } from "@/studio-ext/schema-helpers";
+import { defaultParamsForSchema, extractEngineProfileId, isEngineImageModel, resolveVideoHandoffProfileId } from "@/studio-ext/schema-helpers";
 import { SchemaParamControls } from "@/studio-ext/components/video-card/schema-param-controls";
 import { useEngineProfilesStore } from "@/studio-ext/stores/use-engine-profiles-store";
 import { useProjectAssetsStore } from "@/studio-ext/stores/use-project-assets-store";
@@ -367,7 +367,7 @@ export default function ImagePage() {
                 message.warning("目标视频卡已不存在");
                 return;
             }
-            const nextProfileId = existing.profileId === "fl2va_8step" ? existing.profileId : targetProfileId;
+            const nextProfileId = resolveVideoHandoffProfileId(existing.profileId, target.slot, allProfiles, targetProfileId);
             await updateCard(activeProjectId, existing.id, {
                 profileId: nextProfileId,
                 slots: { ...(existing.slots || {}), [target.slot]: relPath },

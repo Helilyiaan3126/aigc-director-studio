@@ -14,8 +14,10 @@ import {
     isCodexImageModel,
     isEngineImageModel,
     naturalCompareShotId,
+    partitionCardSlots,
     resolveCardSlotBindings,
     resolveDefaultImageModel,
+    resolveVideoHandoffProfileId,
     snapH3Frames,
     toEngineImageModelId,
     validatePromptAgainstSchema,
@@ -217,5 +219,60 @@ describe("schema-helpers", () => {
             }),
             null,
         );
+    });
+
+    it("partitions mixed keyframe/multi-ref slots cleanly and keeps U32 profiles on frame handoff", () => {
+        const u32Schema = makeProfile({
+            id: "cloud_u32_768p",
+            mode: "ref2va",
+            supports_keyframe_guides: true,
+            slots: [
+                { key: "first_frame", label: "首帧", mediaType: "image", required: false, maxCount: 1 },
+                { key: "last_frame", label: "尾帧", mediaType: "image", required: false, maxCount: 1 },
+                { key: "image1", label: "参考图 1", mediaType: "image", required: false, maxCount: 1 },
+                { key: "image2", label: "参考图 2", mediaType: "image", required: false, maxCount: 1 },
+            ],
+        });
+        const fl2vaSchema = makeProfile({
+            id: "fl2va_8step",
+            mode: "i2va",
+            slots: [
+                { key: "first_frame", label: "首帧", mediaType: "image", required: true, maxCount: 1 },
+                { key: "last_frame", label: "尾帧", mediaType: "image", required: false, maxCount: 1 },
+            ],
+        });
+        const legacyRefSchema = makeProfile({
+            id: "local_cobijada_768p",
+            mode: "ref2va",
+            slots: [{ key: "image1", label: "主参考图", mediaType: "image", required: true, maxCount: 1 }],
+        });
+
+        const u32Resolved = resolveCardSlotBindings(
+            { slots: { first_frame: "assets/ff.png", image1: "assets/char.png" }, missingSlotKeys: [] },
+            u32Schema,
+        );
+        const u32Parts = partitionCardSlots(u32Resolved);
+        assert.deepEqual(
+            u32Parts.guideSlots.map((s) => s.key),
+            ["first_frame", "last_frame"],
+        );
+        assert.deepEqual(
+            u32Parts.refSlots.map((s) => s.key),
+            ["image1", "image2"],
+        );
+
+        const flResolved = resolveCardSlotBindings({ slots: {}, missingSlotKeys: [] }, fl2vaSchema);
+        const flParts = partitionCardSlots(flResolved);
+        assert.deepEqual(flParts.guideSlots, []);
+        assert.deepEqual(
+            flParts.refSlots.map((s) => s.key),
+            ["first_frame", "last_frame"],
+        );
+
+        const profiles = [u32Schema, fl2vaSchema, legacyRefSchema];
+        assert.equal(resolveVideoHandoffProfileId("cloud_u32_768p", "first_frame", profiles, "fl2va_8step"), "cloud_u32_768p");
+        assert.equal(resolveVideoHandoffProfileId("cloud_u32_768p", "last_frame", profiles, "fl2va_8step"), "cloud_u32_768p");
+        assert.equal(resolveVideoHandoffProfileId("fl2va_8step", "last_frame", profiles, "fl2va_8step"), "fl2va_8step");
+        assert.equal(resolveVideoHandoffProfileId("local_cobijada_768p", "first_frame", profiles, "fl2va_8step"), "fl2va_8step");
     });
 });

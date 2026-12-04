@@ -1,6 +1,7 @@
 {
   "id": "cloud_u32_1080p",
-  "label": "云端 1080P 高清基线 (U32 SelfLift + 可选顺手2K)",
+  "order": 30,
+  "label": "多图参考 · 1080P 高清出片 (U32 · 默认顺手2K)",
   "backend": "remote_http",
   "mode": "ref2va",
   "template": "cloud_u32_1080p.api.json",
@@ -12,6 +13,7 @@
   "default_duration_sec": 8,
   "uses_speed_slider": false,
   "max_refs": 9,
+  "supports_keyframe_guides": true,
   "default_upscale_2k": true,
   "presets": {
     "16:9": [
@@ -23,19 +25,35 @@
       1920
     ]
   },
-  "summary": "Cobijada Hybrid INT8 + U32 Turbo v4 + KiSelfLift(t=6) + Sol-Attn + Motion_Repair_V2(0.25)",
+  "summary": "Cobijada 混合底座 + U32 SelfLift(0.5x t=6) + Sol-Attn(0.2-0.9) + Motion_Repair_V2(0.25)，支持可选首尾帧锚定，默认顺手 2K",
   "slots": [
     {
-      "key": "image1",
-      "label": "主参考图/角色图",
+      "key": "first_frame",
+      "label": "首帧锁定图（可选 · 定构图画风）",
       "mediaType": "image",
-      "required": true,
+      "required": false,
       "maxCount": 1,
-      "description": "主参考图/角色图（必填）"
+      "description": "可选；锚定第 0 帧构图与画风，不占 <Picture N> 编号，留空退化为纯多参"
+    },
+    {
+      "key": "last_frame",
+      "label": "尾帧锁定图（可选 · 定结尾画面）",
+      "mediaType": "image",
+      "required": false,
+      "maxCount": 1,
+      "description": "可选；锚定最后一帧画面，不占 <Picture N> 编号"
+    },
+    {
+      "key": "image1",
+      "label": "参考图 1 (<Picture 1>)",
+      "mediaType": "image",
+      "required": false,
+      "maxCount": 1,
+      "description": "角色/场景/设定参考图（未绑首帧时至少绑定 1 张）"
     },
     {
       "key": "image2",
-      "label": "参考图 2",
+      "label": "参考图 2 (<Picture 2>)",
       "mediaType": "image",
       "required": false,
       "maxCount": 1,
@@ -43,7 +61,7 @@
     },
     {
       "key": "image3",
-      "label": "参考图 3",
+      "label": "参考图 3 (<Picture 3>)",
       "mediaType": "image",
       "required": false,
       "maxCount": 1,
@@ -51,7 +69,7 @@
     },
     {
       "key": "image4",
-      "label": "参考图 4",
+      "label": "参考图 4 (<Picture 4>)",
       "mediaType": "image",
       "required": false,
       "maxCount": 1,
@@ -59,7 +77,7 @@
     },
     {
       "key": "image5",
-      "label": "参考图 5",
+      "label": "参考图 5 (<Picture 5>)",
       "mediaType": "image",
       "required": false,
       "maxCount": 1,
@@ -67,7 +85,7 @@
     },
     {
       "key": "image6",
-      "label": "参考图 6",
+      "label": "参考图 6 (<Picture 6>)",
       "mediaType": "image",
       "required": false,
       "maxCount": 1,
@@ -75,7 +93,7 @@
     },
     {
       "key": "image7",
-      "label": "参考图 7",
+      "label": "参考图 7 (<Picture 7>)",
       "mediaType": "image",
       "required": false,
       "maxCount": 1,
@@ -83,7 +101,7 @@
     },
     {
       "key": "image8",
-      "label": "参考图 8",
+      "label": "参考图 8 (<Picture 8>)",
       "mediaType": "image",
       "required": false,
       "maxCount": 1,
@@ -91,7 +109,7 @@
     },
     {
       "key": "image9",
-      "label": "参考图 9",
+      "label": "参考图 9 (<Picture 9>)",
       "mediaType": "image",
       "required": false,
       "maxCount": 1,
@@ -129,10 +147,13 @@
     },
     {
       "key": "ref_image_size",
-      "label": "参考图尺寸（max 会大幅增加耗时）",
+      "label": "参考图尺寸（1080P 默认 match 即可）",
       "type": "select",
       "options": [
         "match",
+        "1.5",
+        "1.6",
+        "1.8",
         "max"
       ],
       "default": "match"
@@ -166,5 +187,5 @@
     "maxFrames": 362,
     "promptLanguage": "zh"
   },
-  "enabled": false
+  "enabled": true
 }

@@ -161,7 +161,7 @@ export async function createCard(
         profileId:
             typeof payload.profileId === "string" && payload.profileId.trim()
                 ? payload.profileId.trim()
-                : "local_cobijada_768p",
+                : "cloud_u32_768p",
         promptPrimary: typeof payload.promptPrimary === "string" ? payload.promptPrimary : "",
         promptZhNote: typeof payload.promptZhNote === "string" ? payload.promptZhNote : "",
         slots: rawSlots,
@@ -418,6 +418,10 @@ function buildShotSpec(
     if (params.height !== undefined) spec.height = params.height;
     if (params.ref_image_size !== undefined) spec.ref_image_size = params.ref_image_size;
     if (params.upscale_2k !== undefined) spec.upscale_2k = params.upscale_2k;
+    if (params.motion_repair_strength !== undefined) spec.motion_repair_strength = params.motion_repair_strength;
+    if (params.lowres_scale !== undefined) spec.lowres_scale = params.lowres_scale;
+    if (params.transition_step !== undefined) spec.transition_step = params.transition_step;
+    if (params.unet_model !== undefined) spec.unet_model = params.unet_model;
     if (params.anime_strength !== undefined) spec.anime_strength = params.anime_strength;
     if (params.wushu_strength !== undefined) spec.wushu_strength = params.wushu_strength;
     if (params.backend !== undefined) spec.backend = params.backend;
