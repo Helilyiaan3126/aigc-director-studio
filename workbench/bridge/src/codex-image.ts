@@ -2,6 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import type { Dirent } from "node:fs";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
 import { atomicWriteBytes, HttpError } from "./fs-utils.ts";
@@ -15,6 +16,7 @@ const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".bm
 const WINDOWS_IMAGE_PATH_RE = /^[A-Za-z]:[\\/].+\.(?:avif|bmp|gif|jpe?g|png|webp)$/i;
 const POSIX_IMAGE_PATH_RE = /^\/.+\.(?:avif|bmp|gif|jpe?g|png|webp)$/i;
 const DATA_URL_IMAGE_RE = /^data:image\/(png|jpeg|jpg|webp|gif|bmp|avif);base64,([A-Za-z0-9+/]+={0,2})$/i;
+const SAFE_THREAD_ID_RE = /^[A-Za-z0-9._-]+$/;
 const MAX_JOBS_IN_MEMORY = 200;
 
 export type CodexAvailability = {
@@ -258,9 +260,66 @@ function collectImageCandidatesFromValue(
     }
 }
 
-export function extractCodexImagesFromJsonl(stdout: string): ExtractedCodexImage[] {
-    const out: ExtractedCodexImage[] = [];
-    const seenPaths = new Set<string>();
+function normalizePathForCompare(filePath: string): string {
+    const resolved = path.resolve(filePath);
+    return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+export function extractCodexThreadIdFromJsonl(stdout: string): string | null {
+    let fallbackThreadId: string | null = null;
+    for (const rawLine of stdout.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line || !line.startsWith("{")) continue;
+        let parsed: Record<string, unknown>;
+        try {
+            parsed = JSON.parse(line) as Record<string, unknown>;
+        } catch {
+            continue;
+        }
+        const rawThreadId =
+            typeof parsed.thread_id === "string"
+                ? parsed.thread_id
+                : typeof parsed.threadId === "string"
+                  ? parsed.threadId
+                  : "";
+        const trimmed = rawThreadId.trim();
+        if (!trimmed || trimmed === "." || trimmed === ".." || !SAFE_THREAD_ID_RE.test(trimmed)) {
+            continue;
+        }
+        if (parsed.type === "thread.started") {
+            return trimmed;
+        }
+        if (!fallbackThreadId) {
+            fallbackThreadId = trimmed;
+        }
+    }
+    return fallbackThreadId;
+}
+
+export function resolveCodexHome(env: NodeJS.ProcessEnv = process.env): string {
+    const explicit = (env.CODEX_HOME || "").trim();
+    if (explicit) {
+        const home = os.homedir();
+        const expanded =
+            explicit === "~"
+                ? home
+                : explicit.startsWith("~/") || explicit.startsWith("~\\")
+                  ? path.join(home, explicit.slice(2))
+                  : explicit;
+        return path.resolve(expanded);
+    }
+    const home = (env !== process.env ? env.USERPROFILE || env.HOME : undefined) || os.homedir();
+    return path.join(home, ".codex");
+}
+
+function splitCodexJsonlImages(stdout: string): {
+    primary: ExtractedCodexImage[];
+    fallback: ExtractedCodexImage[];
+} {
+    const primary: ExtractedCodexImage[] = [];
+    const fallback: ExtractedCodexImage[] = [];
+    const seenPrimaryPaths = new Set<string>();
+    const seenFallbackPaths = new Set<string>();
     const fallbackEvents: Record<string, unknown>[] = [];
 
     for (const rawLine of stdout.split(/\r?\n/)) {
@@ -279,31 +338,34 @@ export function extractCodexImagesFromJsonl(stdout: string): ExtractedCodexImage
             !Array.isArray(item) &&
             (item as Record<string, unknown>).type === "image_generation"
         ) {
-            collectImageCandidatesFromValue(item, out, seenPaths);
+            collectImageCandidatesFromValue(item, primary, seenPrimaryPaths);
         } else {
             fallbackEvents.push(parsed);
         }
     }
 
-    if (out.length === 0) {
-        for (const ev of fallbackEvents) {
-            const item = ev.item;
-            if (
-                item &&
-                typeof item === "object" &&
-                !Array.isArray(item) &&
-                ["agent_message", "mcp_tool_call", "dynamic_tool_call", "tool_result"].includes(
-                    String((item as Record<string, unknown>).type || ""),
-                )
-            ) {
-                collectImageCandidatesFromValue(item, out, seenPaths);
-            } else if ("savedPath" in ev || "saved_path" in ev) {
-                collectImageCandidatesFromValue(ev, out, seenPaths);
-            }
+    for (const ev of fallbackEvents) {
+        const item = ev.item;
+        if (
+            item &&
+            typeof item === "object" &&
+            !Array.isArray(item) &&
+            ["agent_message", "mcp_tool_call", "dynamic_tool_call", "tool_result"].includes(
+                String((item as Record<string, unknown>).type || ""),
+            )
+        ) {
+            collectImageCandidatesFromValue(item, fallback, seenFallbackPaths);
+        } else if ("savedPath" in ev || "saved_path" in ev) {
+            collectImageCandidatesFromValue(ev, fallback, seenFallbackPaths);
         }
     }
 
-    return out;
+    return { primary, fallback };
+}
+
+export function extractCodexImagesFromJsonl(stdout: string): ExtractedCodexImage[] {
+    const { primary, fallback } = splitCodexJsonlImages(stdout);
+    return primary.length > 0 ? primary : fallback;
 }
 
 function extractLastErrorFromJsonl(stdout: string): string {
@@ -332,24 +394,41 @@ function extractLastErrorFromJsonl(stdout: string): string {
     return lastError;
 }
 
-async function scanWorkDirForImage(workDir: string): Promise<string | null> {
-    let entries: Dirent[];
-    try {
-        entries = await fs.readdir(workDir, { withFileTypes: true });
-    } catch {
-        return null;
-    }
+async function scanDirForLatestImage(
+    rootDir: string,
+    excludePaths?: Set<string>,
+    maxDepth = 2,
+): Promise<string | null> {
     const candidates: Array<{ filePath: string; mtimeMs: number }> = [];
-    for (const entry of entries) {
-        if (!entry.isFile()) continue;
-        const ext = path.extname(entry.name).toLowerCase();
-        if (!IMAGE_EXTENSIONS.has(ext)) continue;
-        const full = path.join(workDir, entry.name);
-        const st = await fs.stat(full).catch(() => null);
-        if (st && st.isFile() && st.size > 0) {
-            candidates.push({ filePath: full, mtimeMs: st.mtimeMs });
+
+    const walk = async (dir: string, depth: number): Promise<void> => {
+        let entries: Dirent[];
+        try {
+            entries = await fs.readdir(dir, { withFileTypes: true });
+        } catch {
+            return;
         }
-    }
+        for (const entry of entries) {
+            if (entry.isSymbolicLink()) continue;
+            const full = path.join(dir, entry.name);
+            if (entry.isDirectory()) {
+                if (depth < maxDepth) {
+                    await walk(full, depth + 1);
+                }
+                continue;
+            }
+            if (!entry.isFile()) continue;
+            const ext = path.extname(entry.name).toLowerCase();
+            if (!IMAGE_EXTENSIONS.has(ext)) continue;
+            if (excludePaths?.has(normalizePathForCompare(full))) continue;
+            const st = await fs.stat(full).catch(() => null);
+            if (st && st.isFile() && st.size > 0) {
+                candidates.push({ filePath: full, mtimeMs: st.mtimeMs });
+            }
+        }
+    };
+
+    await walk(rootDir, 0);
     candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
     return candidates[0]?.filePath ?? null;
 }
@@ -436,43 +515,68 @@ function pruneFinishedJobs(): void {
     }
 }
 
+async function readImageFileResult(filePath: string): Promise<{ bytes: Buffer; ext: string }> {
+    const ext = path.extname(filePath).slice(1).toLowerCase() || "png";
+    return {
+        bytes: await fs.readFile(filePath),
+        ext: ext === "jpeg" ? "jpg" : ext,
+    };
+}
+
 async function resolveGeneratedBytes(
     stdout: string,
     workDir: string,
+    options?: { env?: NodeJS.ProcessEnv; refPaths?: string[] },
 ): Promise<{ bytes: Buffer; ext: string } | null> {
-    const extracted = extractCodexImagesFromJsonl(stdout);
-    for (const item of extracted) {
-        if (item.kind === "bytes" && item.bytes.length > 0) {
-            return { bytes: item.bytes, ext: item.ext };
-        }
-        if (item.kind === "path") {
-            const candidatePath = path.isAbsolute(item.path)
-                ? item.path
-                : path.resolve(workDir, item.path);
-            try {
-                const st = await fs.stat(candidatePath);
-                if (st.isFile() && st.size > 0) {
-                    const ext = path.extname(candidatePath).slice(1).toLowerCase() || "png";
-                    return {
-                        bytes: await fs.readFile(candidatePath),
-                        ext: ext === "jpeg" ? "jpg" : ext,
-                    };
-                }
-            } catch {
-                // continue to next candidate
+    const excludePaths = new Set((options?.refPaths || []).map(normalizePathForCompare));
+
+    const readFirstValidCandidate = async (
+        candidates: ExtractedCodexImage[],
+    ): Promise<{ bytes: Buffer; ext: string } | null> => {
+        for (const item of candidates) {
+            if (item.kind === "bytes" && item.bytes.length > 0) {
+                return { bytes: item.bytes, ext: item.ext };
             }
+            if (item.kind === "path") {
+                const candidatePath = path.isAbsolute(item.path)
+                    ? item.path
+                    : path.resolve(workDir, item.path);
+                if (excludePaths.has(normalizePathForCompare(candidatePath))) {
+                    continue;
+                }
+                try {
+                    const st = await fs.stat(candidatePath);
+                    if (st.isFile() && st.size > 0) {
+                        return await readImageFileResult(candidatePath);
+                    }
+                } catch {
+                    // continue to next candidate
+                }
+            }
+        }
+        return null;
+    };
+
+    const { primary, fallback } = splitCodexJsonlImages(stdout);
+    const primaryHit = await readFirstValidCandidate(primary);
+    if (primaryHit) return primaryHit;
+
+    // codex exec --json (e.g. 0.172.0) saves image_generation outputs to $CODEX_HOME/generated_images/<thread_id>/ without emitting an image_generation JSONL item.
+    const threadId = extractCodexThreadIdFromJsonl(stdout);
+    if (threadId) {
+        const threadImagesDir = path.join(resolveCodexHome(options?.env ?? process.env), "generated_images", threadId);
+        const generatedFile = await scanDirForLatestImage(threadImagesDir, excludePaths);
+        if (generatedFile) {
+            return await readImageFileResult(generatedFile);
         }
     }
 
-    const workDirFile = await scanWorkDirForImage(workDir);
+    const workDirFile = await scanDirForLatestImage(workDir, excludePaths);
     if (workDirFile) {
-        const ext = path.extname(workDirFile).slice(1).toLowerCase() || "png";
-        return {
-            bytes: await fs.readFile(workDirFile),
-            ext: ext === "jpeg" ? "jpg" : ext,
-        };
+        return await readImageFileResult(workDirFile);
     }
-    return null;
+
+    return await readFirstValidCandidate(fallback);
 }
 
 export async function dispatchCodexImage(input: {
@@ -575,7 +679,10 @@ export async function dispatchCodexImage(input: {
 
             const stdoutText = Buffer.concat(stdoutChunks).toString("utf8");
             const stderrText = Buffer.concat(stderrChunks).toString("utf8");
-            const generated = await resolveGeneratedBytes(stdoutText, workDir);
+            const generated = await resolveGeneratedBytes(stdoutText, workDir, {
+                env,
+                refPaths: input.refPaths,
+            });
 
             if (!generated) {
                 const jsonlError = extractLastErrorFromJsonl(stdoutText);

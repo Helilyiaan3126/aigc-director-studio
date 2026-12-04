@@ -20,14 +20,16 @@ export default function EmbedRedirectPage() {
             }
             try {
                 const last = await studioApi.getLastLocation();
-                if (last.projectId && last.projectId !== studio.activeProjectId) {
-                    const exists = studio.projects.some((p) => p.id === last.projectId);
-                    if (exists) {
-                        await studio.switchProject(last.projectId);
-                    }
-                }
-                const targetProjectId = useStudioStore.getState().activeProjectId || studio.projects[0]?.id || null;
+                const hasLast = Boolean(last.projectId && studio.projects.some((p) => p.id === last.projectId));
+                const targetProjectId =
+                    (hasLast ? last.projectId : null) ||
+                    useStudioStore.getState().activeProjectId ||
+                    studio.projects[0]?.id ||
+                    null;
                 if (targetProjectId) {
+                    if (targetProjectId !== useStudioStore.getState().activeProjectId) {
+                        await studio.switchProject(targetProjectId);
+                    }
                     const { canvases } = await studioApi.listCanvases<{ id: string }>(targetProjectId);
                     const targetCanvasId =
                         last.projectId === targetProjectId && last.canvasId && canvases.some((c) => c.id === last.canvasId)

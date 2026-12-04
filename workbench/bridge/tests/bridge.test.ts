@@ -8,6 +8,7 @@ import { after, before, describe, test } from "node:test";
 import {
     CODEX_IMAGE_PROFILE_ID,
     extractCodexImagesFromJsonl,
+    extractCodexThreadIdFromJsonl,
 } from "../src/codex-image.ts";
 import { createBridgeServer } from "../src/server.ts";
 import type {
@@ -1391,6 +1392,125 @@ console.log(JSON.stringify({
             assert.match(captured.stdinText, /16:9/);
         } finally {
             await onlineBridge.stop();
+            await fakeEngine.close();
+            await fs.rm(tmpRoot, { recursive: true, force: true });
+        }
+    });
+
+    test("extractCodexThreadIdFromJsonl extracts valid thread_id and rejects unsafe path traversal", () => {
+        assert.equal(
+            extractCodexThreadIdFromJsonl([
+                JSON.stringify({ type: "thread.started", thread_id: "01a241a5-51e1-7642-88e7-43a5427f0c74" }),
+                JSON.stringify({ type: "turn.started" }),
+            ].join("\n")),
+            "01a241a5-51e1-7642-88e7-43a5427f0c74",
+        );
+        assert.equal(
+            extractCodexThreadIdFromJsonl(
+                JSON.stringify({ type: "thread.started", thread_id: "../escape" }),
+            ),
+            null,
+        );
+        assert.equal(
+            extractCodexThreadIdFromJsonl(
+                JSON.stringify({ type: "thread.started", thread_id: ".." }),
+            ),
+            null,
+        );
+    });
+
+    test("resolves codex-cli 0.172+ output from CODEX_HOME/generated_images/<thread_id> and excludes input ref paths", async () => {
+        const GENERATED_PNG = Buffer.from(
+            "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR42mP8z8BQzwAEjDAGMDAAX5oFAf8A/S8AAAAASUVORK5CYII=",
+            "base64",
+        );
+        const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "studio-codex-thread-img-"));
+        const studioRoot = path.join(tmpRoot, "studio");
+        const projDir = path.join(studioRoot, "projects", "codex-proj");
+        const tmpCodexHome = path.join(tmpRoot, "codex-home");
+        await fs.mkdir(path.join(projDir, "assets"), { recursive: true });
+        await fs.mkdir(path.join(projDir, ".workbench"), { recursive: true });
+        await fs.writeFile(
+            path.join(studioRoot, "studio.json"),
+            JSON.stringify({ studio_root: studioRoot, active_project: "codex-proj" }),
+        );
+        await fs.writeFile(
+            path.join(projDir, ".workbench", "project.json"),
+            JSON.stringify({ id: "codex-proj", title: "Codex Thread Test" }),
+        );
+        const refDiskPath = path.join(projDir, "assets", "ref1.png");
+        await fs.writeFile(refDiskPath, TINY_PNG);
+
+        const extOutDir = path.join(tmpRoot, "ext");
+        const fakeEngine = await startFakeEngine(extOutDir);
+
+        const mockJs = path.join(tmpRoot, "mock-codex-0172.mjs");
+        await fs.writeFile(
+            mockJs,
+            `
+import fs from "node:fs";
+import path from "node:path";
+const threadId = "01a241a5-mock-thread";
+const outDir = path.join(${JSON.stringify(tmpCodexHome)}, "generated_images", threadId);
+fs.mkdirSync(outDir, { recursive: true });
+fs.writeFileSync(path.join(outDir, "exec-real-shape.png"), Buffer.from(${JSON.stringify(GENERATED_PNG.toString("base64"))}, "base64"));
+console.log(JSON.stringify({ type: "thread.started", thread_id: threadId }));
+console.log(JSON.stringify({ type: "turn.started" }));
+console.log(JSON.stringify({ type: "item.completed", item: { id: "item_0", type: "agent_message", text: ${JSON.stringify(refDiskPath)} } }));
+console.log(JSON.stringify({ type: "item.completed", item: { id: "item_1", type: "agent_message", text: "已生成 1:1 图像。" } }));
+console.log(JSON.stringify({ type: "turn.completed" }));
+`,
+            "utf8",
+        );
+
+        const codexEnv = {
+            ...process.env,
+            CODEX_IMAGE_ENABLED: "auto",
+            CODEX_BIN: mockJs,
+            CODEX_HOME: tmpCodexHome,
+        };
+        const bridge = createBridgeServer({
+            studioRoot,
+            port: 0,
+            host: "127.0.0.1",
+            engineUrl: fakeEngine.url,
+            codexEnv,
+        });
+        const info = await bridge.start();
+        try {
+            fakeEngine.state.requests.length = 0;
+            const dispatch = await apiJson<{ ok: boolean; jobId: string }>(info.url, "/api/engine/image-dispatch", {
+                method: "POST",
+                body: JSON.stringify({
+                    profileId: CODEX_IMAGE_PROFILE_ID,
+                    prompt: "黄昏暖光人像改图",
+                    params: { aspect: "1:1", quality: "low" },
+                    references: [{ relPath: "assets/ref1.png" }],
+                }),
+            });
+            assert.equal(dispatch.status, 202);
+
+            let finalJob: { status: string; imageUrls?: string[]; error?: string } | null = null;
+            for (let i = 0; i < 60; i += 1) {
+                const polled = await apiJson<typeof finalJob>(
+                    info.url,
+                    `/api/engine/image-jobs/${dispatch.data.jobId}?projectId=codex-proj`,
+                );
+                finalJob = polled.data;
+                if (finalJob?.status === "done" || finalJob?.status === "failed") break;
+                await new Promise((r) => setTimeout(r, 50));
+            }
+            assert.equal(finalJob?.status, "done", finalJob?.error);
+            assert.equal(finalJob?.imageUrls?.length, 1);
+
+            const fetchedImg = await fetch(info.url + finalJob!.imageUrls![0]);
+            assert.equal(fetchedImg.status, 200);
+            const received = Buffer.from(await fetchedImg.arrayBuffer());
+            assert.deepEqual(received, GENERATED_PNG);
+            assert.notDeepEqual(received, TINY_PNG);
+            assert.equal(fakeEngine.state.requests.length, 0);
+        } finally {
+            await bridge.stop();
             await fakeEngine.close();
             await fs.rm(tmpRoot, { recursive: true, force: true });
         }

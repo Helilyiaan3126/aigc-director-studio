@@ -62,6 +62,14 @@ async function demo(root, supplied) {
       await pipeline(res.body,fs.createWriteStream(file));
     }
     archive('install',file,projects);
+    const cfg=path.join(root,'studio.json');
+    if(fs.existsSync(cfg)) {
+      const parsed=JSON.parse(fs.readFileSync(cfg,'utf8'));
+      if(parsed && (parsed.active_project===null || parsed.active_project===undefined || parsed.active_project==='')) {
+        parsed.active_project='zhiqing-demo';
+        fs.writeFileSync(cfg,JSON.stringify(parsed,null,2));
+      }
+    }
     console.log(path.join(projects,'zhiqing-demo'));
   } finally { if(temp) fs.rmSync(temp,{recursive:true,force:true}); }
 }
