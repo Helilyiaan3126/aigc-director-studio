@@ -1,0 +1,72 @@
+{
+  "id": "hybrid_cobijada_768p",
+  "label": "Hybrid 768P 首帧锁死 + 多参考图 (Cobijada 8步三LoRA)",
+  "backend": "remote_http",
+  "mode": "ref2va",
+  "template": "hybrid_cobijada_768p.api.json",
+  "steps": 8,
+  "sampler": "res_multistep",
+  "scheduler": "simple",
+  "fps": 24,
+  "default_duration_sec": 15,
+  "uses_speed_slider": true,
+  "max_refs": 9,
+  "presets": {
+    "16:9": [
+      1344,
+      768
+    ],
+    "9:16": [
+      768,
+      1344
+    ],
+    "1:1": [
+      1024,
+      1024
+    ]
+  },
+  "slots": [
+    {
+      "key": "image1",
+      "label": "首帧像素锁死图 (<Picture 1>, frame 0)",
+      "mediaType": "image",
+      "required": true,
+      "maxCount": 1,
+      "description": "同时作为第 0 帧像素硬锚点与 <Picture 1> 视觉语义参考（必填）"
+    },
+    {
+      "key": "image2",
+      "label": "角色/分镜参考图 2 (<Picture 2>)",
+      "mediaType": "image",
+      "required": false,
+      "maxCount": 1,
+      "description": "人物三视图或后续镜头分镜图"
+    },
+    {
+      "key": "image3",
+      "label": "角色/分镜参考图 3 (<Picture 3>)",
+      "mediaType": "image",
+      "required": false,
+      "maxCount": 1,
+      "description": "后续镜头分镜图或场景锚点"
+    },
+    {
+      "key": "image4",
+      "label": "角色/分镜参考图 4 (<Picture 4>)",
+      "mediaType": "image",
+      "required": false,
+      "maxCount": 1,
+      "description": "后续镜头分镜图或场景锚点"
+    },
+    {
+      "key": "image5",
+      "label": "参考图 5 (<Picture 5>)",
+      "mediaType": "image",
+      "required": false,
+      "maxCount": 1,
+      "description": "可选辅助参考图"
+    }
+  ],
+  "summary": "Cobijada Hybrid INT8 + MiniMaxH3ReferenceToVideo + MiniMaxH3AddGuide(frame_idx=0) 首帧锁死叠加多参考图",
+  "kind": "video"
+}

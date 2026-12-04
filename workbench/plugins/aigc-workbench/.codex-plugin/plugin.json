@@ -1,0 +1,28 @@
+{
+  "name": "aigc-workbench",
+  "version": "0.1.0",
+  "description": "Use Codex, T3 Code, or any MCP client to inspect workbench annotations, cropped regions, canvases, and Video Cards through Studio Bridge.",
+  "author": {
+    "name": "AIGC Workbench"
+  },
+  "license": "MIT",
+  "keywords": ["aigc-workbench", "canvas", "annotations", "mcp", "studio-bridge"],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "AIGC Workbench",
+    "shortDescription": "画布实时同步与批注审片联动工作台",
+    "longDescription": "连接本地 Studio Bridge MCP 服务，读取当前画布批注简报与局部裁图，实时修改画布节点、连线与 Video Card 提示词，并把改后高亮推回右侧内置浏览器。",
+    "developerName": "AIGC Workbench",
+    "category": "Productivity",
+    "capabilities": ["Canvas", "Annotations", "MCP", "Creative Workflow"],
+    "defaultPrompt": [
+      "打开 AIGC 工作台",
+      "读取当前画布待处理批注并修改",
+      "查看批注局部裁图并给出修改方案"
+    ],
+    "brandColor": "#2563EB",
+    "composerIcon": "./assets/icon.png",
+    "logo": "./assets/icon.png"
+  }
+}

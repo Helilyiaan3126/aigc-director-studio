@@ -1,0 +1,155 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+
+import {
+    defaultParamsForSchema,
+    ENGINE_IMAGE_PREFIX,
+    extractEngineProfileId,
+    getEngineImageProfiles,
+    getEngineVideoProfiles,
+    getEngineWorkflowStatus,
+    isEngineImageModel,
+    naturalCompareShotId,
+    resolveCardSlotBindings,
+    snapH3Frames,
+    toEngineImageModelId,
+    validatePromptAgainstSchema,
+} from "../../src/studio-ext/schema-helpers.ts";
+import type { ProfileSchema } from "../../src/studio-ext/types.ts";
+
+it("uses distinct image model IDs and leaves video and upscale workflows in the video picker", () => {
+    const image = makeProfile({ id: "local-image", kind: "image" });
+    const video = makeProfile({ id: "local-video", kind: "video" });
+    const upscale = makeProfile({ id: "upscale", kind: "upscale" });
+    const profiles = [image, video, upscale];
+    const model = toEngineImageModelId(image.id);
+    assert.equal(ENGINE_IMAGE_PREFIX, "engine:");
+    assert.equal(model, "engine:local-image");
+    assert.equal(extractEngineProfileId(model), image.id);
+    assert.equal(isEngineImageModel(model), true);
+    assert.equal(isEngineImageModel("channel::local-image"), false);
+    assert.equal(isEngineImageModel(undefined), false);
+    assert.deepEqual(getEngineImageProfiles(profiles), [image]);
+    assert.deepEqual(getEngineVideoProfiles(profiles), [video, upscale]);
+});
+
+function makeProfile(overrides: Partial<ProfileSchema>): ProfileSchema {
+    return {
+        id: "test_profile",
+        label: "Test Profile",
+        backend: "local",
+        mode: "ref2va",
+        kind: "video",
+        steps: 8,
+        sampler: "euler",
+        fps: 24,
+        uses_speed_slider: false,
+        presets: { "16:9": "1344x768", "9:16": "768x1344" },
+        summary: "Test",
+        slots: [],
+        params: [],
+        hints: { forbiddenPhrases: [], frameGrid: "17k+5", fps: 24 },
+        ...overrides,
+    };
+}
+
+describe("schema-helpers", () => {
+    it("labels online and offline engine workflows while keeping cached profiles visible", () => {
+        const profiles = [makeProfile({})];
+        assert.deepEqual(getEngineWorkflowStatus(profiles, true), {
+            groupLabel: "引擎工作流",
+            hasProfiles: true,
+            showOfflineHint: false,
+        });
+        assert.deepEqual(getEngineWorkflowStatus([], false), {
+            groupLabel: "引擎工作流（未连接）",
+            hasProfiles: false,
+            showOfflineHint: true,
+        });
+        assert.deepEqual(getEngineWorkflowStatus(profiles, false), {
+            groupLabel: "引擎工作流（引擎离线）",
+            hasProfiles: true,
+            showOfflineHint: false,
+        });
+    });
+
+    it("snaps duration seconds to MiniMax H3 17k+5 frame grid", () => {
+        assert.deepEqual(snapH3Frames(8, 24), { frames: 192, actualSec: 8 });
+        assert.deepEqual(snapH3Frames(5, 24), { frames: 124, actualSec: 5.17 });
+        assert.deepEqual(snapH3Frames(0.5, 24), { frames: 39, actualSec: 1.63 });
+    });
+
+    it("detects forbidden slow-motion terms across primary and note prompts", () => {
+        const schema = makeProfile({
+            id: "local_cobijada_768p",
+            uses_speed_slider: true,
+            hints: {
+                forbiddenPhrases: ["慢动作", "slow motion", "slow-motion", "slowmo"],
+                frameGrid: "17k+5",
+                fps: 24,
+            },
+        });
+        assert.equal(validatePromptAgainstSchema("Normal fast punch", "正常拳击", schema).length, 0);
+        const warnings = validatePromptAgainstSchema("A slow-motion leap", "带一点慢动作感", schema);
+        assert.equal(warnings.length, 1);
+        assert.match(warnings[0], /慢动作/);
+        assert.match(warnings[0], /slow-motion/);
+    });
+
+    it("resolves 0, 1, 4, and video slot bindings with missing-on-disk flags", () => {
+        const t2v = makeProfile({ id: "t2v", mode: "t2v", slots: [] });
+        assert.deepEqual(resolveCardSlotBindings({ slots: {}, missingSlotKeys: [] }, t2v), []);
+
+        const i2va = makeProfile({
+            id: "fl2va_8step",
+            mode: "i2va",
+            slots: [{ key: "first_frame", label: "首帧", mediaType: "image", required: true, maxCount: 1 }],
+        });
+        const i2vaResolved = resolveCardSlotBindings(
+            { slots: { first_frame: "assets/scenes/scene_01.png" }, missingSlotKeys: ["first_frame"] },
+            i2va,
+        );
+        assert.equal(i2vaResolved.length, 1);
+        assert.equal(i2vaResolved[0].missingOnDisk, true);
+
+        const ref2va = makeProfile({
+            id: "local_cobijada_768p",
+            mode: "ref2va",
+            slots: [
+                { key: "image1", label: "图1", mediaType: "image", required: true, maxCount: 1 },
+                { key: "image2", label: "图2", mediaType: "image", required: false, maxCount: 1 },
+                { key: "image3", label: "图3", mediaType: "image", required: false, maxCount: 1 },
+                { key: "image4", label: "图4", mediaType: "image", required: false, maxCount: 1 },
+            ],
+        });
+        const refResolved = resolveCardSlotBindings(
+            { slots: { image1: "assets/characters/yiyi.png", image3: "assets/scenes/room.png" }, missingSlotKeys: [] },
+            ref2va,
+        );
+        assert.equal(refResolved.length, 4);
+        assert.equal(refResolved[0].boundRelPath, "assets/characters/yiyi.png");
+        assert.equal(refResolved[1].boundRelPath, undefined);
+        assert.equal(refResolved[2].boundRelPath, "assets/scenes/room.png");
+
+        const upscale = makeProfile({
+            id: "relayvsr_2k",
+            kind: "upscale",
+            mode: "upscale",
+            slots: [{ key: "input_video", label: "输入视频", mediaType: "video", required: true, maxCount: 1 }],
+        });
+        const upResolved = resolveCardSlotBindings({ slots: { input_video: "outputs/s01.mp4" }, missingSlotKeys: [] }, upscale);
+        assert.equal(upResolved.length, 1);
+        assert.equal(upResolved[0].mediaType, "video");
+    });
+
+    it("extracts default params from schema and sorts shot IDs naturally", () => {
+        const schema = makeProfile({
+            params: [
+                { key: "aspect", label: "画幅", type: "select", options: ["9:16", "16:9"], default: "9:16" },
+                { key: "duration_sec", label: "时长", type: "number", min: 2, max: 15, default: 8 },
+            ],
+        });
+        assert.deepEqual(defaultParamsForSchema(schema), { aspect: "9:16", duration_sec: 8 });
+        assert.deepEqual(["S10", "S02", "S1", "S20", "S03"].sort(naturalCompareShotId), ["S1", "S02", "S03", "S10", "S20"]);
+    });
+});

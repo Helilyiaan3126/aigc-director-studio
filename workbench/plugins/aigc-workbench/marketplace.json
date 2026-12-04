@@ -1,0 +1,13 @@
+{
+  "name": "aigc-workbench-local",
+  "version": 1,
+  "description": "Local marketplace for the AIGC Workbench Codex and ZCode plugin.",
+  "plugins": [
+    {
+      "name": "aigc-workbench",
+      "version": "0.1.0",
+      "description": "Canvas annotation review, region crop inspection, and live Studio Bridge sync.",
+      "source": "."
+    }
+  ]
+}

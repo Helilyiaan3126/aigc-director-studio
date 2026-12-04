@@ -1,0 +1,708 @@
+import { useEffect, useState, type ReactNode } from "react";
+import { App } from "antd";
+import {
+    BetweenHorizontalStart,
+    Copy,
+    Crop,
+    Eye,
+    EyeOff,
+    FolderOpen,
+    GalleryHorizontal,
+    GalleryHorizontalEnd,
+    Group,
+    Languages,
+    LayoutGrid,
+    Pin,
+    Plus,
+    Send,
+    ShieldAlert,
+    Trash2,
+    Ungroup,
+} from "lucide-react";
+import { useTranslation } from "react-i18next";
+
+import { canvasThemes } from "@/lib/canvas-theme";
+import { captureVideoFrame, type VideoFramePosition } from "@/lib/canvas/canvas-video-frame";
+import { useThemeStore } from "@/stores/use-theme-store";
+import { CanvasNodeType, type CanvasNodeData, type ContextMenuState } from "@/types/canvas";
+import { useAnnotationsStore } from "../../stores/use-annotations-store";
+import { useEngineProfilesStore } from "../../stores/use-engine-profiles-store";
+import { useStudioStore } from "../../stores/use-studio-store";
+import type { AnnotationAnchor } from "../../types";
+import { clampMenuPosition, copyTextToClipboard, joinStudioAbsPath } from "../../utils/clipboard";
+import { captureVideoFrameDataUrl } from "../../utils/image-region-crop";
+import { checkForbiddenPhrases } from "../../utils/workbench-translate";
+import { ImageRegionAnnotator, type ImageRegionBaseAnchor } from "./image-region-annotator";
+import { QuickAnnotationPopover } from "./quick-annotation-popover";
+import { TranslateBubble } from "./translate-bubble";
+
+export type CanvasContextMenuState =
+    | ContextMenuState
+    | { type: "canvas"; x: number; y: number; worldX: number; worldY: number };
+
+type WorkbenchContextMenuProps = {
+    menu: CanvasContextMenuState;
+    projectId: string | null;
+    studioRoot: string;
+    canvasId: string;
+    targetNode: CanvasNodeData | null;
+    selectedText?: string;
+    canCaptureVideoFrame: boolean;
+    canGroup?: boolean;
+    canUngroup?: boolean;
+    onClose: () => void;
+    onCaptureVideoFrame: (position: VideoFramePosition) => void;
+    onDuplicate: () => void;
+    onGroup?: () => void;
+    onUngroup?: () => void;
+    onDelete: () => void;
+    onOpenQuickAnnotate: (anchor: AnnotationAnchor, x: number, y: number, mode: "staged" | "direct") => void;
+    onOpenRegionAnnotate: (imageSrc: string, baseAnchor: ImageRegionBaseAnchor, mode: "staged" | "direct") => void;
+    onTranslateText: (text: string, x: number, y: number, nodeId?: string) => void;
+    onCheckForbidden: (text: string) => void;
+    onArrangeStageLayout: () => void;
+};
+
+function ContextMenuShell({
+    x,
+    y,
+    children,
+    onClose,
+}: {
+    x: number;
+    y: number;
+    children: ReactNode;
+    onClose: () => void;
+}) {
+    const theme = canvasThemes[useThemeStore((state) => state.theme)];
+
+    useEffect(() => {
+        const close = (event: PointerEvent) => {
+            const target = event.target;
+            if (target instanceof Element && target.closest(".ant-popover")) return;
+            onClose();
+        };
+        const onKey = (event: KeyboardEvent) => {
+            if (event.key === "Escape") onClose();
+        };
+        window.addEventListener("pointerdown", close);
+        window.addEventListener("keydown", onKey);
+        return () => {
+            window.removeEventListener("pointerdown", close);
+            window.removeEventListener("keydown", onKey);
+        };
+    }, [onClose]);
+
+    const pos = clampMenuPosition(x, y, 224, 320);
+
+    return (
+        <div
+            className="fixed z-[105] min-w-52 overflow-hidden rounded-xl border py-1 shadow-2xl"
+            style={{
+                left: pos.left,
+                top: pos.top,
+                background: theme.toolbar.panel,
+                borderColor: theme.toolbar.border,
+                color: theme.node.text,
+            }}
+            onPointerDown={(event) => event.stopPropagation()}
+            onContextMenu={(event) => event.preventDefault()}
+        >
+            {children}
+        </div>
+    );
+}
+
+function MenuButton({
+    icon,
+    label,
+    onClick,
+    danger = false,
+}: {
+    icon: ReactNode;
+    label: string;
+    onClick?: () => void;
+    danger?: boolean;
+}) {
+    const theme = canvasThemes[useThemeStore((state) => state.theme)];
+
+    return (
+        <button
+            type="button"
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs transition-colors hover:bg-black/5 dark:hover:bg-white/10"
+            style={{ color: danger ? "#f87171" : theme.node.text }}
+            onClick={onClick}
+        >
+            {icon}
+            <span>{label}</span>
+        </button>
+    );
+}
+
+function MenuDivider() {
+    const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    return <div className="my-1 border-t" style={{ borderColor: theme.toolbar.border }} />;
+}
+
+export function WorkbenchContextMenu({
+    menu,
+    projectId,
+    studioRoot,
+    canvasId,
+    targetNode,
+    selectedText,
+    canCaptureVideoFrame,
+    canGroup,
+    canUngroup,
+    onClose,
+    onCaptureVideoFrame,
+    onDuplicate,
+    onGroup,
+    onUngroup,
+    onDelete,
+    onOpenQuickAnnotate,
+    onOpenRegionAnnotate,
+    onTranslateText,
+    onCheckForbidden,
+    onArrangeStageLayout,
+}: WorkbenchContextMenuProps) {
+    const { message } = App.useApp();
+    const { t } = useTranslation();
+    const showResolved = useAnnotationsStore((s) => s.showResolved);
+    const setShowResolved = useAnnotationsStore((s) => s.setShowResolved);
+
+    const buildDefaultAnchor = (): AnnotationAnchor => {
+        if (selectedText?.trim()) {
+            return {
+                kind: "text_selection",
+                canvasId,
+                ...(targetNode ? { nodeId: targetNode.id } : {}),
+                ...(targetNode?.metadata?.studioCardId ? { cardId: targetNode.metadata.studioCardId } : {}),
+                selectedText: selectedText.trim(),
+            };
+        }
+        if (menu.type === "node" && targetNode) {
+            return {
+                kind: "node",
+                canvasId,
+                nodeId: targetNode.id,
+                nodeTitle: targetNode.title,
+                nodeType: targetNode.type,
+            };
+        }
+        if (menu.type === "canvas") {
+            return {
+                kind: "canvas_point",
+                canvasId,
+                x: menu.worldX,
+                y: menu.worldY,
+            };
+        }
+        return { kind: "canvas_point", canvasId, x: 0, y: 0 };
+    };
+
+    const imageSrc =
+        menu.type === "node" && targetNode?.type === CanvasNodeType.Image
+            ? targetNode.metadata?.content || ""
+            : "";
+    const videoSrc =
+        menu.type === "node" && targetNode?.type === CanvasNodeType.Video
+            ? targetNode.metadata?.content || ""
+            : "";
+    const assetRelPath =
+        menu.type === "node" ? targetNode?.metadata?.studioAssetRelPath : undefined;
+
+    const textCandidate =
+        selectedText?.trim() ||
+        (menu.type === "node" && targetNode?.type === CanvasNodeType.Text
+            ? (targetNode.metadata?.content || targetNode.metadata?.prompt || "").trim()
+            : menu.type === "node" && targetNode?.metadata?.prompt
+              ? targetNode.metadata.prompt.trim()
+              : "");
+
+    const openVideoFrameAnnotate = async (mode: "staged" | "direct") => {
+        if (!targetNode) return;
+        try {
+            const videoEl = document.querySelector<HTMLVideoElement>(
+                `[data-node-id="${targetNode.id}"] video`,
+            );
+            let frameUrl = "";
+            if (videoEl && videoEl.videoWidth > 0) {
+                frameUrl = captureVideoFrameDataUrl(videoEl);
+            } else if (videoSrc) {
+                const blob = await captureVideoFrame(videoSrc, "current", 0);
+                frameUrl = await new Promise<string>((resolve, reject) => {
+                    const reader = new FileReader();
+                    reader.onload = () => resolve(String(reader.result || ""));
+                    reader.onerror = () => reject(new Error("读取视频帧失败"));
+                    reader.readAsDataURL(blob);
+                });
+            }
+            if (!frameUrl) {
+                message.warning("视频帧尚未就绪，请先播放加载后再截取批注");
+                return;
+            }
+            onClose();
+            onOpenRegionAnnotate(
+                frameUrl,
+                {
+                    canvasId,
+                    nodeId: targetNode.id,
+                    cardId: targetNode.metadata?.studioCardId,
+                    assetRelPath: targetNode.metadata?.studioAssetRelPath,
+                    title: `${targetNode.title || "视频"} (当前帧)`,
+                },
+                mode,
+            );
+        } catch (err) {
+            message.error(err instanceof Error ? err.message : "抓取当前视频帧失败");
+        }
+    };
+
+    return (
+        <ContextMenuShell x={menu.x} y={menu.y} onClose={onClose}>
+            {projectId ? (
+                <>
+                    <MenuButton
+                        icon={<Pin className="size-4" />}
+                        label="钉批注（暂存）"
+                        onClick={() => {
+                            const anchor = buildDefaultAnchor();
+                            onClose();
+                            onOpenQuickAnnotate(anchor, menu.x, menu.y, "staged");
+                        }}
+                    />
+                    <MenuButton
+                        icon={<Send className="size-4" />}
+                        label="批注并复制派单口令"
+                        onClick={() => {
+                            const anchor = buildDefaultAnchor();
+                            onClose();
+                            onOpenQuickAnnotate(anchor, menu.x, menu.y, "direct");
+                        }}
+                    />
+                </>
+            ) : null}
+
+            {projectId && imageSrc ? (
+                <MenuButton
+                    icon={<Crop className="size-4 text-red-500" />}
+                    label="框选局部批注（自动裁图）"
+                    onClick={() => {
+                        onClose();
+                        onOpenRegionAnnotate(
+                            imageSrc,
+                            {
+                                canvasId,
+                                nodeId: targetNode?.id,
+                                cardId: targetNode?.metadata?.studioCardId,
+                                assetRelPath,
+                                title: targetNode?.title,
+                            },
+                            "staged",
+                        );
+                    }}
+                />
+            ) : null}
+
+            {projectId && videoSrc ? (
+                <MenuButton
+                    icon={<Crop className="size-4 text-red-500" />}
+                    label="截当前帧框选批注"
+                    onClick={() => void openVideoFrameAnnotate("staged")}
+                />
+            ) : null}
+
+            {projectId && assetRelPath ? (
+                <MenuButton
+                    icon={<FolderOpen className="size-4" />}
+                    label="复制文件绝对路径"
+                    onClick={async () => {
+                        const abs = joinStudioAbsPath(studioRoot, projectId, assetRelPath);
+                        await copyTextToClipboard(abs);
+                        message.success("已复制文件绝对路径");
+                        onClose();
+                    }}
+                />
+            ) : null}
+
+            {textCandidate ? (
+                <>
+                    <MenuDivider />
+                    <MenuButton
+                        icon={<Languages className="size-4" />}
+                        label="中↔英原地翻译"
+                        onClick={() => {
+                            const replaceNodeId =
+                                !selectedText?.trim() && targetNode?.type === CanvasNodeType.Text
+                                    ? targetNode.id
+                                    : undefined;
+                            onClose();
+                            onTranslateText(textCandidate, menu.x, menu.y, replaceNodeId);
+                        }}
+                    />
+                    <MenuButton
+                        icon={<ShieldAlert className="size-4" />}
+                        label="校验 H3/SD 违禁词"
+                        onClick={() => {
+                            onClose();
+                            onCheckForbidden(textCandidate);
+                        }}
+                    />
+                </>
+            ) : null}
+
+            {menu.type === "canvas" ? (
+                <>
+                    <MenuDivider />
+                    <MenuButton
+                        icon={<LayoutGrid className="size-4" />}
+                        label="自动分阶段摆盘"
+                        onClick={() => {
+                            onClose();
+                            onArrangeStageLayout();
+                        }}
+                    />
+                    <MenuButton
+                        icon={showResolved ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                        label={showResolved ? "隐藏已解决批注" : "显示已解决批注"}
+                        onClick={() => {
+                            setShowResolved(!showResolved);
+                            onClose();
+                        }}
+                    />
+                </>
+            ) : null}
+
+            {menu.type !== "canvas" ? (
+                <>
+                    <MenuDivider />
+                    {canCaptureVideoFrame ? (
+                        <>
+                            <MenuButton
+                                icon={<BetweenHorizontalStart className="size-4" />}
+                                label={t("canvas.videoFrames.first")}
+                                onClick={() => onCaptureVideoFrame("first")}
+                            />
+                            <MenuButton
+                                icon={<GalleryHorizontalEnd className="size-4" />}
+                                label={t("canvas.videoFrames.last")}
+                                onClick={() => onCaptureVideoFrame("last")}
+                            />
+                            <MenuButton
+                                icon={<GalleryHorizontal className="size-4" />}
+                                label={t("canvas.videoFrames.current")}
+                                onClick={() => onCaptureVideoFrame("current")}
+                            />
+                            <MenuDivider />
+                        </>
+                    ) : null}
+                    {menu.type === "node" && canGroup ? (
+                        <MenuButton
+                            icon={<Group className="size-4" />}
+                            label={t("canvas.nodeToolbar.group")}
+                            onClick={onGroup}
+                        />
+                    ) : null}
+                    {menu.type === "node" && canUngroup ? (
+                        <MenuButton
+                            icon={<Ungroup className="size-4" />}
+                            label={t("canvas.nodeToolbar.ungroup")}
+                            onClick={onUngroup}
+                        />
+                    ) : null}
+                    {menu.type === "node" ? (
+                        <MenuButton
+                            icon={<Plus className="size-4" />}
+                            label={t("canvas.controls.duplicate")}
+                            onClick={onDuplicate}
+                        />
+                    ) : null}
+                    <MenuButton
+                        icon={<Trash2 className="size-4" />}
+                        label={t("canvas.controls.delete")}
+                        onClick={onDelete}
+                        danger
+                    />
+                </>
+            ) : null}
+        </ContextMenuShell>
+    );
+}
+
+type GlobalMenuState = {
+    x: number;
+    y: number;
+    anchor: AnnotationAnchor | null;
+    imageSrc?: string;
+    regionBase?: ImageRegionBaseAnchor;
+    assetRelPath?: string;
+    selectedText?: string;
+};
+
+function readSelectedTextFromEvent(target: HTMLElement | null): string {
+    if (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) {
+        const start = target.selectionStart ?? 0;
+        const end = target.selectionEnd ?? 0;
+        if (end > start) {
+            return target.value.slice(start, end).trim();
+        }
+        return "";
+    }
+    return window.getSelection()?.toString().trim() || "";
+}
+
+export function GlobalWorkbenchContextMenu() {
+    const { message } = App.useApp();
+    const bridgeOnline = useStudioStore((s) => s.bridgeOnline);
+    const activeProjectId = useStudioStore((s) => s.activeProjectId);
+    const studioRoot = useStudioStore((s) => s.studioRoot);
+    const profiles = useEngineProfilesStore((s) => s.profiles);
+
+    const [menu, setMenu] = useState<GlobalMenuState | null>(null);
+    const [quickAnnotate, setQuickAnnotate] = useState<{
+        open: boolean;
+        x: number;
+        y: number;
+        anchor: AnnotationAnchor | null;
+        mode: "staged" | "direct";
+    }>({ open: false, x: 0, y: 0, anchor: null, mode: "staged" });
+    const [regionAnnotate, setRegionAnnotate] = useState<{
+        open: boolean;
+        imageSrc: string;
+        baseAnchor: ImageRegionBaseAnchor | null;
+        mode: "staged" | "direct";
+    }>({ open: false, imageSrc: "", baseAnchor: null, mode: "staged" });
+    const [translateState, setTranslateState] = useState<{
+        open: boolean;
+        x: number;
+        y: number;
+        text: string;
+    }>({ open: false, x: 0, y: 0, text: "" });
+
+    useEffect(() => {
+        const handleContextMenu = (event: MouseEvent) => {
+            if (event.shiftKey || event.defaultPrevented) return;
+            const target = event.target as HTMLElement | null;
+            const selectedText = readSelectedTextFromEvent(target);
+
+            const isEditable = Boolean(
+                target?.closest("input, textarea, [contenteditable='true']"),
+            );
+            if (isEditable && !selectedText) return;
+
+            const annotatable = target?.closest<HTMLElement>("[data-annotatable]") || null;
+            if (!annotatable && !selectedText) return;
+
+            let anchor: AnnotationAnchor | null = null;
+            let imageSrc: string | undefined;
+            let regionBase: ImageRegionBaseAnchor | undefined;
+            let assetRelPath: string | undefined;
+
+            if (annotatable && bridgeOnline && activeProjectId) {
+                const kind = annotatable.dataset.annotatable;
+                assetRelPath = annotatable.dataset.assetRelpath || undefined;
+                const rawImageSrc = annotatable.dataset.imageSrc || undefined;
+                const slotKey = annotatable.dataset.slotKey || undefined;
+                const cardId = annotatable.dataset.cardId || undefined;
+                const title = annotatable.dataset.annotatableTitle || undefined;
+                const assetKind = annotatable.dataset.assetKind || undefined;
+
+                if (kind === "card_slot" && slotKey) {
+                    anchor = {
+                        kind: "card_slot",
+                        slotKey,
+                        ...(cardId ? { cardId } : {}),
+                        ...(assetRelPath ? { assetRelPath } : {}),
+                    };
+                    if (rawImageSrc) {
+                        imageSrc = rawImageSrc;
+                        regionBase = {
+                            cardId,
+                            slotKey,
+                            assetRelPath,
+                            title: title || slotKey,
+                        };
+                    }
+                } else if (kind === "asset_file" && assetRelPath) {
+                    anchor = {
+                        kind: "asset_file",
+                        relPath: assetRelPath,
+                    };
+                    if (rawImageSrc && (!assetKind || assetKind === "image")) {
+                        imageSrc = rawImageSrc;
+                        regionBase = {
+                            assetRelPath,
+                            title: title || assetRelPath.split("/").pop(),
+                        };
+                    }
+                }
+            }
+
+            if (!anchor && selectedText && bridgeOnline && activeProjectId) {
+                anchor = {
+                    kind: "text_selection",
+                    selectedText,
+                };
+            }
+
+            if (!anchor && !selectedText) return;
+
+            event.preventDefault();
+            setMenu({
+                x: event.clientX,
+                y: event.clientY,
+                anchor,
+                imageSrc,
+                regionBase,
+                assetRelPath,
+                selectedText,
+            });
+        };
+
+        window.addEventListener("contextmenu", handleContextMenu);
+        return () => window.removeEventListener("contextmenu", handleContextMenu);
+    }, [activeProjectId, bridgeOnline]);
+
+    const handleCheckForbidden = (text: string) => {
+        const matches = checkForbiddenPhrases(text, profiles);
+        if (matches.length === 0) {
+            message.success("违禁词校验通过：未命中 H3/SD 禁用词");
+            return;
+        }
+        const summary = matches.map((m) => `「${m.phrase}」(${m.profileLabel})`).join("、");
+        message.warning(`命中违禁词：${summary}`, 6);
+    };
+
+    return (
+        <>
+            {menu ? (
+                <ContextMenuShell x={menu.x} y={menu.y} onClose={() => setMenu(null)}>
+                    {bridgeOnline && activeProjectId && menu.anchor ? (
+                        <>
+                            <MenuButton
+                                icon={<Pin className="size-4" />}
+                                label="钉批注（暂存）"
+                                onClick={() => {
+                                    const current = menu;
+                                    setMenu(null);
+                                    setQuickAnnotate({
+                                        open: true,
+                                        x: current.x,
+                                        y: current.y,
+                                        anchor: current.anchor,
+                                        mode: "staged",
+                                    });
+                                }}
+                            />
+                            <MenuButton
+                                icon={<Send className="size-4" />}
+                                label="批注并复制派单口令"
+                                onClick={() => {
+                                    const current = menu;
+                                    setMenu(null);
+                                    setQuickAnnotate({
+                                        open: true,
+                                        x: current.x,
+                                        y: current.y,
+                                        anchor: current.anchor,
+                                        mode: "direct",
+                                    });
+                                }}
+                            />
+                        </>
+                    ) : null}
+
+                    {bridgeOnline && activeProjectId && menu.imageSrc && menu.regionBase ? (
+                        <MenuButton
+                            icon={<Crop className="size-4 text-red-500" />}
+                            label="框选局部批注（自动裁图）"
+                            onClick={() => {
+                                const current = menu;
+                                setMenu(null);
+                                setRegionAnnotate({
+                                    open: true,
+                                    imageSrc: current.imageSrc!,
+                                    baseAnchor: current.regionBase!,
+                                    mode: "staged",
+                                });
+                            }}
+                        />
+                    ) : null}
+
+                    {bridgeOnline && activeProjectId && menu.assetRelPath ? (
+                        <MenuButton
+                            icon={<FolderOpen className="size-4" />}
+                            label="复制文件绝对路径"
+                            onClick={async () => {
+                                const abs = joinStudioAbsPath(studioRoot, activeProjectId, menu.assetRelPath!);
+                                await copyTextToClipboard(abs);
+                                message.success("已复制文件绝对路径");
+                                setMenu(null);
+                            }}
+                        />
+                    ) : null}
+
+                    {menu.selectedText ? (
+                        <>
+                            {menu.anchor ? <MenuDivider /> : null}
+                            <MenuButton
+                                icon={<Languages className="size-4" />}
+                                label="中↔英原地翻译"
+                                onClick={() => {
+                                    const current = menu;
+                                    setMenu(null);
+                                    setTranslateState({
+                                        open: true,
+                                        x: current.x,
+                                        y: current.y,
+                                        text: current.selectedText!,
+                                    });
+                                }}
+                            />
+                            <MenuButton
+                                icon={<ShieldAlert className="size-4" />}
+                                label="校验 H3/SD 违禁词"
+                                onClick={() => {
+                                    const text = menu.selectedText!;
+                                    setMenu(null);
+                                    handleCheckForbidden(text);
+                                }}
+                            />
+                        </>
+                    ) : null}
+                </ContextMenuShell>
+            ) : null}
+
+            {activeProjectId ? (
+                <>
+                    <QuickAnnotationPopover
+                        open={quickAnnotate.open}
+                        x={quickAnnotate.x}
+                        y={quickAnnotate.y}
+                        projectId={activeProjectId}
+                        anchor={quickAnnotate.anchor}
+                        initialMode={quickAnnotate.mode}
+                        onClose={() => setQuickAnnotate((s) => ({ ...s, open: false }))}
+                    />
+                    <ImageRegionAnnotator
+                        open={regionAnnotate.open}
+                        projectId={activeProjectId}
+                        imageSrc={regionAnnotate.imageSrc}
+                        baseAnchor={regionAnnotate.baseAnchor}
+                        initialMode={regionAnnotate.mode}
+                        onClose={() => setRegionAnnotate((s) => ({ ...s, open: false }))}
+                    />
+                </>
+            ) : null}
+
+            <TranslateBubble
+                open={translateState.open}
+                x={translateState.x}
+                y={translateState.y}
+                sourceText={translateState.text}
+                onClose={() => setTranslateState((s) => ({ ...s, open: false }))}
+            />
+        </>
+    );
+}

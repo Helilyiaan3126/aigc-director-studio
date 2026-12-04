@@ -1,0 +1,170 @@
+# AIGC Director Studio · Agent 部署、MCP 接驳与无损更新指南
+
+本指南面向**替用户执行本地安装与运维的 AI Agent**。所有步骤均可直接通过本地终端执行，支持 Windows 10/11 与 macOS。
+
+---
+
+## 0. 运行红线（执行前必读）
+
+1. **零模型权重下载**：用户电脑不装本地 GPU 模型，不配置 SSH，不需要 `AUTODL_TOKEN`，也不需要 GitHub 账号或 Token。
+2. **程序与创作数据物理隔离**：
+   - 程序目录：本仓库目录（例：`~/aigc-director-studio` 或 `D:\aigc-director-studio`），可随时拉取更新。
+   - 用户创作目录：`STUDIO_ROOT`（默认 `~/AIGC-Studio`），存放 `studio.json` 与所有 `projects/`，**任何更新操作严禁覆盖或清空此目录**。
+3. **凭据只写 `.env.local`**：用户通过微信收到的云端 ComfyUI 6006 地址（及可选口令）只能写入仓库根目录的 `.env.local`（已被 `.gitignore` 忽略），严禁提交到 Git，严禁打印完整口令。
+4. **Windows 中文编码**：所有启动入口已内置 `PYTHONUTF8=1` 与 `PYTHONIOENCODING=utf-8`；如手工调 Python 脚本，也必须先设这两个环境变量，避免 CP936/GBK 乱码。
+5. **禁止静默强杀更新**：只在用户明确要求更新且确认无生成中任务时执行更新脚本。
+
+---
+
+## 1. 环境前置检查
+
+执行以下命令核对本地工具版本：
+
+```bash
+git --version
+node -v        # 需要 Node.js >= 22.18（支持原生运行 .ts）
+python --version || python3 --version   # 需要 Python >= 3.10
+```
+
+如缺失任一项，先引导用户安装对应官方安装包（Windows 可用 `winget`，macOS 可用 `brew`）后再继续。
+
+---
+
+## 2. 克隆仓库并执行首次初始化（Setup）
+
+```bash
+git clone https://github.com/Helilyiaan3126/aigc-director-studio.git
+cd aigc-director-studio
+```
+
+执行一键首次安装（自动创建独立 `STUDIO_ROOT`、初始化 `.env.local`、建立 `engine/.venv`、安装工作台依赖，并从 Release 拉取示范工程到 `STUDIO_ROOT/projects/zhiqing-demo/`）：
+
+- **Windows (PowerShell)**：
+  ```powershell
+  .\scripts\setup.ps1
+  ```
+- **macOS / Linux (Terminal)**：
+  ```bash
+  bash scripts/setup.sh
+  ```
+- **跨平台直接调用**：
+  ```bash
+  node scripts/studio.mjs setup
+  ```
+
+如果用户本地已有离线示范压缩包 `zhiqing-demo-v1.0.0.zip`，可传 `--demo-zip <路径>` 离线解压；如果 `STUDIO_ROOT/projects/zhiqing-demo` 已存在，脚本会自动跳过，绝不覆盖。
+
+---
+
+## 3. 注入维护者微信私发的云端 ComfyUI 地址
+
+拿到维护者通过微信私发的主/备 AutoDL 6006 公网地址后，直接用内置命令安全写入 `.env.local`（自动校验 URL，不覆盖其他已有字段）：
+
+```bash
+# 仅主地址
+node scripts/studio.mjs set-remote --primary "https://<primary-host>:8443"
+
+# 主 + 备地址（推荐，提交前主槽离线时引擎自动切备槽并重传素材）
+node scripts/studio.mjs set-remote \
+  --primary "https://<primary-host>:8443" \
+  --backup "https://<backup-host>:8443"
+```
+
+如果维护者额外给了可选访问口令，可追加 `--token "<token>"`（默认直连 AutoDL 6006 留空即可）。
+
+---
+
+## 4. 接驳工作台 MCP 与加载唯一技能 `skills/h3`
+
+### 4.1 注册标准 stdio MCP（推荐）
+工作台 Bridge 通过 `workbench/bridge/src/mcp.ts` 提供 7 个标准 stdio MCP 工具（`workbench_get_digest`、`workbench_get_annotation`、`workbench_get_canvas`、`workbench_apply_canvas_ops`、`workbench_update_video_card`、`workbench_resolve_annotation`、`workbench_wait_for_annotation`）。
+
+运行一键脚本生成或写入客户端配置（可先加 `--dry-run` 预览）：
+
+```bash
+# 查看标准 JSON 配置片段（通用）
+node scripts/install-mcp.mjs --client print
+
+# 按当前宿主选择其一写入（支持 codex / t3 / cursor / trae / workbuddy）
+node scripts/install-mcp.mjs --client codex
+node scripts/install-mcp.mjs --client t3
+node scripts/install-mcp.mjs --client cursor
+node scripts/install-mcp.mjs --client trae
+node scripts/install-mcp.mjs --client workbuddy   # 写入 ~/.workbuddy/mcp.json
+```
+
+> **实测状态说明**：Codex 与 T3 Code 的 stdio MCP 路径已在维护者环境验证通过；Cursor、TRAE、腾讯 WorkBuddy 按公开标准 MCP 配置文件位置提供自动生成，暂未在全部客户端上做冷机实测。若客户端版本更新导致路径变化，使用 `--client print` 复制 JSON 到客户端设置里即可。
+> **普通聊天版豆包**（网页/App 纯对话版）无法连接本地 `127.0.0.1` 与 stdio MCP，不支持本工作台联动。
+
+### 4.2 无 MCP 的纯终端 Agent 替代方案
+如果你的运行环境不支持 MCP，但能执行本地终端命令，直接使用仓内内置 CLI（与 7 个 MCP 工具等价，直连 `http://127.0.0.1:17373`）：
+
+```bash
+node scripts/workbench-cli.mjs health
+node scripts/workbench-cli.mjs projects
+node scripts/workbench-cli.mjs digest zhiqing-demo
+node scripts/workbench-cli.mjs annotation zhiqing-demo A01
+node scripts/workbench-cli.mjs resolve zhiqing-demo A01 "已按批注修改提示词"
+```
+
+### 4.3 加载唯一提示词技能
+本仓只外发一套官方机械忠实版 MiniMax H3 技能：
+- 入口文件：`skills/h3/SKILL.md`
+- 配套速查：`skills/h3/references/modes-and-tags.md`、`skills/h3/references/workbench-and-profiles.md`
+
+将 `skills/h3` 链接或复制到当前客户端的技能目录（或每次写/改 H3 分镜前直接读取 `skills/h3/SKILL.md`）。
+
+---
+
+## 5. 启动、健康验收与停止
+
+### 启动全部本地服务（Engine `:8199` + Bridge `:17373` + Web `:17372`）
+- Windows：`.\scripts\start.ps1`
+- macOS / Linux：`bash scripts/start.sh`
+- 通用：`node scripts/studio.mjs start`
+
+启动脚本会自动：
+1. 注入 `PYTHONUTF8=1` 与 `PYTHONIOENCODING=utf-8`；
+2. 做一次超时 3 秒内的远端版本轻检查（仅提示，不中断、不覆盖）；
+3. 依次启动并检查 Engine、Bridge、Web 健康状态，写入 `.studio-runtime.json`；
+4. 输出本地访问地址：
+   - 嵌入直达模式（建议放在客户端右侧浏览器面板）：`http://127.0.0.1:17372/embed`
+   - 完整总控台：`http://127.0.0.1:17372`
+
+### 验收连通性（必跑一步）
+```bash
+node scripts/studio.mjs health
+```
+确认以下四项均正常：
+1. `engine (:8199)` 返回健康状态，且列出 16 套 profiles；
+2. `bridge (:17373)` 返回健康状态，且 `projects` 列表包含 `zhiqing-demo`；
+3. `web (:17372)` 可正常访问且 `/studio-api/health` 代理通畅；
+4. `remote_comfy` 主地址（及可选备地址）连通性状态清晰（只打印脱敏摘要，不回显口令）。
+
+### 停止服务
+- Windows：`.\scripts\stop.ps1`
+- macOS / Linux：`bash scripts/stop.sh`
+- 通用：`node scripts/studio.mjs stop`
+
+---
+
+## 6. 无损更新流程
+
+当启动提示有新版本或维护者通知更新时：
+
+1. 先询问用户或检查 `http://127.0.0.1:8199/api/jobs` 确认**没有正在运行中的生成任务**；
+2. 执行无损更新脚本：
+   - Windows：`.\scripts\update.ps1`
+   - macOS / Linux：`bash scripts/update.sh`
+   - 通用：`node scripts/studio.mjs update`
+3. 更新脚本只对本程序仓执行 `git pull --ff-only` 并在依赖变动时增量安装，**严格不碰 `.env.local`、不碰 `STUDIO_ROOT`、不覆盖任何已有项目或 `zhiqing-demo`**。
+4. 更新完成后重新运行启动脚本即可。
+
+---
+
+## 7. 常见故障定位
+
+- **画布打开空白或接口 502**：先跑 `node scripts/studio.mjs status`，查看 `.studio-logs/` 下的 `engine.log`、`bridge.log`、`web.log`。
+- **端口冲突（17372 / 17373 / 8199 被占用）**：在 `.env.local` 修改 `WORKBENCH_WEB_PORT`、`WORKBENCH_BRIDGE_PORT`、`H3_ENGINE_PORT` 后重启；Vite 代理与 MCP 会自动读取新端口。
+- **提交任务提示 `submission_uncertain`**：说明请求已发往云端但在等回执时网络断开；为防重复计费，引擎不会自动重提，请先联系维护者或在云端确认是否已在排队，再决定是否重新提交。
+- **云端地址不可达**：AutoDL 实例关机重开后 6006 公网地址可能变化；向维护者确认最新地址并用 `set-remote` 更新 `.env.local` 后重启引擎即可。

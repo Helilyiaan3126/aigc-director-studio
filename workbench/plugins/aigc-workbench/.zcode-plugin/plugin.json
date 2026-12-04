@@ -1,0 +1,14 @@
+{
+  "name": "aigc-workbench",
+  "version": "0.1.0",
+  "description": "Use ZCode to inspect workbench annotations, cropped regions, canvases, and Video Cards through Studio Bridge.",
+  "license": "MIT",
+  "keywords": ["aigc-workbench", "canvas", "annotations", "mcp", "studio-bridge"],
+  "skills": "skills",
+  "mcpServers": {
+    "aigc-workbench": {
+      "command": "node",
+      "args": ["bridge/src/mcp.ts"]
+    }
+  }
+}

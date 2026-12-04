@@ -1,0 +1,22 @@
+{
+  "name": "aigc-director-studio",
+  "version": "1.0.0",
+  "private": true,
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "setup": "node scripts/studio.mjs setup",
+    "start": "node scripts/studio.mjs start",
+    "stop": "node scripts/studio.mjs stop",
+    "status": "node scripts/studio.mjs status",
+    "health": "node scripts/studio.mjs health",
+    "update": "node scripts/studio.mjs update",
+    "set-remote": "node scripts/studio.mjs set-remote",
+    "download-demo": "node scripts/studio.mjs download-demo",
+    "install-mcp": "node scripts/install-mcp.mjs",
+    "workbench-cli": "node scripts/workbench-cli.mjs",
+    "prepare-demo-release": "node scripts/prepare-demo-release.mjs"
+  }
+}
+

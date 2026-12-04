@@ -1,0 +1,37 @@
+# Local secrets and credentials (never commit)
+.env
+.env.local
+.env.*.local
+*.key
+*.pem
+oauth_config.json
+t3.json
+
+# Runtime state, logs, and local caches
+.studio-runtime.json
+.workbench-runtime.json
+.workbench-logs/
+.studio-logs/
+.scratch/
+logs/
+engine/data/
+engine/engine_config.json
+engine/.venv/
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# Dependencies and build outputs
+node_modules/
+workbench/web/dist/
+workbench/canvas-agent/dist/
+.pnpm-store/
+
+# Large release zips (uploaded as GitHub Release assets, not tracked in Git)
+release-artifacts/
+
+# OS noise
+.DS_Store
+Thumbs.db
+desktop.ini

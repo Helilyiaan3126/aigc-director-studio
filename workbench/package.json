@@ -1,0 +1,13 @@
+{
+  "name": "aigc-workbench-root",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "workbench": "node scripts/workbench.mjs",
+    "workbench:mcp": "node bridge/src/mcp.ts",
+    "workbench:install-mcp": "node scripts/install-mcp.mjs --print",
+    "test:bridge": "node --test bridge/tests/*.test.ts",
+    "test:studio": "node --test web/tests/studio-ext/*.test.ts"
+  }
+}

@@ -1,0 +1,231 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import net from 'node:net';
+import {spawn,spawnSync,execFile} from 'node:child_process';
+import {setTimeout as delay} from 'node:timers/promises';
+import {pipeline} from 'node:stream/promises';
+import {parseArgs} from 'node:util';
+import {repo,local,template,env,win,userRoot,run,python,archive} from './shared.mjs';
+
+const [command,...args]=process.argv.slice(2);
+const options=Object.fromEntries(['demo-zip','zip','primary','backup','token'].map(k=>[k,{type:'string'}]));
+for(const k of ['skip-demo','force-stop','help']) options[k]={type:'boolean'};
+const {values:v}=parseArgs({args,options});
+const usage='studio.mjs setup [--demo-zip PATH | --skip-demo] | start | stop | status | health | update [--force-stop] | download-demo [--zip PATH] | set-remote --primary URL [--backup URL] [--token TOKEN]';
+const p=(...a)=>path.join(repo,...a);
+const runtime=p('.studio-runtime.json');
+const venv=p('engine','.venv',win?'Scripts':'bin',win?'python.exe':'python');
+const ports=[env.H3_ENGINE_PORT||8199,env.WORKBENCH_BRIDGE_PORT||17373,env.WORKBENCH_WEB_PORT||17372].map(Number);
+const urls=ports.map(n=>'http://127.0.0.1:'+n);
+const endpoints=[urls[0]+'/api/health',urls[1]+'/api/health',urls[2]+'/'];
+const services=['engine','bridge','web'];
+function copyLocal() {
+  if(!fs.existsSync(local)) fs.copyFileSync(template,local,fs.constants.COPYFILE_EXCL);
+}
+function dependencies(name) {
+  if(name==='engine') {
+    if(!fs.existsSync(venv)) {
+      const [cmd,...a]=python();
+      run(cmd,[...a,'-m','venv',p('engine','.venv')]);
+    }
+    run(venv,['-m','pip','install','-r',p('engine','requirements.txt')]);
+  } else {
+    const cwd=p('workbench',name);
+    const check=win?['where.exe',['pnpm']]:['pnpm',['--version']];
+    const install=(manager,...args)=>win?run('cmd.exe',['/d','/c',manager,...args],{cwd}):run(manager,args,{cwd});
+    if(spawnSync(...check,{stdio:'ignore'}).status===0){
+      try {
+        const flags=fs.existsSync(path.join(cwd,'pnpm-lock.yaml'))?['--frozen-lockfile']:[];
+        install('pnpm','install',...flags);
+        return;
+      } catch {console.log('pnpm 安装未完成，改用 npm');}
+    }
+    // The web lock includes antd 6 alongside pro-components' antd 5 peer range.
+    const peerFlags=name==='web'?['--legacy-peer-deps']:[];
+    install('npm',fs.existsSync(path.join(cwd,'package-lock.json'))?'ci':'install',...peerFlags,'--no-audit','--no-fund');
+  }
+}
+async function demo(root, supplied) {
+  const projects=path.join(root,'projects');
+  if(fs.lstatSync(path.join(projects,'zhiqing-demo'),{throwIfNoEntry:false})) return console.log('已保留现有 zhiqing-demo');
+  const name='zhiqing-demo-v1.0.0.zip';
+  let file=supplied?path.resolve(supplied):p('release-artifacts',name);
+  let temp;
+  try {
+    if(!supplied && !fs.existsSync(file)) {
+      temp=fs.mkdtempSync(path.join(os.tmpdir(),'studio-demo-'));
+      file=path.join(temp,name);
+      const url='https://github.com/'+env.STUDIO_GITHUB_REPO+'/releases/download/'+encodeURIComponent(env.STUDIO_DEMO_RELEASE_TAG)+'/'+name;
+      const res=await fetch(url,{signal:AbortSignal.timeout(300000)});
+      if(!res.ok) throw Error('示范工程下载失败 HTTP '+res.status);
+      await pipeline(res.body,fs.createWriteStream(file));
+    }
+    archive('install',file,projects);
+    console.log(path.join(projects,'zhiqing-demo'));
+  } finally { if(temp) fs.rmSync(temp,{recursive:true,force:true}); }
+}
+async function probe(url,headers={}) {
+  try {return (await fetch(url,{headers,redirect:'error',signal:AbortSignal.timeout(2500)})).ok;}
+  catch {return false;}
+}
+async function status() {
+  const checks=endpoints.map((url,i)=>[services[i],url,{}]);
+  for(const slot of ['PRIMARY','BACKUP']) {
+    const url=env['REMOTE_COMFY_'+slot+'_URL'];
+    const key=env.REMOTE_COMFY_AUTH_HEADER||'Authorization';
+    const token=env.REMOTE_COMFY_TOKEN;
+    checks.push([slot,url && url.replace(/\/$/,'')+'/history?max_items=1',token?{[key]:key.toLowerCase()==='authorization'?'Bearer '+token:token}:{}]);
+  }
+  const results=await Promise.all(checks.map(async ([label,url,headers])=>[label,url?await probe(url,headers):null]));
+  for(const [label,ok] of results) console.log(label, ok===null?'未配置':ok?'在线':'无响应');
+  if(command==='health' && results.some(([,ok])=>ok===false)) process.exitCode=1;
+}
+function git(...args) {
+  const r=spawnSync('git',args,{cwd:repo,encoding:'utf8',windowsHide:true});
+  if(r.status!==0) throw Error('git '+args[0]+' 失败');
+  return r.stdout.trim();
+}
+function versionCheck() {
+  execFile('git',['ls-remote','origin','refs/heads/main'],{cwd:repo,timeout:2900,windowsHide:true,env:{...env,GIT_TERMINAL_PROMPT:'0'}},(err,out)=>{
+    if(!err && out.trim()) {
+      const head=spawnSync('git',['rev-parse','HEAD'],{cwd:repo,encoding:'utf8'}).stdout?.trim();
+      if(head && head!==out.split(/\s/)[0]) console.log('发现新版本，可运行无损更新脚本');
+    }
+  });
+}
+function identity(pid) {
+  if(!Number.isSafeInteger(pid)||pid<2) return '';
+  const r=win?spawnSync('powershell.exe',['-NoProfile','-Command','(Get-Process -Id '+pid+' -ErrorAction SilentlyContinue).StartTime.ToUniversalTime().Ticks'],{encoding:'utf8',windowsHide:true}):spawnSync('ps',['-o','lstart=','-p',String(pid)],{encoding:'utf8'});
+  return r.status===0?r.stdout.trim():'';
+}
+async function stop(state) {
+  for(const {pid,birth} of [...state.processes].reverse()) {
+    if(!birth || identity(pid)!==birth) continue;
+    if(win) run('taskkill.exe',['/PID',String(pid),'/T','/F'],{stdio:'ignore'});
+    else {
+      process.kill(-pid,'SIGTERM');
+      for(let i=0;i<20 && identity(pid)===birth;i++) await delay(100);
+      if(identity(pid)===birth) process.kill(-pid,'SIGKILL');
+    }
+  }
+  fs.rmSync(runtime,{force:true});
+}
+function free(port) {
+  return new Promise((resolve,reject)=>{
+    const s=net.createServer();
+    s.once('error',()=>reject(Error('端口已占用 '+port)));
+    s.listen(port,'127.0.0.1',()=>s.close(resolve));
+  });
+}
+async function start(root) {
+  if(fs.existsSync(runtime)) throw Error('已有运行记录，请先执行 status 或 stop');
+  await Promise.all(ports.map(free));
+  versionCheck();
+  const specs=[[venv,[p('engine/src/server.py')],p('engine')],[process.execPath,[...tsFlags(),p('workbench/bridge/src/index.ts')],p('workbench/bridge')],[process.execPath,[p('workbench/web/node_modules/vite/bin/vite.js'),'--host','127.0.0.1','--port',String(ports[2]),'--strictPort'],p('workbench/web')]];
+  const state={STUDIO_ROOT:root,ports,processes:[]};
+  fs.writeFileSync(runtime,JSON.stringify(state),{flag:'wx'});
+  try {
+    fs.mkdirSync(p('.studio-logs'),{recursive:true});
+    for(const [i,[cmd,a,cwd]] of specs.entries()) {
+      const log=fs.openSync(p('.studio-logs',services[i]+'.log'),'a');
+      let child;
+      try {
+        child=spawn(cmd,a,{cwd,detached:true,windowsHide:true,stdio:['ignore',log,log],env:{...env,STUDIO_ROOT:root,H3_ENGINE_PORT:String(ports[0]),H3_ENGINE_URL:urls[0],STUDIO_BRIDGE_PORT:String(ports[1]),WORKBENCH_BRIDGE_PORT:String(ports[1]),WORKBENCH_BRIDGE_URL:urls[1]}});
+        await new Promise((ok,bad)=>{child.once('spawn',ok);child.once('error',bad);});
+      } finally {fs.closeSync(log);}
+      const birth=identity(child.pid);
+      if(!birth) {child.kill();throw Error(services[i]+' 启动失败');}
+      state.processes.push({name:services[i],pid:child.pid,birth});
+      fs.writeFileSync(runtime,JSON.stringify(state,null,2));
+      child.unref();
+      const deadline=Date.now()+45000;
+      while(!await probe(endpoints[i])) {
+        if(child.exitCode!==null || Date.now()>deadline) throw Error(services[i]+' 启动失败，请查看 .studio-logs');
+        await delay(250);
+      }
+    }
+    console.log('工作台 '+urls[2]+'\n嵌入式 '+urls[2]+'/embed');
+  } catch(e) {await stop(state);throw e;}
+}
+function tsFlags(){
+  const [major,minor]=process.versions.node.split('.').map(Number);
+  if(major===22 && minor<6) throw Error('原生 TypeScript 服务需要 Node 22.6 或更高版本');
+  return major===22&&minor<18?['--experimental-strip-types']:[];
+}
+function setRemote() {
+  if(!v.primary) throw Error('需要 --primary URL');
+  const changes={};
+  for(const [slot,url] of [['PRIMARY',v.primary],['BACKUP',v.backup]]) {
+    if(url===undefined) continue;
+    let u;
+    try{u=new URL(url);}catch{throw Error('无效 URL');}
+    if(!['https:','http:'].includes(u.protocol)||u.username||u.password||u.search||u.hash||/\s/.test(url)) throw Error('需要 HTTP(S) 服务根地址');
+    changes['REMOTE_COMFY_'+slot+'_URL']=url.replace(/\/$/,'');
+  }
+  if(v.token!==undefined) changes.REMOTE_COMFY_TOKEN=v.token;
+  let content=fs.readFileSync(fs.existsSync(local)?local:template,'utf8');
+  for(const [key,value] of Object.entries(changes)) {
+    if(/[\r\n\0]/.test(value)) throw Error('配置值包含非法字符');
+    const quote=['"',"'"].find(q=>!value.includes(q));
+    if(!quote) throw Error('配置值包含不兼容引号');
+    const line=key+'='+quote+value+quote;
+    const re=new RegExp('^\\s*'+key+'\\s*=.*$','gm');
+    content=re.test(content)?content.replace(re,()=>line):content+'\n'+line+'\n';
+  }
+  const temp=local+'.'+process.pid;
+  fs.writeFileSync(temp,content,{flag:'wx',mode:0o600});
+  fs.renameSync(temp,local);
+  console.log('远端配置已保存，重启后生效');
+}
+async function main(){
+  if(!command||command==='--help'||v.help) return console.log(usage);
+  if(Number(process.versions.node.split('.')[0])<22) throw Error('需要 Node >=22');
+  const root=userRoot();
+  const readState=()=>JSON.parse(fs.readFileSync(runtime,'utf8'));
+  switch(command){
+    case 'setup': {
+      tsFlags();python();copyLocal();
+      fs.mkdirSync(path.join(root,'projects'),{recursive:true});
+      const cfg=path.join(root,'studio.json');
+      if(!fs.existsSync(cfg)) fs.writeFileSync(cfg,JSON.stringify({studio_root:root,active_project:null},null,2),{flag:'wx'});
+      for(const name of services) dependencies(name);
+      if(!v['skip-demo']) await demo(root,v['demo-zip']);
+      break;
+    }
+    case 'start':return start(root);
+    case 'stop':if(fs.existsSync(runtime)) await stop(readState());else console.log('无运行记录');break;
+    case 'status':case 'health':return status();
+    case 'download-demo':return demo(root,v.zip);
+    case 'set-remote':return setRemote();
+    case 'update':{
+      if(fs.existsSync(runtime)) {
+        if(!v['force-stop']) throw Error('请确认生成任务已结束，再 stop 或 update --force-stop');
+        const state=readState();
+        const engine=state.processes.find(s=>s.name==='engine');
+        if(engine && identity(engine.pid)===engine.birth) {
+          const reply=await fetch('http://127.0.0.1:'+state.ports[0]+'/api/jobs',{signal:AbortSignal.timeout(3000)});
+          if(!reply.ok || (await reply.json()).jobs.some(j=>['queued','running'].includes(j.status))) throw Error('任务尚未结束或无法确认，请稍后更新');
+        }
+        await stop(state);
+      }
+      git('fetch');
+      if(git('ls-files','--','.env.local')||git('ls-tree','--name-only','@{upstream}','--','.env.local')) throw Error('更新目标跟踪了 .env.local，已中止');
+      const pending=p('.studio-logs','dependency-update-base');
+      const before=fs.existsSync(pending)?fs.readFileSync(pending,'utf8').trim():git('rev-parse','HEAD');
+      const target=git('rev-parse','@{upstream}');
+      fs.mkdirSync(path.dirname(pending),{recursive:true});
+      if(!fs.existsSync(pending)) fs.writeFileSync(pending,before,{flag:'wx'});
+      // Pull exactly the revision checked above, including when the upstream advances concurrently.
+      git('pull','--ff-only','.',target);
+      const changes=git('diff','--name-only',before,'HEAD').split(/\r?\n/);
+      if(changes.includes('engine/requirements.txt')) dependencies('engine');
+      for(const name of ['bridge','web']) if(changes.some(f=>['package.json','package-lock.json','pnpm-lock.yaml'].includes(path.basename(f)) && path.posix.dirname(f)==='workbench/'+name)) dependencies(name);
+      fs.unlinkSync(pending);
+      console.log('程序更新完成');break;
+    }
+    default:throw Error(usage);
+  }
+}
+main().catch(e=>{console.error(e.message);process.exitCode=1;});
+
