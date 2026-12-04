@@ -67,6 +67,7 @@ import type {
     BridgeHealth,
     CanvasBridgeOp,
     CanvasDocument,
+    CloudPowerStatus,
     RemoteEndpointHealth,
     VideoCard,
 } from "./types.ts";
@@ -242,6 +243,60 @@ export function createBridgeServer(options: BridgeServerOptions) {
         return configuredPort;
     };
 
+    const resolveCloudPowerHealth = async (
+        probeRemote: boolean,
+        engineHealthy: boolean,
+        engineUrl: string,
+        engineData: unknown,
+    ): Promise<CloudPowerStatus | null> => {
+        const fallbackAutodl =
+            engineData && typeof engineData === "object" && "autodl" in engineData
+                ? ((engineData as { autodl?: CloudPowerStatus | null }).autodl ?? null)
+                : null;
+        if (!probeRemote || !engineHealthy) {
+            return fallbackAutodl;
+        }
+        try {
+            const base = engineUrl.trim().replace(/\/+$/, "");
+            const reply = await fetch(`${base}/api/cloud/status?refresh=1`, {
+                signal: AbortSignal.timeout(4000),
+            });
+            if (reply.ok) {
+                return (await reply.json()) as CloudPowerStatus;
+            }
+        } catch {
+            // Fall back to /api/health autodl field if /api/cloud/status refresh fails
+        }
+        return fallbackAutodl;
+    };
+
+    const proxyEngineCloud = async (
+        res: ServerResponse,
+        targetPath: string,
+        method: "GET" | "POST",
+    ): Promise<void> => {
+        const engineUrl = (await resolveEngineUrl()).trim().replace(/\/+$/, "");
+        let reply: Response;
+        try {
+            reply = await fetch(`${engineUrl}${targetPath}`, {
+                method,
+                headers: method === "POST" ? { "Content-Type": "application/json" } : undefined,
+                body: method === "POST" ? "{}" : undefined,
+                signal: AbortSignal.timeout(15000),
+            });
+        } catch {
+            throw new HttpError(502, "本地引擎未就绪，请确认 H3 Engine (:8199) 已启动");
+        }
+        const text = await reply.text();
+        let parsed: Record<string, unknown> = {};
+        try {
+            parsed = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+        } catch {
+            parsed = { error: text || `HTTP ${reply.status}` };
+        }
+        sendJson(res, reply.status, parsed);
+    };
+
     const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
         setCorsHeaders(res);
         const method = (req.method || "GET").toUpperCase();
@@ -264,7 +319,10 @@ export function createBridgeServer(options: BridgeServerOptions) {
                 resolveEngineUrl(),
                 engineClient.checkHealth(),
             ]);
-            const remoteComfy = await resolveRemoteComfyHealth(probeRemote, health.data);
+            const [remoteComfy, cloudPower] = await Promise.all([
+                resolveRemoteComfyHealth(probeRemote, health.data),
+                resolveCloudPowerHealth(probeRemote, health.healthy, engineUrl, health.data),
+            ]);
             const payload: BridgeHealth = {
                 ok: true,
                 service: "aigc-studio-bridge",
@@ -275,8 +333,24 @@ export function createBridgeServer(options: BridgeServerOptions) {
                 engineHealthy: health.healthy,
                 codexImageAvailable: detectCodexImageAvailability({ env: options.codexEnv }).available,
                 remoteComfy,
+                cloudPower,
             };
             sendJson(res, 200, payload);
+            return;
+        }
+
+        // GET /api/cloud/status & POST /api/cloud/wake & POST /api/cloud/sleep
+        if (method === "GET" && pathname === "/api/cloud/status") {
+            const refresh = query.get("refresh") === "1" || query.get("refresh") === "true";
+            await proxyEngineCloud(res, refresh ? "/api/cloud/status?refresh=1" : "/api/cloud/status", "GET");
+            return;
+        }
+        if (method === "POST" && pathname === "/api/cloud/wake") {
+            await proxyEngineCloud(res, "/api/cloud/wake", "POST");
+            return;
+        }
+        if (method === "POST" && pathname === "/api/cloud/sleep") {
+            await proxyEngineCloud(res, "/api/cloud/sleep", "POST");
             return;
         }
 

@@ -1,7 +1,7 @@
 import { create } from "zustand";
 
 import { studioApi } from "../api";
-import type { BridgeHealth, StudioProjectSummary, SystemUpdateStatus } from "../types";
+import type { BridgeHealth, CloudPowerStatus, StudioProjectSummary, SystemUpdateStatus } from "../types";
 import { useEngineProfilesStore } from "./use-engine-profiles-store";
 
 type StudioStore = {
@@ -13,6 +13,10 @@ type StudioStore = {
     codexImageAvailable: boolean;
     remoteComfy: BridgeHealth["remoteComfy"] | null;
     probingRemote: boolean;
+    cloudPower: CloudPowerStatus | null;
+    wakingCloud: boolean;
+    sleepingCloud: boolean;
+    cloudActionError: string | null;
     updateStatus: SystemUpdateStatus | null;
     checkingUpdate: boolean;
     updatingStudio: boolean;
@@ -25,6 +29,8 @@ type StudioStore = {
     init: () => Promise<void>;
     refresh: () => Promise<void>;
     probeRemote: () => Promise<void>;
+    wakeCloud: () => Promise<void>;
+    sleepCloud: () => Promise<void>;
     checkUpdate: (force?: boolean) => Promise<void>;
     startUpdate: () => Promise<void>;
     dismissUpdateNotice: () => void;
@@ -45,6 +51,10 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     codexImageAvailable: false,
     remoteComfy: null,
     probingRemote: false,
+    cloudPower: null,
+    wakingCloud: false,
+    sleepingCloud: false,
+    cloudActionError: null,
     updateStatus: null,
     checkingUpdate: false,
     updatingStudio: false,
@@ -88,6 +98,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
                 engineUrl: health.engineUrl || "地址待获取",
                 codexImageAvailable: Boolean(health.codexImageAvailable),
                 remoteComfy: health.remoteComfy ?? null,
+                cloudPower: health.cloudPower ?? null,
                 studioRoot: list.studioRoot || health.studioRoot,
                 activeProjectId: list.activeProjectId ?? health.activeProject ?? null,
                 projects: list.projects,
@@ -122,6 +133,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
                 engineHealthy: false,
                 codexImageAvailable: false,
                 remoteComfy: null,
+                cloudPower: null,
                 error: err instanceof Error ? err.message : "Studio Bridge 未连接",
             });
         }
@@ -129,7 +141,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 
     probeRemote: async () => {
         if (get().probingRemote) return;
-        set({ probingRemote: true });
+        set({ probingRemote: true, cloudActionError: null });
         try {
             const health = await studioApi.getHealth({ probeRemote: true });
             set({
@@ -138,11 +150,43 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
                 engineUrl: health.engineUrl || get().engineUrl,
                 codexImageAvailable: Boolean(health.codexImageAvailable),
                 remoteComfy: health.remoteComfy ?? null,
+                cloudPower: health.cloudPower ?? null,
             });
         } catch {
             // Keep existing status if probe fails
         } finally {
             set({ probingRemote: false });
+        }
+    },
+
+    wakeCloud: async () => {
+        if (get().wakingCloud || get().sleepingCloud) return;
+        set({ wakingCloud: true, cloudActionError: null });
+        try {
+            const res = await studioApi.wakeCloudGpu();
+            set({ cloudPower: res.cloud, wakingCloud: false });
+            window.setTimeout(() => {
+                void get().refresh();
+            }, 2500);
+        } catch (err) {
+            set({
+                wakingCloud: false,
+                cloudActionError: err instanceof Error ? err.message : "云端显卡开机请求失败",
+            });
+        }
+    },
+
+    sleepCloud: async () => {
+        if (get().sleepingCloud || get().wakingCloud) return;
+        set({ sleepingCloud: true, cloudActionError: null });
+        try {
+            const res = await studioApi.sleepCloudGpu();
+            set({ cloudPower: res.cloud, sleepingCloud: false });
+        } catch (err) {
+            set({
+                sleepingCloud: false,
+                cloudActionError: err instanceof Error ? err.message : "云端显卡关机请求失败",
+            });
         }
     },
 

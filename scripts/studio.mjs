@@ -10,10 +10,10 @@ import {parseArgs} from 'node:util';
 import {repo,local,template,env,win,userRoot,run,python,inspectPython,maskRemoteHost,archive} from './shared.mjs';
 
 const [command,...args]=process.argv.slice(2);
-const options=Object.fromEntries(['demo-zip','zip','primary','backup','token','delay-ms'].map(k=>[k,{type:'string'}]));
+const options=Object.fromEntries(['demo-zip','zip','primary','backup','token','autodl-token','autodl-primary','autodl-backup','idle-minutes','delay-ms'].map(k=>[k,{type:'string'}]));
 for(const k of ['skip-demo','force-stop','restart','help']) options[k]={type:'boolean'};
 const {values:v}=parseArgs({args,options});
-const usage='studio.mjs doctor | setup [--demo-zip PATH | --skip-demo] | start | stop | status | health | update [--force-stop] [--restart] [--delay-ms MS] | download-demo [--zip PATH] | set-remote --primary URL [--backup URL] [--token TOKEN]';
+const usage='studio.mjs doctor | setup [--demo-zip PATH | --skip-demo] | start | stop | status | health | update [--force-stop] [--restart] [--delay-ms MS] | download-demo [--zip PATH] | set-remote [--autodl-token TOK --autodl-primary UUID] [--autodl-backup UUID] [--idle-minutes N] [--primary URL] [--backup URL] [--token TOKEN]';
 const p=(...a)=>path.join(repo,...a);
 const runtime=p('.studio-runtime.json');
 const updateStatusPath=p('.studio-logs','update-status.json');
@@ -133,7 +133,21 @@ async function status() {
   if(bridgeHealth && typeof bridgeHealth.codexImageAvailable==='boolean') {
     console.log('codex_image', bridgeHealth.codexImageAvailable?'可用（默认优先 · 免云端显卡）':'未检测到（回退云端 H3 Image）');
   }
-  if(command==='health' && results.some(([,ok])=>ok===false)) process.exitCode=1;
+  const hasAutodlEnv=Boolean((env.AUTODL_TOKEN||'').trim() && ((env.AUTODL_PRIMARY_INSTANCE_UUID||'').trim() || (env.AUTODL_BACKUP_INSTANCE_UUID||'').trim()));
+  const cloudPower=bridgeHealth?.cloudPower;
+  const hasAutodl=hasAutodlEnv || Boolean(cloudPower?.configured);
+  if(hasAutodl) {
+    const phase=cloudPower?.phase;
+    const label=phase==='ready'?'已开机就绪':(phase==='waking'||phase==='waiting_comfy')?'开机中':phase==='error'?'开机异常':'待机中（发片自动开机 · 空闲自动停表）';
+    console.log('autodl_power', label);
+  }
+  if(command==='health') {
+    const failed=results.some(([label,ok])=>{
+      if(hasAutodl && (label==='PRIMARY' || label==='BACKUP')) return false;
+      return ok===false;
+    });
+    if(failed) process.exitCode=1;
+  }
 }
 function git(...args) {
   const r=spawnSync('git',args,{cwd:repo,encoding:'utf8',windowsHide:true});
@@ -234,8 +248,15 @@ function tsFlags(){
   if(major===22 && minor<6) throw Error('原生 TypeScript 服务需要 Node 22.6 或更高版本');
   return major===22&&minor<18?['--experimental-strip-types']:[];
 }
+function maskId(id) {
+  const raw=String(id||'').trim();
+  if(!raw) return '';
+  return raw.length>8?raw.slice(0,8)+'***':'***';
+}
 function setRemote() {
-  if(!v.primary) throw Error('需要 --primary URL');
+  if(!v.primary && !v['autodl-token'] && !v['autodl-primary']) {
+    throw Error('需要提供 AutoDL 自动开机参数（--autodl-token 与 --autodl-primary）或静态地址（--primary URL）');
+  }
   const changes={};
   for(const [slot,url] of [['PRIMARY',v.primary],['BACKUP',v.backup]]) {
     if(url===undefined) continue;
@@ -245,6 +266,22 @@ function setRemote() {
     changes['REMOTE_COMFY_'+slot+'_URL']=url.replace(/\/$/,'');
   }
   if(v.token!==undefined) changes.REMOTE_COMFY_TOKEN=v.token;
+  if(v['autodl-token']!==undefined) {
+    const tok=v['autodl-token'].trim();
+    if(!tok) throw Error('AutoDL Token 不能为空');
+    changes.AUTODL_TOKEN=tok;
+  }
+  for(const [slot,uid] of [['PRIMARY',v['autodl-primary']],['BACKUP',v['autodl-backup']]]) {
+    if(uid===undefined) continue;
+    const clean=uid.trim();
+    if(!/^[A-Za-z0-9_-]{4,64}$/.test(clean)) throw Error('无效的 AutoDL 实例 ID');
+    changes['AUTODL_'+slot+'_INSTANCE_UUID']=clean;
+  }
+  if(v['idle-minutes']!==undefined) {
+    const raw=v['idle-minutes'].trim();
+    if(!/^\d+$/.test(raw) || Number(raw)<0 || Number(raw)>1440) throw Error('无效的空闲关机分钟数（需 0–1440）');
+    changes.AUTODL_IDLE_SHUTDOWN_MINUTES=String(Number(raw));
+  }
   let content=fs.readFileSync(fs.existsSync(local)?local:template,'utf8');
   for(const [key,value] of Object.entries(changes)) {
     if(/[\r\n\0]/.test(value)) throw Error('配置值包含非法字符');
@@ -257,7 +294,7 @@ function setRemote() {
   const temp=local+'.'+process.pid;
   fs.writeFileSync(temp,content,{flag:'wx',mode:0o600});
   fs.renameSync(temp,local);
-  console.log('远端配置已保存，重启后生效');
+  console.log('远端配置已保存，重启工作台后生效');
 }
 function probeCmd(cmd,args) {
   const r=win&&['pnpm','npm'].includes(cmd)?spawnSync('cmd.exe',['/d','/c',cmd,...args],{encoding:'utf8',windowsHide:true,stdio:['ignore','pipe','pipe']}):spawnSync(cmd,args,{encoding:'utf8',windowsHide:true,stdio:['ignore','pipe','pipe']});
@@ -325,12 +362,21 @@ async function doctor() {
     else line('[提示]','Codex 生图','未安装（完全可选，不影响使用；生图将自动改走云端 H3 Image）');
   }
 
-  // 8. Remote ComfyUI (.env.local)
+  // 8. Cloud Auto-Wake (AutoDL Pro API) & Static Remote ComfyUI (.env.local)
+  const autodlToken=(env.AUTODL_TOKEN||'').trim();
+  const autodlPrimary=(env.AUTODL_PRIMARY_INSTANCE_UUID||'').trim();
+  const autodlBackup=(env.AUTODL_BACKUP_INSTANCE_UUID||'').trim();
+  const hasAutodl=Boolean(autodlToken && (autodlPrimary || autodlBackup));
+  if(hasAutodl) {
+    const idleMin=(env.AUTODL_IDLE_SHUTDOWN_MINUTES||'20').trim()||'20';
+    const slotsDesc=[autodlPrimary?'主实例 '+maskId(autodlPrimary):'',autodlBackup?'备实例 '+maskId(autodlBackup):''].filter(Boolean).join(' / ');
+    line('[通过]','云端自动开机','已配置 AutoDL Pro ('+slotsDesc+'，报错保机 · 空闲 '+idleMin+' 分钟自动停表)');
+  }
   const remoteSlots=[['PRIMARY','主槽'],['BACKUP','备槽']].map(([slot,name])=>[name,(env['REMOTE_COMFY_'+slot+'_URL']||'').trim()]);
   const configuredSlots=remoteSlots.filter(([,u])=>Boolean(u));
-  if(!configuredSlots.length) {
-    line('[提示]','云端显卡地址','尚未配置（拿到维护者发来的 6006 地址后运行 node scripts/studio.mjs set-remote --primary "..." 写入）');
-  } else {
+  if(!configuredSlots.length && !hasAutodl) {
+    line('[提示]','云端显卡配置','尚未配置（拿到 AutoDL Token 与实例 ID 后运行 node scripts/studio.mjs set-remote --autodl-token "..." --autodl-primary "..." 写入；或用 --primary URL）');
+  } else if(configuredSlots.length) {
     const key=env.REMOTE_COMFY_AUTH_HEADER||'Authorization';
     const token=env.REMOTE_COMFY_TOKEN;
     const headers=token?{[key]:key.toLowerCase()==='authorization'?'Bearer '+token:token}:{};

@@ -14,6 +14,7 @@ SRC_DIR = Path(__file__).resolve().parent
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from autodl_power import AUTODL_MANAGER, ConflictError
 from engine_settings import load_engine_config, configure_console, endpoint_status
 from compiler import (
     ENGINE_ROOT,
@@ -86,13 +87,21 @@ class H3Handler(BaseHTTPRequestHandler):
 
         if path == "/api/health":
             cfg = load_engine_config()
+            refresh_cloud = query.get("refresh", ["0"])[0] == "1"
             self._send_json({
                 "ok": True,
                 "engine": "h3-engine",
                 "port": cfg["port"],
                 "execution_mode": "remote_http",
                 "remote_http": endpoint_status(cfg),
+                "autodl": AUTODL_MANAGER.get_public_status(cfg, refresh=refresh_cloud),
             })
+            return
+
+        if path == "/api/cloud/status":
+            cfg = load_engine_config()
+            refresh_cloud = query.get("refresh", ["0"])[0] == "1"
+            self._send_json(AUTODL_MANAGER.get_public_status(cfg, refresh=refresh_cloud))
             return
 
         if path == "/api/profiles":
@@ -163,6 +172,40 @@ class H3Handler(BaseHTTPRequestHandler):
 
         if path == "/api/profiles/reload":
             self._send_json({"ok": True, "profiles": list_profiles()})
+            return
+
+        if path == "/api/cloud/wake":
+            cfg = load_engine_config()
+            if not AUTODL_MANAGER.is_configured(cfg):
+                self._send_json({"ok": False, "error": "尚未配置 AutoDL Token 或实例 ID"}, status=400)
+                return
+            try:
+                st = AUTODL_MANAGER.start_wake_async(cfg)
+            except Exception as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=500)
+                return
+            self._send_json({"ok": True, "cloud": st}, status=202)
+            return
+
+        if path == "/api/cloud/sleep":
+            cfg = load_engine_config()
+            if not AUTODL_MANAGER.is_configured(cfg):
+                self._send_json({"ok": False, "error": "尚未配置 AutoDL Token 或实例 ID"}, status=400)
+                return
+            try:
+                st = AUTODL_MANAGER.power_off_now(
+                    cfg,
+                    has_active_jobs_fn=lambda: any(
+                        j.get("status") in ("queued", "running") for j in list_jobs(limit=None)
+                    ),
+                )
+            except ConflictError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.CONFLICT)
+                return
+            except Exception as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=502)
+                return
+            self._send_json({"ok": True, "cloud": st}, status=200)
             return
 
         if path == "/api/compile":

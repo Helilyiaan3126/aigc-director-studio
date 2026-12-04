@@ -490,8 +490,8 @@
       </div>
       <div class="mini-card">
         <div class="kicker">分工 3 · 视频与超清放大</div>
-        <div class="title"><span class="dot dot-amber"></span>云端显卡后台出片</div>
-        <p>我发给你的云端显卡网址，本身在浏览器里点开能看到一套满是专业连线的可视化后台界面（ComfyUI）；但平时你完全不用点进那堆复杂连线，交给本地工作台后台排队并自动把成片拿回来就行。</p>
+        <div class="title"><span class="dot dot-amber"></span>云端显卡自动开机出片</div>
+        <p>云端平时关机省钱（不计显卡费）。只要你在工作台点「开机」或直接点「生成视频」，本地工作台会自动唤醒云端显卡（约 40–90 秒）、自动连上后台排队并拿回成片；用完连续空闲满 20 分钟会自动关机停表。</p>
       </div>
     </div>
   </section>
@@ -525,19 +525,19 @@
 3. 全部完成后告诉我结果。</pre>
     </div>
 
-    <h3>第二步：把我微信发给你的云端显卡网址转给 AI 助手</h3>
-    <p>为了保护云端算力安全，公开仓库里没有放真实云端网址。收到我微信发你的网址（和可选口令）后，填进下面方框再发给 AI 助手，它会自动记好配置并帮你启动工作台。</p>
+    <h3>第二步：把我微信发给你的自动开机密钥转给 AI 助手（只需配这一次）</h3>
+    <p>为了保护账号安全，公开仓库里没有放真实密钥。收到我微信发你的 <strong>AutoDL Token</strong> 和 <strong>实例 ID</strong> 后，填进下面方框发给 AI 助手，它会自动记进本地私密配置并启动工作台。以后你随时都能自己点生成自动开机，再也不用找我手动开机或换网址。</p>
 
     <div class="copy-box">
       <div class="copy-head">
-        <span>写入云端网址并启动工作台（填好微信收到的网址后发给 AI）</span>
+        <span>写入云端自动开机配置并启动工作台（填好微信收到的内容后发给 AI）</span>
         <button type="button" class="copy-btn" data-copy-target="prompt-remote">一键复制</button>
       </div>
-      <pre id="prompt-remote" class="copy-body">这是朋友发我的云端显卡网址，请帮我用 set-remote 安全写入工作台的 .env.local（不要提交到 Git），然后启动工作台并跑一次 health 检查，最后把可以打开的本地界面地址发给我：
+      <pre id="prompt-remote" class="copy-body">这是朋友发我的云端显卡自动开机配置，请帮我用 set-remote 安全写入工作台的 .env.local（不要提交到 Git，也不要回显完整 Token），然后启动工作台并跑一次 health 检查，最后把可以打开的本地界面地址发给我：
 
-主网址：https://【这里替换成微信收到的主网址】
-备用网址（没有可删掉这一行）：https://【可选】
-访问口令（没有可删掉这一行）：【可选】</pre>
+AutoDL Token：【这里替换成微信收到的开发者 Token】
+主实例 ID：【这里替换成微信收到的主实例 ID，如 pro-xxxxxxxxxxxx】
+备用实例 ID（没有可删掉这一行）：【可选】</pre>
     </div>
 
     <details>
@@ -585,8 +585,8 @@
         </div>
         <div class="mock-status-cell">
           <div class="mock-status-label">云端显卡（出视频 / 超分）</div>
-          <div class="mock-status-val"><span class="dot dot-amber"></span>当前未连通 · [测连通]</div>
-          <div class="mock-status-sub">主槽 (u***) 未连通；云端没开机时显示这样很正常，开机后点「测连通」变绿就能发片</div>
+          <div class="mock-status-val"><span class="dot dot-amber"></span>待机省钱中 · [开机]</div>
+          <div class="mock-status-sub">pro-7962*** · 未开机不计费；点生成视频会自动开机，空闲 20 分钟自动停表</div>
         </div>
       </div>
     </div>
@@ -716,11 +716,11 @@
   </section>
   <section id="upgrade" class="chapter">
     <div class="chapter-head">
-      <h2>5. 以后升级软件 &amp; 下次开机换了云端网址怎么办</h2>
-      <span class="chapter-num">UPDATES &amp; NEW LINKS</span>
+      <h2>5. 以后升级软件 &amp; 云端自动开关机省钱规则</h2>
+      <span class="chapter-num">UPDATES &amp; AUTO-POWER</span>
     </div>
 
-    <p>很多新手朋友一听到「更新软件」或者「换网址」，会担心自己画了半天的工程被洗掉，或者以为又要从头折腾装机。其实这两件事背后的道理都很简单，记住下面两张卡片就够了。</p>
+    <p>日常用下去最关心的就两件事：软件出了新版会不会洗掉我的工程？云端显卡会不会一直开着白烧钱？记住下面这两条规则就够了。</p>
 
     <div class="explain-grid">
       <div class="explain-card">
@@ -728,13 +728,13 @@
         <p>工作台平时会悄悄看一眼有没有新版。我修了问题或加了新功能后，你打开工作台，最上面就会自动出现提示条，直接点一下<strong>「一键更新并重启」</strong>就行——<strong>点一次就会把网页界面、后台程序和写作技能全部一并升级到最新，然后自动重启并刷新页面</strong>。就像手机更新微信：你在 <code>AIGC-Studio</code> 文件夹里的作品、图片和云端配置完全不动；如果当时刚好还有视频在生成，系统也会自动拦住保护，绝不会半途打断。首页「本地服务」右上角还能随时手动点「检查更新」。</p>
       </div>
       <div class="explain-card">
-        <h3>2. 云端开机换网址就像换了个房间号</h3>
-        <p>云端显卡是按小时租用的（约 2 元/小时），大家不用的时候我会把它关机省钱。等你下次要拍片、我重新按下开机键时，云端平台会顺手分配一个全新的临时公网网址发到你微信上——<strong>就像同一台好用的电脑临时搬到了一个新的门牌号</strong>。你既不用重装本地软件，也不用重做任何工程，只要把新网址贴到下面话术里发给你的 AI 助手，它花两秒钟替你改一下门牌号就能继续拍片。</p>
+        <h3>2. 点生成自动开机，空闲 20 分钟自动关机停表</h3>
+        <p>配好 AutoDL 自动开机后，平时云端显卡都处于<strong>关机省钱状态（0 元显卡费）</strong>。你要出片时直接点生成（或点首页「开机」按钮），系统会自动唤醒显卡（约 40–90 秒）并拿回最新连接；拍完照常干别的事，系统确认云端也没别人排队且<strong>连续空闲满 20 分钟就会自动关机停表</strong>。如果半途出错了，它会刻意保持开机等你查看，不会直接关掉。想提前收工，也能在首页卡片手动点「关机」。</p>
       </div>
     </div>
 
     <details>
-      <summary>想让 AI 助手代劳升级，或微信刚发来新网址时，点开这里复制一句话就行</summary>
+      <summary>想让 AI 助手代劳升级，或临时收到静态网址要换绑定，点开这里复制一句话</summary>
       <div class="details-body">
         <div class="copy-box">
           <div class="copy-head">
@@ -749,10 +749,10 @@
 
         <div class="copy-box">
           <div class="copy-head">
-            <span>情况 B：云端显卡关机重开，微信发来新网址时（只换门牌号）</span>
+            <span>情况 B（备用）：如果临时给你发的是单独静态网址（而非 AutoDL 自动开机）</span>
             <button type="button" class="copy-btn" data-copy-target="prompt-rebind">一键复制</button>
           </div>
-          <pre id="prompt-rebind" class="copy-body">云端显卡刚重新开机换了新网址，请帮我用 node scripts/studio.mjs set-remote 把新网址更新进本地 .env.local，并重启本地工作台跑一次 health 确认已连上：
+          <pre id="prompt-rebind" class="copy-body">请帮我用 node scripts/studio.mjs set-remote 把下面新网址更新进本地 .env.local，并重启本地工作台跑一次 health 确认已连上：
 
 主网址：https://【这里替换成新收到的主网址】
 备用网址（没有可删掉这一行）：https://【可选】

@@ -6,6 +6,12 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 REMOTE_KEYS = ("REMOTE_COMFY_PRIMARY_URL", "REMOTE_COMFY_BACKUP_URL", "REMOTE_COMFY_TOKEN", "REMOTE_COMFY_AUTH_HEADER")
+AUTODL_KEYS = (
+    "AUTODL_TOKEN",
+    "AUTODL_API_HOST",
+    "AUTODL_PRIMARY_INSTANCE_UUID",
+    "AUTODL_BACKUP_INSTANCE_UUID",
+)
 
 
 def configure_console():
@@ -32,6 +38,14 @@ def load_engine_config():
     env.update(os.environ)
     for key in REMOTE_KEYS:
         cfg[key] = (env.get(key) or cfg.get(key) or "").strip()
+    for key in AUTODL_KEYS:
+        cfg[key] = (env.get(key) or cfg.get(key) or "").strip()
+    cfg["AUTODL_API_HOST"] = cfg["AUTODL_API_HOST"] or "www.autodl.art"
+    raw_idle = str(env.get("AUTODL_IDLE_SHUTDOWN_MINUTES") or cfg.get("AUTODL_IDLE_SHUTDOWN_MINUTES") or "20").strip()
+    try:
+        cfg["AUTODL_IDLE_SHUTDOWN_MINUTES"] = max(0, int(raw_idle))
+    except ValueError:
+        cfg["AUTODL_IDLE_SHUTDOWN_MINUTES"] = 20
     cfg.setdefault("host", "127.0.0.1")
     cfg["port"] = int(env.get("H3_ENGINE_PORT") or cfg.get("port", 8199))
     return cfg

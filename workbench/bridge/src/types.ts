@@ -379,6 +379,22 @@ export type RemoteEndpointHealth = {
     checkedAt?: string;
 };
 
+export type CloudPowerStatus = {
+    configured: boolean;
+    phase: "unconfigured" | "idle" | "waking" | "waiting_comfy" | "ready" | "stopping" | "error";
+    instanceStatus?: string;
+    activeSlot?: "primary" | "backup" | null;
+    maskedInstance?: string;
+    maskedHost?: string;
+    comfyReady?: boolean | null;
+    idleShutdownMinutes?: number;
+    idleRemainingSeconds?: number | null;
+    errorHold?: boolean;
+    message?: string;
+    lastError?: string | null;
+    checkedAt?: string;
+};
+
 export type BridgeHealth = {
     ok: boolean;
     service: string;
@@ -392,6 +408,7 @@ export type BridgeHealth = {
         primary: RemoteEndpointHealth;
         backup: RemoteEndpointHealth;
     };
+    cloudPower?: CloudPowerStatus | null;
 };
 
 export type SystemUpdateState = "idle" | "updating" | "succeeded" | "failed";

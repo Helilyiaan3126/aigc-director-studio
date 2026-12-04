@@ -9,6 +9,7 @@ import {
     Maximize2,
     MessageSquareText,
     Plus,
+    Power,
     RefreshCw,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -57,6 +58,12 @@ export default function IndexPage() {
     const remoteComfy = useStudioStore((s) => s.remoteComfy);
     const probingRemote = useStudioStore((s) => s.probingRemote);
     const probeRemote = useStudioStore((s) => s.probeRemote);
+    const cloudPower = useStudioStore((s) => s.cloudPower);
+    const wakingCloud = useStudioStore((s) => s.wakingCloud);
+    const sleepingCloud = useStudioStore((s) => s.sleepingCloud);
+    const cloudActionError = useStudioStore((s) => s.cloudActionError);
+    const wakeCloud = useStudioStore((s) => s.wakeCloud);
+    const sleepCloud = useStudioStore((s) => s.sleepCloud);
     const updateStatus = useStudioStore((s) => s.updateStatus);
     const checkingUpdate = useStudioStore((s) => s.checkingUpdate);
     const updatingStudio = useStudioStore((s) => s.updatingStudio);
@@ -287,10 +294,16 @@ export default function IndexPage() {
                             codexImageAvailable={codexImageAvailable}
                             remoteComfy={remoteComfy}
                             probingRemote={probingRemote}
+                            cloudPower={cloudPower}
+                            wakingCloud={wakingCloud}
+                            sleepingCloud={sleepingCloud}
+                            cloudActionError={cloudActionError}
                             updateStatus={updateStatus}
                             checkingUpdate={checkingUpdate}
                             updatingStudio={updatingStudio}
                             onProbeRemote={() => void probeRemote()}
+                            onWakeCloud={() => void wakeCloud()}
+                            onSleepCloud={() => void sleepCloud()}
                             onCheckUpdate={() => void checkUpdate(true)}
                             onStartUpdate={() => void startUpdate()}
                         />
@@ -514,10 +527,16 @@ function StudioStatusOverviewCard({
     codexImageAvailable,
     remoteComfy,
     probingRemote,
+    cloudPower,
+    wakingCloud,
+    sleepingCloud,
+    cloudActionError,
     updateStatus,
     checkingUpdate,
     updatingStudio,
     onProbeRemote,
+    onWakeCloud,
+    onSleepCloud,
     onCheckUpdate,
     onStartUpdate,
 }: {
@@ -527,10 +546,16 @@ function StudioStatusOverviewCard({
     codexImageAvailable: boolean;
     remoteComfy: ReturnType<typeof useStudioStore.getState>["remoteComfy"];
     probingRemote: boolean;
+    cloudPower: ReturnType<typeof useStudioStore.getState>["cloudPower"];
+    wakingCloud: boolean;
+    sleepingCloud: boolean;
+    cloudActionError: string | null;
     updateStatus: ReturnType<typeof useStudioStore.getState>["updateStatus"];
     checkingUpdate: boolean;
     updatingStudio: boolean;
     onProbeRemote: () => void;
+    onWakeCloud: () => void;
+    onSleepCloud: () => void;
     onCheckUpdate: () => void;
     onStartUpdate: () => void;
 }) {
@@ -580,23 +605,6 @@ function StudioStatusOverviewCard({
           ? (isZh ? "生图免占云端显卡，适合先定角色与首尾帧" : "Free of cloud GPU; great for character & frame prep")
           : (isZh ? "未检测到本机 Codex，生图自动走云端 H3" : "No local Codex found; uses cloud H3 Image");
 
-    const remoteDot = !bridgeOnline || !anyConfigured
-        ? "bg-stone-400 dark:bg-stone-500"
-        : anyOnline
-          ? "bg-emerald-500"
-          : anyOffline
-            ? "bg-amber-500"
-            : "bg-stone-400 dark:bg-stone-500";
-    const remoteTitle = !bridgeOnline
-        ? (isZh ? "待连接" : "Waiting")
-        : !anyConfigured
-          ? (isZh ? "尚未配置" : "Not configured")
-          : anyOnline
-            ? (isZh ? "已连通" : "Reachable")
-            : anyOffline
-              ? (isZh ? "当前未连通" : "Unreachable")
-              : (isZh ? "已配置（待测）" : "Configured");
-
     const formatSlot = (label: string, slot: typeof primary) => {
         if (!slot?.configured) return null;
         const mask = slot.host ? ` (${slot.host})` : "";
@@ -613,13 +621,81 @@ function StudioStatusOverviewCard({
     ]
         .filter(Boolean)
         .join(" · ");
-    const remoteDesc = !bridgeOnline
-        ? (isZh ? "连接工作台后可测云端显卡" : "Connect Bridge to check cloud GPU")
-        : !anyConfigured
-          ? (isZh ? "拿到云端显卡网址写入 .env.local 即可出视频" : "Set remote ComfyUI URL in .env.local")
-          : anyOffline
-            ? `${slotText}${isZh ? "（若云端尚未开机属正常）" : " (normal if instance is stopped)"}`
-            : slotText;
+
+    const hasAutoPower = Boolean(cloudPower?.configured);
+    const isCloudWaking = Boolean(
+        hasAutoPower && (wakingCloud || cloudPower?.phase === "waking" || cloudPower?.phase === "waiting_comfy"),
+    );
+    const isCloudReady = Boolean(hasAutoPower && (cloudPower?.phase === "ready" || cloudPower?.comfyReady === true));
+    const isCloudStopping = Boolean(hasAutoPower && (sleepingCloud || cloudPower?.phase === "stopping"));
+    const cloudErrText = cloudActionError || (cloudPower?.phase === "error" ? (cloudPower.lastError || cloudPower.message) : null);
+    const isCloudError = Boolean(hasAutoPower && !isCloudWaking && !isCloudReady && cloudErrText);
+
+    let remoteDot = "bg-stone-400 dark:bg-stone-500";
+    let remoteTitle = isZh ? "待连接" : "Waiting";
+    let remoteDesc = isZh ? "连接工作台后可控制云端显卡" : "Connect Bridge to check cloud GPU";
+
+    if (bridgeOnline && hasAutoPower) {
+        const instPrefix = cloudPower?.maskedInstance ? `${cloudPower.maskedInstance} · ` : "";
+        const idleMin = cloudPower?.idleShutdownMinutes ?? 20;
+        if (isCloudReady) {
+            remoteDot = "bg-emerald-500";
+            remoteTitle = isZh ? "已开机就绪" : "Running & ready";
+            if (cloudPower?.errorHold) {
+                remoteDesc = isZh
+                    ? `${instPrefix}报错保机中（不自动关机，可手动点关机）`
+                    : `${instPrefix}Error-hold active (auto-sleep paused)`;
+            } else if (typeof cloudPower?.idleRemainingSeconds === "number" && idleMin > 0) {
+                const remainMin = Math.max(1, Math.ceil(cloudPower.idleRemainingSeconds / 60));
+                remoteDesc = isZh
+                    ? `${instPrefix}空闲约 ${remainMin} 分钟后自动停表`
+                    : `${instPrefix}Auto-sleeps in ~${remainMin} min idle`;
+            } else {
+                remoteDesc = isZh ? `${instPrefix}云端算力已就绪` : `${instPrefix}Cloud GPU ready`;
+            }
+        } else if (isCloudWaking) {
+            remoteDot = "bg-amber-500 animate-pulse";
+            remoteTitle = isZh ? "开机中..." : "Waking GPU...";
+            remoteDesc = cloudPower?.message || (isZh ? "正在启动云端显卡（预计 40–90 秒）..." : "Starting cloud GPU (40–90s)...");
+        } else if (isCloudStopping) {
+            remoteDot = "bg-stone-400 dark:bg-stone-500";
+            remoteTitle = isZh ? "关机中..." : "Stopping...";
+            remoteDesc = cloudPower?.message || (isZh ? "正在关机停表..." : "Powering off GPU...");
+        } else if (isCloudError) {
+            remoteDot = "bg-amber-500";
+            remoteTitle = isZh ? "开机异常" : "Wake error";
+            remoteDesc = cloudErrText || (isZh ? "云端显卡开机失败" : "Cloud GPU error");
+        } else {
+            remoteDot = "bg-stone-400 dark:bg-stone-500";
+            remoteTitle = isZh ? "待机省钱中" : "Asleep (0 GPU cost)";
+            const idleNote = idleMin > 0
+                ? (isZh ? `，空闲 ${idleMin} 分钟自动停表` : `; auto-sleeps after ${idleMin}m idle`)
+                : "";
+            remoteDesc = isZh
+                ? `${instPrefix}未开机不计费；点生成视频会自动开机${idleNote}`
+                : `${instPrefix}No GPU charge; wakes automatically on video job${idleNote}`;
+        }
+    } else if (bridgeOnline) {
+        remoteDot = !anyConfigured
+            ? "bg-stone-400 dark:bg-stone-500"
+            : anyOnline
+              ? "bg-emerald-500"
+              : anyOffline
+                ? "bg-amber-500"
+                : "bg-stone-400 dark:bg-stone-500";
+        remoteTitle = !anyConfigured
+            ? (isZh ? "尚未配置" : "Not configured")
+            : anyOnline
+              ? (isZh ? "已连通" : "Reachable")
+              : anyOffline
+                ? (isZh ? "当前未连通" : "Unreachable")
+                : (isZh ? "已配置（待测）" : "Configured");
+        remoteDesc = !anyConfigured
+            ? (isZh ? "写入自动开机密钥或云端网址后即可出视频" : "Set AutoDL auto-wake or remote URL in .env.local")
+            : anyOffline
+              ? `${slotText}${isZh ? "（若云端尚未开机属正常）" : " (normal if instance is stopped)"}`
+              : slotText;
+    }
 
     const showHasUpdateBtn = Boolean(bridgeOnline && updateStatus?.hasUpdate);
 
@@ -687,17 +763,51 @@ function StudioStatusOverviewCard({
                         <span>{remoteTitle}</span>
                     </div>
                     <p className="mt-1 text-xs leading-5 text-stone-500 dark:text-stone-400">{remoteDesc}</p>
+                    {isCloudReady && cloudActionError ? (
+                        <p className="mt-1 text-xs leading-5 text-amber-600 dark:text-amber-400">{cloudActionError}</p>
+                    ) : null}
                 </div>
-                <Button
-                    size="small"
-                    className="shrink-0"
-                    icon={<RefreshCw className={cn("size-3", probingRemote && "animate-spin")} />}
-                    loading={probingRemote}
-                    disabled={!bridgeOnline}
-                    onClick={onProbeRemote}
-                >
-                    {isZh ? "测连通" : "Check"}
-                </Button>
+                <div className="flex shrink-0 items-center gap-1.5">
+                    {bridgeOnline && hasAutoPower ? (
+                        isCloudReady ? (
+                            <Button
+                                size="small"
+                                icon={<Power className="size-3" />}
+                                loading={isCloudStopping}
+                                onClick={onSleepCloud}
+                            >
+                                {isZh ? "关机" : "Sleep"}
+                            </Button>
+                        ) : isCloudWaking ? (
+                            <Button size="small" loading disabled>
+                                {isZh ? "开机中" : "Waking"}
+                            </Button>
+                        ) : (
+                            <Button
+                                size="small"
+                                type="primary"
+                                icon={<Power className="size-3" />}
+                                loading={isCloudStopping}
+                                disabled={isCloudStopping}
+                                onClick={onWakeCloud}
+                            >
+                                {isZh ? "开机" : "Wake"}
+                            </Button>
+                        )
+                    ) : null}
+                    <Button
+                        size="small"
+                        className="shrink-0"
+                        icon={<RefreshCw className={cn("size-3", probingRemote && "animate-spin")} />}
+                        loading={probingRemote}
+                        disabled={!bridgeOnline}
+                        onClick={onProbeRemote}
+                        aria-label={hasAutoPower ? (isZh ? "刷新云端状态" : "Refresh cloud status") : undefined}
+                        title={hasAutoPower ? (isZh ? "刷新状态" : "Refresh status") : undefined}
+                    >
+                        {hasAutoPower ? null : (isZh ? "测连通" : "Check")}
+                    </Button>
+                </div>
             </div>
         </section>
     );

@@ -15,6 +15,7 @@ import { createSystemUpdater } from "../src/system-update.ts";
 import type {
     BridgeHealth,
     CanvasDocument,
+    CloudPowerStatus,
     ProfileSchema,
     ProjectAsset,
     ShotBoardItem,
@@ -32,6 +33,8 @@ type FakeEngineState = {
     nextUpscaleError: { status: number; payload: unknown } | null;
     supportsReloadEndpoint: boolean;
     externalOutputDir: string;
+    cloudPower: CloudPowerStatus;
+    cloudSleepConflict: string | null;
 };
 
 async function startFakeEngine(externalOutputDir: string) {
@@ -110,6 +113,13 @@ async function startFakeEngine(externalOutputDir: string) {
         nextUpscaleError: null,
         supportsReloadEndpoint: false,
         externalOutputDir,
+        cloudPower: {
+            configured: false,
+            phase: "unconfigured",
+            idleShutdownMinutes: 20,
+            errorHold: false,
+        },
+        cloudSleepConflict: null,
     };
 
     let seq = 0;
@@ -136,7 +146,36 @@ async function startFakeEngine(externalOutputDir: string) {
         };
 
         if (method === "GET" && pathname === "/api/health") {
-            send(200, { ok: true, engine: "fake-h3-engine" });
+            send(200, { ok: true, engine: "fake-h3-engine", autodl: state.cloudPower });
+            return;
+        }
+        if (method === "GET" && pathname === "/api/cloud/status") {
+            send(200, state.cloudPower);
+            return;
+        }
+        if (method === "POST" && pathname === "/api/cloud/wake") {
+            state.cloudPower = {
+                ...state.cloudPower,
+                configured: true,
+                phase: "waking",
+                message: "正在启动云端显卡（预计 40–90 秒）...",
+            };
+            send(202, { ok: true, cloud: state.cloudPower });
+            return;
+        }
+        if (method === "POST" && pathname === "/api/cloud/sleep") {
+            if (state.cloudSleepConflict) {
+                send(409, { ok: false, error: state.cloudSleepConflict });
+                return;
+            }
+            state.cloudPower = {
+                ...state.cloudPower,
+                configured: true,
+                phase: "idle",
+                comfyReady: false,
+                message: "云端显卡已关机停表",
+            };
+            send(200, { ok: true, cloud: state.cloudPower });
             return;
         }
         if (method === "GET" && pathname === "/api/profiles") {
@@ -1704,6 +1743,64 @@ console.log(JSON.stringify({ type: "turn.completed" }));
             const s2 = await apiJson<SystemUpdateStatus>(info.url, "/api/system/update-status");
             assert.equal(s2.status, 200);
             assert.equal(s2.data.state, "updating");
+        } finally {
+            await bridge.stop();
+            await fakeEngine.close();
+            await fs.rm(tmpRoot, { recursive: true, force: true });
+        }
+    });
+
+    test("/api/health attaches cloudPower and proxies /api/cloud/{status,wake,sleep} including 409 guards", async () => {
+        const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "studio-cloud-power-"));
+        const studioRoot = path.join(tmpRoot, "studio");
+        await fs.mkdir(path.join(studioRoot, "projects"), { recursive: true });
+        await fs.writeFile(
+            path.join(studioRoot, "studio.json"),
+            JSON.stringify({ studio_root: studioRoot, active_project: null }),
+        );
+
+        const fakeEngine = await startFakeEngine(path.join(tmpRoot, "ext"));
+        fakeEngine.state.cloudPower = {
+            configured: true,
+            phase: "idle",
+            maskedInstance: "pro-7962***",
+            idleShutdownMinutes: 20,
+            errorHold: false,
+        };
+        const bridge = createBridgeServer({
+            studioRoot,
+            port: 0,
+            host: "127.0.0.1",
+            engineUrl: fakeEngine.url,
+            codexEnv: { ...process.env, CODEX_IMAGE_ENABLED: "false" },
+        });
+        const info = await bridge.start();
+        try {
+            const h1 = await apiJson<BridgeHealth>(info.url, "/api/health?probeRemote=1");
+            assert.equal(h1.status, 200);
+            assert.equal(h1.data.cloudPower?.configured, true);
+            assert.equal(h1.data.cloudPower?.phase, "idle");
+            assert.equal(h1.data.cloudPower?.maskedInstance, "pro-7962***");
+
+            const w1 = await apiJson<{ ok: boolean; cloud: CloudPowerStatus }>(info.url, "/api/cloud/wake", {
+                method: "POST",
+            });
+            assert.equal(w1.status, 202);
+            assert.equal(w1.data.cloud.phase, "waking");
+
+            fakeEngine.state.cloudSleepConflict = "当前还有视频或图片正在生成，不能立即关机";
+            const s1 = await apiJson<{ ok: boolean; error: string }>(info.url, "/api/cloud/sleep", {
+                method: "POST",
+            });
+            assert.equal(s1.status, 409);
+            assert.match(s1.data.error, /正在生成/);
+
+            fakeEngine.state.cloudSleepConflict = null;
+            const s2 = await apiJson<{ ok: boolean; cloud: CloudPowerStatus }>(info.url, "/api/cloud/sleep", {
+                method: "POST",
+            });
+            assert.equal(s2.status, 200);
+            assert.equal(s2.data.cloud.phase, "idle");
         } finally {
             await bridge.stop();
             await fakeEngine.close();

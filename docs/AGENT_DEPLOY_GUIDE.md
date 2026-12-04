@@ -67,20 +67,35 @@ node scripts/studio.mjs doctor
 
 ---
 
-## 3. 注入维护者微信私发的云端 ComfyUI 地址
+## 3. 注入云端按需自动开机凭据（AutoDL Pro API / 或静态地址）
 
-拿到维护者通过微信私发的主/备 AutoDL 6006 公网地址后，直接用内置命令安全写入 `.env.local`（自动校验 URL，不覆盖其他已有字段）：
+### 方式 A（推荐，一次配置永久自动开机与空闲 20 分钟停表）
+拿到维护者通过微信私发的 `AUTODL_TOKEN` 与主/备实例 ID（如 `pro-xxxxxxxxxxxx`）后，直接用内置命令安全写入 `.env.local`（**严禁把 Token 或实例 ID 写进 Git 或打印在终端**）：
 
 ```bash
-# 仅主地址
-node scripts/studio.mjs set-remote --primary "https://<primary-host>:8443"
-
-# 主 + 备地址（推荐，提交前主槽离线时引擎自动切备槽并重传素材）
+# 仅主实例
 node scripts/studio.mjs set-remote \
-  --primary "https://<primary-host>:8443" \
-  --backup "https://<backup-host>:8443"
+  --autodl-token "<AUTODL_TOKEN>" \
+  --autodl-primary "<pro-primary-uuid>" \
+  --idle-minutes 20
+
+# 主 + 备实例（推荐：主实例无库存自动切备实例）
+node scripts/studio.mjs set-remote \
+  --autodl-token "<AUTODL_TOKEN>" \
+  --autodl-primary "<pro-primary-uuid>" \
+  --autodl-backup "<pro-backup-uuid>" \
+  --idle-minutes 20
 ```
 
+运行机制与接口（Engine `:8199` 与 Bridge `:17373` 已全链路接入）：
+1. **按需自动开机**：引擎执行 `run_job` 发现已配置 `AUTODL_TOKEN` 与实例 ID 时，自动调 AutoDL Pro API `power_on`、轮询 `snapshot` 取得本次动态 `service_6006_domain` 并等到 ComfyUI 6006 `/history` 就绪后直接提交（前提：云端实例须已设好开机自启命令 `/root/start_comfyui_6006.sh`）。
+2. **报错绝不关机 + 空闲 20 分钟自动停表**：任务成功且本机无排队任务、同时探测云端 ComfyUI `/queue` 也无他人任务并连续空闲满 `AUTODL_IDLE_SHUTDOWN_MINUTES`（默认 20 分钟）后，后台看门狗自动调 `power_off` 停表；若任务报错或 `submission_uncertain`，立即置 `errorHold=true` 保持开机方便排查。
+3. **手动控制口子**：网页首页「云端显卡」卡片及 Bridge/Engine 接口 `GET /api/cloud/status`、`POST /api/cloud/wake`、`POST /api/cloud/sleep`（本地或远端 `/queue` 有任务时返回 HTTP 409 防误关）。
+
+### 方式 B（备用：仅使用临时静态 ComfyUI 6006 地址）
+```bash
+node scripts/studio.mjs set-remote --primary "https://<primary-host>:8443" --backup "https://<backup-host>:8443"
+```
 如果维护者额外给了可选访问口令，可追加 `--token "<token>"`（默认直连 AutoDL 6006 留空即可）。
 
 ---

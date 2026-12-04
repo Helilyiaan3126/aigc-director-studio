@@ -5,6 +5,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import urllib.error
 import urllib.request
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -18,6 +19,7 @@ from urllib.parse import parse_qs, urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+import autodl_power
 import compiler
 import engine_settings
 import executors
@@ -292,4 +294,248 @@ class RemoteTests(unittest.TestCase):
             if f.name.endswith(".profile.json"):
                 self.assertEqual(obj["backend"], "remote_http")
                 self.assertIn(obj["kind"], ("image", "video", "upscale"))
+
+
+class AutodlPowerTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(dir=ROOT)
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        (self.root / "ref.png").write_bytes(b"fake-img")
+        for key in ("JOBS_DIR", "BATCHES_DIR"):
+            ctx = patch.object(review_store, key, self.root / key)
+            ctx.start()
+            self.addCleanup(ctx.stop)
+
+    def _start_comfy(self):
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), ComfyMock)
+        srv.calls, srv.uploads, srv.graphs = [], [], {}
+        srv.video = False
+        srv.history_status, srv.on_history = [], None
+        srv.fail_upload, srv.drop_response = None, False
+        threading.Thread(target=lambda: srv.serve_forever(poll_interval=0.01), daemon=True).start()
+        self.addCleanup(lambda: (srv.shutdown(), srv.server_close()))
+        return srv
+
+    def _shot(self):
+        return compiler.compile_shot({
+            "project_id": "测试",
+            "shot_id": "S01",
+            "output_dir": str(self.root / "out"),
+            "profile": "h3_image_edit",
+            "refs": {"image1": str(self.root / "ref.png")},
+            "prompt_zh": "转身",
+        })
+
+    def test_autodl_settings_loading_and_redaction(self):
+        engine = self.root / "engine"
+        engine.mkdir()
+        (engine / "engine_config.json").write_text("{}", encoding="utf-8")
+        (self.root / ".env.local").write_text(
+            'AUTODL_TOKEN="secret-jwt-token-abc"\n'
+            'AUTODL_PRIMARY_INSTANCE_UUID="pro-1234567890abcdef"\n'
+            'AUTODL_IDLE_SHUTDOWN_MINUTES=25\n',
+            encoding="utf-8",
+        )
+        with patch.object(engine_settings, "ROOT", engine), patch.dict("os.environ", {}, clear=True):
+            cfg = engine_settings.load_engine_config()
+        self.assertEqual(cfg["AUTODL_TOKEN"], "secret-jwt-token-abc")
+        self.assertEqual(cfg["AUTODL_PRIMARY_INSTANCE_UUID"], "pro-1234567890abcdef")
+        self.assertEqual(cfg["AUTODL_IDLE_SHUTDOWN_MINUTES"], 25)
+        self.assertEqual(cfg["AUTODL_API_HOST"], "www.autodl.art")
+
+        class FakeClient:
+            def get_status(self, uid):
+                return "shutdown"
+
+            def get_snapshot(self, uid):
+                return {}
+
+        mgr = autodl_power.AutodlPowerManager(client_factory=lambda t, h: FakeClient())
+        pub = mgr.get_public_status(cfg, refresh=True)
+        dumped = json.dumps(pub, ensure_ascii=False)
+        self.assertTrue(pub["configured"])
+        self.assertEqual(pub["phase"], "idle")
+        self.assertEqual(pub["maskedInstance"], "pro-1234***")
+        self.assertNotIn("secret-jwt-token-abc", dumped)
+        self.assertNotIn("pro-1234567890abcdef", dumped)
+
+    def test_job_autowake_backup_fallback_error_hold_and_idle_shutdown(self):
+        srv = self._start_comfy()
+        live_url = f"http://127.0.0.1:{srv.server_port}"
+        clock = [100.0]
+
+        class FakeAutodlClient:
+            def __init__(self):
+                self.states = {"pro-primary-111": "shutdown", "pro-backup-222": "shutdown"}
+                self.power_on_calls = []
+                self.power_off_calls = []
+                self.out_of_stock_primary = True
+
+            def get_status(self, uid):
+                return self.states[uid]
+
+            def get_snapshot(self, uid):
+                if self.states[uid] == "running":
+                    return {"service_6006_domain": live_url}
+                return {}
+
+            def power_on(self, uid):
+                self.power_on_calls.append(uid)
+                if uid == "pro-primary-111" and self.out_of_stock_primary:
+                    return {"code": "InternalError", "msg": "当前算力规格暂无库存"}
+                self.states[uid] = "running"
+                return {"code": "Success", "msg": ""}
+
+            def power_off(self, uid):
+                self.power_off_calls.append(uid)
+                self.states[uid] = "shutdown"
+                return {"code": "Success", "msg": ""}
+
+        fake_client = FakeAutodlClient()
+        queue_busy = [False]
+        mgr = autodl_power.AutodlPowerManager(
+            client_factory=lambda t, h: fake_client,
+            probe_ready_fn=lambda url, cfg: url == live_url,
+            probe_queue_busy_fn=lambda url, cfg: queue_busy[0],
+            sleep_fn=lambda _: None,
+            monotonic_fn=lambda: clock[0],
+        )
+
+        cfg = {
+            "AUTODL_TOKEN": "tok-test",
+            "AUTODL_API_HOST": "www.autodl.art",
+            "AUTODL_PRIMARY_INSTANCE_UUID": "pro-primary-111",
+            "AUTODL_BACKUP_INSTANCE_UUID": "pro-backup-222",
+            "AUTODL_IDLE_SHUTDOWN_MINUTES": 20,
+            "poll_interval": 0.001,
+            "job_timeout": 5,
+        }
+
+        batch = review_store.create_batch({"project_id": "测试", "title": "t", "shots": [self._shot()], "shot_count": 1})
+        job = review_store.create_job(batch)
+        with patch.object(executors, "AUTODL_MANAGER", mgr), patch.object(executors, "load_engine_config", return_value=cfg):
+            executors.run_job(job["job_id"])
+
+        done_job = review_store.get_job(job["job_id"])
+        self.assertEqual(done_job["status"], "done", done_job.get("error"))
+        self.assertEqual(fake_client.power_on_calls, ["pro-primary-111", "pro-backup-222"])
+        st = mgr.get_public_status(cfg)
+        self.assertEqual(st["phase"], "ready")
+        self.assertEqual(st["activeSlot"], "backup")
+        self.assertFalse(st["errorHold"])
+
+        # Advance 21 minutes while remote /queue is still busy -> must NOT shut down
+        clock[0] += 21 * 60
+        queue_busy[0] = True
+        self.assertFalse(mgr.check_idle_shutdown(cfg, has_active_jobs_fn=lambda: False))
+        self.assertEqual(fake_client.power_off_calls, [])
+
+        # Once queue is empty and 20 minutes pass -> auto powers off
+        queue_busy[0] = False
+        clock[0] += 21 * 60
+        self.assertTrue(mgr.check_idle_shutdown(cfg, has_active_jobs_fn=lambda: False))
+        self.assertEqual(fake_client.power_off_calls, ["pro-backup-222"])
+        self.assertEqual(mgr.get_public_status(cfg)["phase"], "idle")
+
+        # Now simulate job error while backup is running -> errorHold=True blocks auto-shutdown
+        fake_client.states["pro-backup-222"] = "running"
+        srv.drop_response = True
+        bad_batch = review_store.create_batch({"project_id": "测试", "title": "t2", "shots": [self._shot()], "shot_count": 1})
+        bad_job = review_store.create_job(bad_batch)
+        with patch.object(executors, "AUTODL_MANAGER", mgr), patch.object(executors, "load_engine_config", return_value=cfg):
+            executors.run_job(bad_job["job_id"])
+        self.assertEqual(review_store.get_job(bad_job["job_id"])["status"], "submission_uncertain")
+        self.assertTrue(mgr.get_public_status(cfg)["errorHold"])
+        clock[0] += 60 * 60
+        self.assertFalse(mgr.check_idle_shutdown(cfg, has_active_jobs_fn=lambda: False))
+        self.assertEqual(fake_client.power_off_calls, ["pro-backup-222"])
+
+    def test_cloud_http_endpoints_wake_sleep_conflict_guards(self):
+        clock = [500.0]
+
+        class FakeAutodlClient:
+            def __init__(self):
+                self.status = "shutdown"
+                self.power_off_count = 0
+
+            def get_status(self, uid):
+                return self.status
+
+            def get_snapshot(self, uid):
+                return {"service_6006_domain": "https://mock-6006.example.test"} if self.status == "running" else {}
+
+            def power_on(self, uid):
+                self.status = "running"
+                return {"code": "Success"}
+
+            def power_off(self, uid):
+                self.power_off_count += 1
+                self.status = "shutdown"
+                return {"code": "Success"}
+
+        fake_client = FakeAutodlClient()
+        remote_queue_busy = [True]
+        mgr = autodl_power.AutodlPowerManager(
+            client_factory=lambda t, h: fake_client,
+            probe_ready_fn=lambda url, cfg: True,
+            probe_queue_busy_fn=lambda url, cfg: remote_queue_busy[0],
+            sleep_fn=lambda _: None,
+            monotonic_fn=lambda: clock[0],
+        )
+        cfg = {
+            "host": "127.0.0.1",
+            "port": 8199,
+            "AUTODL_TOKEN": "tok-http-secret",
+            "AUTODL_API_HOST": "www.autodl.art",
+            "AUTODL_PRIMARY_INSTANCE_UUID": "pro-http-99999999",
+            "AUTODL_IDLE_SHUTDOWN_MINUTES": 20,
+        }
+
+        api = ThreadingHTTPServer(("127.0.0.1", 0), server.H3Handler)
+        threading.Thread(target=lambda: api.serve_forever(poll_interval=0.01), daemon=True).start()
+        self.addCleanup(lambda: (api.shutdown(), api.server_close()))
+
+        def req(method, path, body=None):
+            raw = json.dumps(body or {}, ensure_ascii=False).encode("utf-8") if method == "POST" else None
+            r = urllib.request.Request(
+                f"http://127.0.0.1:{api.server_port}{path}",
+                data=raw,
+                method=method,
+                headers={"Content-Type": "application/json"} if raw is not None else {},
+            )
+            try:
+                with urllib.request.urlopen(r, timeout=5) as resp:
+                    return resp.status, json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as err:
+                return err.code, json.loads(err.read().decode("utf-8"))
+
+        with patch.object(server, "AUTODL_MANAGER", mgr), patch.object(server, "load_engine_config", return_value=cfg):
+            st_code, st_data = req("GET", "/api/cloud/status?refresh=1")
+            self.assertEqual(st_code, 200)
+            self.assertEqual(st_data["phase"], "idle")
+            self.assertNotIn("tok-http-secret", json.dumps(st_data))
+
+            # Synchronous wake via manager then test sleep 409 guard when remote ComfyUI queue is busy
+            mgr.ensure_ready(cfg)
+            sc1, sd1 = req("POST", "/api/cloud/sleep")
+            self.assertEqual(sc1, 409)
+            self.assertIn("排队", sd1["error"])
+            self.assertEqual(fake_client.power_off_count, 0)
+
+            # Local active job also blocks sleep with 409
+            remote_queue_busy[0] = False
+            b = review_store.create_batch({"project_id": "测试", "title": "t", "shots": [self._shot()], "shot_count": 1})
+            j = review_store.create_job(b)
+            sc2, sd2 = req("POST", "/api/cloud/sleep")
+            self.assertEqual(sc2, 409)
+            self.assertIn("正在生成", sd2["error"])
+
+            # Clear local job -> manual sleep succeeds
+            review_store.update_job(j["job_id"], {"status": "done"})
+            sc3, sd3 = req("POST", "/api/cloud/sleep")
+            self.assertEqual(sc3, 200)
+            self.assertEqual(sd3["cloud"]["phase"], "idle")
+            self.assertEqual(fake_client.power_off_count, 1)
+
 

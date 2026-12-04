@@ -5,7 +5,7 @@
 ## 1. 目录与数据边界
 - **本仓库目录**只放程序代码、脚本、工作流定义和技能文档；**不要**把用户创作项目放进本仓库。
 - **用户创作数据**存放在独立的 `STUDIO_ROOT`（默认 `~/AIGC-Studio`，可由 `.env.local` 覆盖）。执行安装、启动或更新时，严禁清空、覆盖或删除用户已有项目及 `zhiqing-demo`。
-- **云端地址与口令**只能保存在根目录 `.env.local`（已被 `.gitignore` 忽略）。严禁把真实 AutoDL 6006 域名、Token、API Key 或个人邮箱写入任何被 Git 跟踪的文件，也不要在终端回显完整口令。
+- **云端地址、实例 ID 与口令**只能保存在根目录 `.env.local`（已被 `.gitignore` 忽略）。严禁把真实 AutoDL Token、实例 UUID、6006 域名、API Key 或个人邮箱写入任何被 Git 跟踪的文件，也不要在终端回显完整口令或 Token。
 
 ## 2. 写 MiniMax H3 分镜提示词
 - 唯一准绳：[skills/h3/SKILL.md](skills/h3/SKILL.md)（按需附页见 `skills/h3/references/`，含 `modes-and-tags.md`、`director-craft.md`、`workbench-and-profiles.md`）。

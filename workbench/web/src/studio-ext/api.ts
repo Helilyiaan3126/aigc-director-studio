@@ -4,6 +4,7 @@ import type {
     AssetTreeNode,
     BridgeHealth,
     CanvasBridgeOp,
+    CloudPowerStatus,
     ProfileSchema,
     ProjectAsset,
     ShotBoardItem,
@@ -92,6 +93,19 @@ export function getEngineImageJob(jobId: string, projectId?: string | null, sign
 export const studioApi = {
     getHealth: (opts?: { probeRemote?: boolean }) =>
         requestJson<BridgeHealth>(opts?.probeRemote ? "/api/health?probeRemote=1" : "/api/health"),
+
+    getCloudPowerStatus: (opts?: { refresh?: boolean }) =>
+        requestJson<CloudPowerStatus>(opts?.refresh ? "/api/cloud/status?refresh=1" : "/api/cloud/status"),
+
+    wakeCloudGpu: () =>
+        requestJson<{ ok: true; cloud: CloudPowerStatus }>("/api/cloud/wake", {
+            method: "POST",
+        }),
+
+    sleepCloudGpu: () =>
+        requestJson<{ ok: true; cloud: CloudPowerStatus }>("/api/cloud/sleep", {
+            method: "POST",
+        }),
 
     getSystemUpdateStatus: (opts?: { force?: boolean }) =>
         requestJson<SystemUpdateStatus>(
