@@ -270,6 +270,14 @@ export type ProfileHints = {
 };
 
 export type ProfileSchema = {
+    supports_keyframe_guides?: boolean;
+    enabled?: boolean;
+    pro_enabled?: boolean;
+    default_target?: string;
+    order?: number;
+    version?: string;
+    tags?: string[];
+    notes?: string;
     id: string;
     label: string;
     backend: "local" | "cloud";
@@ -379,7 +387,42 @@ export type RemoteEndpointHealth = {
     checkedAt?: string;
 };
 
+export type StudioEdition = "pro" | "friend";
+
+export type ComputeTargetInfo = {
+    id: string;
+    label: string;
+    kind: "local" | "cloud";
+    mediaScope: "video" | "image" | "all";
+    slot?: string;
+    configured: boolean;
+    available: boolean;
+    reachable: boolean;
+    busy: boolean;
+    activeJobs: number;
+    queueBusy?: boolean;
+    phase?: string;
+    maskedInstance?: string;
+    maskedHost?: string;
+    idleRemainingSeconds?: number | null;
+    errorHold?: boolean;
+    message?: string;
+    lastError?: string | null;
+    checkedAt?: string;
+};
+
+export type WorkflowRecord = { id: string; [key: string]: unknown };
+export type WorkflowDetailResponse = { workflow: WorkflowRecord; [key: string]: unknown };
+export type WorkflowPreflightResult = { ok: boolean; [key: string]: unknown };
+
+export type CloudPowerSlotStatus = Omit<CloudPowerStatus, "slots" | "preferredSlot" | "concurrencyMode"> & {
+    slot: string;
+};
+
 export type CloudPowerStatus = {
+    concurrencyMode?: "failover" | "parallel";
+    preferredSlot?: string;
+    slots?: CloudPowerSlotStatus[];
     configured: boolean;
     phase: "unconfigured" | "idle" | "waking" | "waiting_comfy" | "ready" | "stopping" | "error";
     instanceStatus?: string;
@@ -396,6 +439,8 @@ export type CloudPowerStatus = {
 };
 
 export type BridgeHealth = {
+    edition: StudioEdition;
+    computeTargets?: ComputeTargetInfo[];
     ok: boolean;
     service: string;
     port: number;
@@ -414,6 +459,7 @@ export type BridgeHealth = {
 export type SystemUpdateState = "idle" | "updating" | "succeeded" | "failed";
 
 export type SystemUpdateStatus = {
+    branch?: string;
     supported: boolean;
     canAutoRestart: boolean;
     state: SystemUpdateState;

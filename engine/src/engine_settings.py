@@ -46,6 +46,25 @@ def load_engine_config():
         cfg["AUTODL_IDLE_SHUTDOWN_MINUTES"] = max(0, int(raw_idle))
     except ValueError:
         cfg["AUTODL_IDLE_SHUTDOWN_MINUTES"] = 20
+    for key, default, allowed in (
+        ("STUDIO_EDITION", "friend", {"friend", "pro"}),
+        ("AUTODL_PREFERRED_SLOT", "primary", {"primary", "backup"}),
+        ("AUTODL_CONCURRENCY_MODE", "failover", {"failover", "parallel"}),
+    ):
+        value = str(env.get(key, cfg.get(key, default))).strip().lower()
+        cfg[key] = value if value in allowed else default
+    for kind, port in (("VIDEO", 8188), ("IMAGE", 8189)):
+        key = f"LOCAL_COMFY_{kind}_URL"
+        default = f"http://127.0.0.1:{port}" if cfg["STUDIO_EDITION"] == "pro" else ""
+        raw = str(env.get(key) or cfg.get(key) or "").strip()
+        if raw.lower() in ("off", "none", "disabled"):
+            cfg[key] = ""
+        else:
+            cfg[key] = (raw or default).rstrip("/")
+    raw_shared = str(env.get("LOCAL_GPU_SHARED") or cfg.get("LOCAL_GPU_SHARED") or "true").strip().lower()
+    cfg["LOCAL_GPU_SHARED"] = raw_shared not in ("0", "false", "no", "off")
+    key = "AUTODL_EXTRA_INSTANCES_JSON"
+    cfg[key] = env.get(key, cfg.get(key, "[]"))
     cfg.setdefault("host", "127.0.0.1")
     cfg["port"] = int(env.get("H3_ENGINE_PORT") or cfg.get("port", 8199))
     return cfg
@@ -54,7 +73,7 @@ def load_engine_config():
 def endpoint_status(cfg):
     result = {}
     for slot in ("primary", "backup"):
-        url = cfg[f"REMOTE_COMFY_{slot.upper()}_URL"]
+        url = cfg.get(f"REMOTE_COMFY_{slot.upper()}_URL")
         host = urlsplit(url).hostname if url else ""
         result[slot] = {"configured": bool(url), "host": (host[:1] + "***") if host else ""}
     return result

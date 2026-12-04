@@ -24,6 +24,11 @@ import type {
     VideoCard,
 } from "../src/types.ts";
 
+const fakeTarget = {
+    id: "cloud-backup", label: "Backup", kind: "cloud", mediaScope: "video", slot: "backup",
+    configured: true, available: true, reachable: true, busy: false, activeJobs: 0,
+};
+
 type FakeEngineState = {
     requests: Array<{ method: string; path: string; body?: unknown }>;
     profiles: ProfileSchema[];
@@ -146,7 +151,11 @@ async function startFakeEngine(externalOutputDir: string) {
         };
 
         if (method === "GET" && pathname === "/api/health") {
-            send(200, { ok: true, engine: "fake-h3-engine", autodl: state.cloudPower });
+            send(200, { ok: true, engine: "fake-h3-engine", edition: "pro", targets: [fakeTarget], autodl: state.cloudPower });
+            return;
+        }
+        if (pathname === "/api/targets" || pathname.startsWith("/api/workflows")) {
+            send(200, { path: pathname + url.search, method, body });
             return;
         }
         if (method === "GET" && pathname === "/api/cloud/status") {
@@ -737,6 +746,11 @@ describe("Studio Bridge Vertical Slice (Issues 01–07)", () => {
 
     test("Issue 04, 05, 06: Profiles, revision lock, SHA-256 Frozen Blob dedup & immutability, compile->approve->run, error propagation, and candidate lifecycle", async () => {
         // Engine profiles passthrough + reload fallback
+        const metadata = {
+            supports_keyframe_guides: true, enabled: false, pro_enabled: true, default_target: "cloud-primary",
+            order: 0, version: "2", tags: ["video"], notes: "test profile",
+        };
+        Object.assign(fakeEngine.state.profiles[0], metadata);
         const prof1 = await apiJson<{ ok: boolean; profiles: ProfileSchema[] }>(
             bridgeUrl,
             "/api/engine/profiles?refresh=1",
@@ -745,6 +759,9 @@ describe("Studio Bridge Vertical Slice (Issues 01–07)", () => {
         assert.equal(prof1.data.ok, true);
         assert.equal(prof1.data.profiles.length, 2);
         assert.equal(prof1.data.profiles[0].slots.length, 2);
+        for (const key of Object.keys(metadata) as Array<keyof typeof metadata>) {
+            assert.deepEqual(prof1.data.profiles[0][key], metadata[key]);
+        }
 
         fakeEngine.state.supportsReloadEndpoint = true;
         const profReload = await apiJson<{ ok: boolean; profiles: ProfileSchema[] }>(
@@ -1076,7 +1093,7 @@ describe("Studio Bridge Vertical Slice (Issues 01–07)", () => {
             `/api/projects/demo-film/cards/card_lifecycle/candidates/${targetCandId}/upscale`,
             {
                 method: "POST",
-                body: JSON.stringify({ aspect: "16:9" }),
+                body: JSON.stringify({ aspect: "16:9", computeTarget: "cloud-backup" }),
             },
         );
         assert.equal(upRes.status, 200);
@@ -1084,6 +1101,7 @@ describe("Studio Bridge Vertical Slice (Issues 01–07)", () => {
 
         const upscaleReq = fakeEngine.state.requests.find((r) => r.path === "/api/upscale");
         assert.ok(upscaleReq);
+        assert.equal((upscaleReq.body as { compute_target: string }).compute_target, "cloud-backup");
         assert.equal((upscaleReq.body as { auto_approve?: boolean }).auto_approve, true);
 
         const upMp4 = path.join(externalOutDir, "take2_2k.mp4");
@@ -1113,11 +1131,12 @@ describe("Studio Bridge Vertical Slice (Issues 01–07)", () => {
                 body: JSON.stringify({
                     profileId: imageProfile.id,
                     prompt: "角色四视图",
-                    params: { unet_model: "krea2_turbo_nvfp4.safetensors", fourview_strength: 0.75 },
+                    params: { compute_target: "local-image", unet_model: "krea2_turbo_nvfp4.safetensors", fourview_strength: 0.75 },
                 }),
             });
             assert.equal(imgDispatch.status, 202);
             const imgSpec = fakeEngine.state.batches.get(imgDispatch.data.batchId)?.spec;
+            assert.equal(imgSpec?.compute_target, "local-image");
             assert.equal(imgSpec?.unet_model, "krea2_turbo_nvfp4.safetensors");
             assert.equal(imgSpec?.fourview_strength, 0.75);
 
@@ -1144,7 +1163,7 @@ describe("Studio Bridge Vertical Slice (Issues 01–07)", () => {
                 title: "参数与断线测试",
                 profileId: "fl2va_anime2d_768p",
                 promptPrimary: "武术动作测试",
-                params: { anime_strength: 0.6, wushu_strength: 0.4 },
+                params: { compute_target: "cloud-primary", anime_strength: 0.6, wushu_strength: 0.4 },
             }),
         });
         assert.equal(vidCard.status, 201);
@@ -1156,6 +1175,7 @@ describe("Studio Bridge Vertical Slice (Issues 01–07)", () => {
         );
         assert.equal(vidDispatch.status, 200);
         const vidSpec = fakeEngine.state.batches.get(vidDispatch.data.candidate.engineBatchId!)?.spec;
+        assert.equal(vidSpec?.compute_target, "cloud-primary");
         assert.equal(vidSpec?.anime_strength, 0.6);
         assert.equal(vidSpec?.wushu_strength, 0.4);
 
@@ -1681,6 +1701,19 @@ console.log(JSON.stringify({ type: "turn.completed" }));
             },
         });
 
+        const devUpdater = createSystemUpdater({
+            repoRoot,
+            getEngineUrl: async () => fakeEngine.url,
+            runGit: async (_cwd, args) => {
+                if (args[0] === "ls-remote") assert.deepEqual(args, ["ls-remote", "origin", "refs/heads/dev"]);
+                const stdout = args[0] === "symbolic-ref" ? "dev" : args[0] === "ls-remote" ? remoteSha : headSha;
+                return { ok: true, status: 0, stdout, stderr: "" };
+            },
+        });
+        const devStatus = await devUpdater.getStatus();
+        assert.equal(devStatus.branch, "dev");
+        assert.equal(devStatus.remoteCommit, remoteSha);
+
         const bridge = createBridgeServer({
             studioRoot,
             port: 0,
@@ -1698,6 +1731,7 @@ console.log(JSON.stringify({ type: "turn.completed" }));
             assert.equal(s1.data.supported, true);
             assert.equal(s1.data.hasUpdate, true);
             assert.equal(s1.data.canAutoRestart, false);
+            assert.equal(s1.data.branch, "main");
             assert.equal(s1.data.currentCommit, headSha);
             assert.equal(s1.data.remoteCommit, remoteSha);
 
@@ -1808,3 +1842,47 @@ console.log(JSON.stringify({ type: "turn.completed" }));
         }
     });
 });
+
+for (const edition of ["friend", "pro"] as const) {
+    test(`edition, targets, workflow proxy and cloud slot forwarding (${edition})`, async (t) => {
+        const studioRoot = await fs.mkdtemp(path.join(os.tmpdir(), "studio-edition-"));
+        t.after(() => fs.rm(studioRoot, { recursive: true, force: true }));
+        const engine = await startFakeEngine(studioRoot);
+        t.after(() => engine.close());
+        const bridge = createBridgeServer({
+            studioRoot, port: 0, host: "127.0.0.1", engineUrl: engine.url,
+            codexEnv: { STUDIO_EDITION: edition === "friend" ? " FRIEND " : "" },
+        });
+        const { url } = await bridge.start();
+        t.after(() => bridge.stop());
+
+        const health = await apiJson<BridgeHealth>(url, "/api/health");
+        assert.equal(health.data.edition, edition);
+        assert.deepEqual(health.data.computeTargets, [fakeTarget]);
+
+        for (const action of ["wake", "sleep"]) {
+            const path = "/api/cloud/" + action;
+            const body = { slot: "backup" };
+            const result = await apiJson(url, path, { method: "POST", body: JSON.stringify(body) });
+            assert.equal(result.status, action === "wake" ? 202 : 200);
+            assert.deepEqual(engine.state.requests.at(-1), { path, method: "POST", body });
+        }
+
+        for (const [method, route, write] of [
+            ["GET", "targets?probe=1", false], ["GET", "workflows", false], ["GET", "workflows/sample", false],
+            ["POST", "workflows", true], ["PUT", "workflows/sample", true], ["DELETE", "workflows/sample", true],
+            ["POST", "workflows/preflight-all", false], ["POST", "workflows/sample/preflight", false],
+        ] as const) {
+            const body = method === "PUT" || method === "POST" ? { id: "sample" } : undefined;
+            const before = engine.state.requests.length;
+            const result = await apiJson(url, "/api/engine/" + route, { method, body: JSON.stringify(body) });
+            if (edition === "friend" && write) {
+                assert.equal(result.status, 403);
+                assert.equal(engine.state.requests.length, before);
+            } else {
+                assert.equal(result.status, 200);
+                assert.deepEqual(result.data, { path: "/api/" + route, method, ...(body && { body }) });
+            }
+        }
+    });
+}

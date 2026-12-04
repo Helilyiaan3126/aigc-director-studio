@@ -34,6 +34,7 @@ export const router = createBrowserRouter([
             { path: "/prompts", element: <PromptsPage /> },
             { path: "/canvas", element: <CanvasPage /> },
             { path: "/canvas/:id", element: <CanvasProjectPage /> },
+            { path: "/workflows", lazy: async () => ({ Component: (await import("@/studio-ext/pages/workflows-page")).default }) },
             { path: "/config", element: <ConfigPage /> },
         ],
     },

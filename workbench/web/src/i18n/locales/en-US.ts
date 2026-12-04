@@ -330,6 +330,7 @@ export default {
         },
     },
     navigation: {
+        workflows: "Workflows",
         projects: "Projects",
         canvas: "Canvases",
         shots: "Shots",

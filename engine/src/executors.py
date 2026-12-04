@@ -1,89 +1,189 @@
-"""File-backed job state with restart recovery at the prompt submission boundary."""
-import queue
+"""Schedule shots independently per GPU and recover submitted prompts on restart."""
 import threading
 import time
+from contextlib import contextmanager
 
-from autodl_power import AUTODL_MANAGER
+from autodl_power import AUTODL_MANAGER, NoCapacity, probe_comfy_queue_busy
+from compute_targets import cloud_slots, local_url, resolve_shot_target, static_url
 from engine_settings import load_engine_config
-from remote_http_runner import SubmissionUncertain, collect, submit
+from compiler import load_profiles
+from remote_http_runner import BeforeSubmission, SubmissionUncertain, collect, submit
 from review_store import get_batch, get_job, list_jobs, update_job
 
-_QUEUE = queue.Queue()
-_LOCK = threading.Lock()
+_LOCK = threading.RLock()
+_CHANGED = threading.Condition(_LOCK)
+_ACTIVE_LANES = set()
+_RUNNING_JOBS = set()
+_LAST_PROFILE = {}
+_LAST_LOCAL_LANE = None
 _started = False
 
 
-def _has_local_active_jobs() -> bool:
-    return any(j.get("status") in ("queued", "running") for j in list_jobs(limit=None))
+def active_lanes():
+    with _LOCK:
+        return set(_ACTIVE_LANES)
+
+
+def active_slots():
+    return {lane.split(":")[1] for lane in active_lanes() if lane.startswith("cloud:")}
+
+
+def _candidates(target, cfg, active):
+    if target != "cloud:auto":
+        return [target]
+    parallel = cfg.get("AUTODL_CONCURRENCY_MODE") == "parallel"
+    names = cloud_slots(cfg)
+    managed = []
+    if AUTODL_MANAGER.is_configured(cfg):
+        managed = AUTODL_MANAGER.candidates(cfg, {s.split(":")[1] for s in active if s.startswith("cloud:")}, parallel)
+    static = [n for n in names if n not in managed]
+    if parallel:
+        static.sort(key=lambda n: bool(probe_comfy_queue_busy(static_url(cfg, n), cfg)))
+    return ["cloud:" + n for n in managed + static]
+
+
+def _lane_free(lane, snapshot, cfg):
+    if lane in snapshot:
+        return False
+    if lane.startswith("local:") and cfg.get("LOCAL_GPU_SHARED", True):
+        return not any(active.startswith("local:") for active in snapshot)
+    return True
+
+
+@contextmanager
+def _reserve(target, cfg, excluded):
+    while True:
+        snapshot = active_lanes()
+        lanes = [l for l in _candidates(target, cfg, snapshot) if l not in excluded]
+        if not lanes:
+            raise ValueError("没有可用的计算槽位")
+        with _CHANGED:
+            if snapshot != _ACTIVE_LANES:
+                continue
+            if cfg.get("AUTODL_CONCURRENCY_MODE") != "parallel" or target != "cloud:auto":
+                lanes = lanes[:1]
+            lane = next((l for l in lanes if _lane_free(l, snapshot, cfg)), None)
+            if lane:
+                _ACTIVE_LANES.add(lane)
+                break
+            _CHANGED.wait()
+    try:
+        yield lane
+    finally:
+        with _CHANGED:
+            _ACTIVE_LANES.remove(lane)
+            _CHANGED.notify_all()
+
+
+def _free_local_endpoint(url, cfg):
+    if not url:
+        return
+    try:
+        from remote_http_runner import request
+        import json as _json
+        payload = _json.dumps({"unload_models": True, "free_memory": True}).encode("utf-8")
+        with request(dict(cfg, REMOTE_COMFY_TOKEN=""), url, "POST", "/free", payload, "application/json", length=len(payload)):
+            pass
+    except Exception:
+        pass
+
+
+def _execute(job_id, shot, cfg, binding):
+    global _LAST_LOCAL_LANE
+    if binding:
+        slot = binding["endpoint_slot"]
+        target = slot if binding.get("is_local") else "cloud:" + slot
+    else:
+        profile = shot
+        if "default_target" not in shot and shot.get("compute_target", "auto") == "auto":
+            profiles = load_profiles(include_disabled=True, edition=cfg.get("STUDIO_EDITION", "friend"))
+            profile = profiles.get(shot.get("profile"), shot)
+        target = resolve_shot_target(shot, profile, cfg)
+    excluded = set()
+    while True:
+        with _reserve(target, cfg, excluded) as lane:
+            local = lane.startswith("local:")
+            slot = lane if local else lane.split(":")[1]
+            managed = not local and cfg.get("AUTODL_TOKEN") and slot in dict(AUTODL_MANAGER.configured_slots(cfg))
+            update_job(job_id, {"lane": lane, "compute_target": shot.get("compute_target", "auto")})
+            success = False
+            try:
+                if binding and binding["phase"] == "submitting":
+                    raise SubmissionUncertain()
+                if managed and not binding:
+                    _, url = AUTODL_MANAGER.ensure_ready(cfg, slot=slot, progress_cb=lambda msg: update_job(
+                        job_id, {"progress": {"stage": "waking_gpu", "message": msg}}))
+                else:
+                    url = local_url(cfg, lane) if local else static_url(cfg, slot)
+                if managed:
+                    if binding:
+                        AUTODL_MANAGER.restore_binding(cfg, slot, binding["base_url"])
+                    AUTODL_MANAGER.on_job_started(slot)
+                if not binding:
+                    previous = _LAST_PROFILE.get(lane)
+                    if local and cfg.get("LOCAL_GPU_SHARED", True) and _LAST_LOCAL_LANE and _LAST_LOCAL_LANE != lane:
+                        _free_local_endpoint(local_url(cfg, _LAST_LOCAL_LANE), cfg)
+                    binding = submit(shot, cfg, lambda state: update_job(job_id, {"remote": state}),
+                                     target_slot=slot, target_url=url, is_local=local,
+                                     free_before_submit=local and previous is not None and previous != shot["profile"])
+                    if local:
+                        _LAST_PROFILE[lane] = shot["profile"]
+                        _LAST_LOCAL_LANE = lane
+                receipt = collect(shot, cfg, binding)
+                success = True
+                return receipt
+            except (BeforeSubmission, NoCapacity):
+                excluded.add(lane)
+                if target != "cloud:auto" or len(excluded) >= len(cloud_slots(cfg)):
+                    raise
+            finally:
+                if managed:
+                    AUTODL_MANAGER.on_job_finished(success, slot)
 
 
 def run_job(job_id):
-    job = get_job(job_id)
-    if not job or job["status"] not in ("queued", "running"):
-        return
-    cfg = load_engine_config()
-    autodl_enabled = AUTODL_MANAGER.is_configured(cfg)
+    with _LOCK:
+        if job_id in _RUNNING_JOBS:
+            return
+        _RUNNING_JOBS.add(job_id)
     try:
-        batch = get_batch(job["batch_id"])
-        update_job(job_id, {"status": "running"})
-        if autodl_enabled:
-            AUTODL_MANAGER.on_job_started()
+        job = get_job(job_id)
+        if not job or job["status"] not in ("queued", "running"):
+            return
+        cfg = load_engine_config()
         results = job["results"]
         binding = job.get("remote")
-        for index in range(len(results), len(batch["shots"])):
-            shot = batch["shots"][index]
-            update_job(job_id, {"current_shot": shot["shot_id"]})
+        shots = get_batch(job["batch_id"])["shots"]
+        for shot in shots[len(results):]:
+            update_job(job_id, {"status": "running", "current_shot": shot["shot_id"]})
             start = time.monotonic()
-            if binding and binding["phase"] == "submitting":
-                raise SubmissionUncertain()
-            effective_cfg = dict(cfg)
-            if not binding and autodl_enabled:
-                slot, live_url = AUTODL_MANAGER.ensure_ready(
-                    cfg,
-                    progress_cb=lambda msg: update_job(
-                        job_id, {"progress": {"stage": "waking_gpu", "message": msg}}
-                    ),
-                )
-                effective_cfg["REMOTE_COMFY_PRIMARY_URL"] = live_url if slot == "primary" else ""
-                effective_cfg["REMOTE_COMFY_BACKUP_URL"] = live_url if slot == "backup" else ""
-            if not binding:
-                binding = submit(shot, effective_cfg, lambda state: update_job(job_id, {"remote": state}))
-            receipt = collect(shot, effective_cfg, binding)
+            receipt = _execute(job_id, shot, cfg, binding)
             receipt["elapsed_sec"] = round(time.monotonic() - start, 1)
             results.append(receipt)
-            update_job(job_id, {"completed_shots": index + 1, "results": results, "remote": None})
+            update_job(job_id, {"completed_shots": len(results), "results": results, "remote": None})
             binding = None
-        if autodl_enabled:
-            AUTODL_MANAGER.on_job_finished(True)
         update_job(job_id, {"status": "done", "current_shot": None})
     except SubmissionUncertain as exc:
-        if autodl_enabled:
-            AUTODL_MANAGER.on_job_finished(False)
         update_job(job_id, {"status": "submission_uncertain", "error": str(exc)})
     except Exception as exc:
-        if autodl_enabled:
-            AUTODL_MANAGER.on_job_finished(False)
         update_job(job_id, {"status": "failed", "error": str(exc)})
-
-
-def _worker():
-    while True:
-        job_id = _QUEUE.get()
-        try:
-            run_job(job_id)
-        finally:
-            _QUEUE.task_done()
+    finally:
+        with _LOCK:
+            _RUNNING_JOBS.discard(job_id)
 
 
 def _idle_watchdog():
     while True:
         time.sleep(30)
         try:
-            cfg = load_engine_config()
-            if AUTODL_MANAGER.is_configured(cfg):
-                AUTODL_MANAGER.check_idle_shutdown(cfg, has_active_jobs_fn=_has_local_active_jobs)
+            AUTODL_MANAGER.check_idle_shutdown(load_engine_config(), has_active_jobs_fn=lambda: bool(active_slots()),
+                                               active_slots_fn=active_slots)
         except Exception:
-            pass
+            continue
+
+
+def _start(job_id):
+    threading.Thread(target=run_job, args=(job_id,), daemon=True).start()
 
 
 def ensure_worker():
@@ -93,13 +193,11 @@ def ensure_worker():
             return
         for job in reversed(list_jobs(limit=None)):
             if job["status"] in ("queued", "running"):
-                _QUEUE.put(job["job_id"])
-        threading.Thread(target=_worker, name="h3-remote-worker", daemon=True).start()
+                _start(job["job_id"])
         threading.Thread(target=_idle_watchdog, name="h3-autodl-idle-watchdog", daemon=True).start()
         _started = True
 
 
 def enqueue_job(job_id):
     ensure_worker()
-    _QUEUE.put(job_id)
-
+    _start(job_id)

@@ -330,6 +330,7 @@ export default {
         },
     },
     navigation: {
+        workflows: "工作流管理",
         projects: "项目",
         canvas: "画布",
         shots: "镜头平铺",

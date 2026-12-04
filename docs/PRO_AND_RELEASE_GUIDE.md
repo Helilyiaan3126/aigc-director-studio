@@ -1,0 +1,73 @@
+# 超测服（Pro 自用版）与好友发布版（Friend）双轨运维指南
+
+## 1. 这套架构在软件工程里叫什么？
+
+把你自己的完整研发环境（本机显卡 + 云端多卡 + 全量实验工作流 + 可视化工作流管理）和发给朋友用的精简稳定版放进**同一个 Git 仓库**，通过运行时配置与分支控制展示范围，在软件工程里叫两个互补机制的组合：
+
+1. **单仓多模式 / 特性开关（Single Codebase + Feature Flag）**：
+   - `.env.local` 中的 `STUDIO_EDITION=pro` 是你的**超测服（超级好友端）**：解锁本机 ComfyUI（`:8188` 视频 / `:8189` 生图）+ 云端多实例混合算力池、全量工作流、卡片选显卡、以及 `/workflows` 可视化工作流管理与升级中心。
+   - `.env.local` 中的 `STUDIO_EDITION=friend`（缺省默认）是**好友发布版**：只展示你在管理页里勾选「好友版开放（`enabled: true`）」的稳定云端工作流，隐藏本机显卡与工作流编辑入口，保持零干扰。
+2. **Git 双轨分支（Release / Canary Branching）**：
+   - `dev` 分支：你的超测服日常开发线，平时改工作流、加实验功能、调参都在这里折腾。
+   - `main` 分支：好友发布版基线，朋友网页顶栏点击「一键更新并重启」始终只拉 `origin/main`，不会被你半夜的实验改动误伤。
+
+---
+
+## 2. 两台 AutoDL 实例能两路并发吗？冷放花多少钱？
+
+- **关机费用**：
+  - AutoDL 普通按量容器：关机算力费 **0 元/小时**，默认盘静态费 0 元（连续关机满 15 天前需无卡开机保活一次）。
+  - AutoDL.Art 应用实例：关机算力费 **0 元/小时**，基础系统盘约 **0.10 元/天**（连续关机 60 天内保留）。
+- **两路并发（已原生支持）**：
+  - 在引擎内部，本机 `:8188`、本机 `:8189`、云端主实例（`cloud:primary`）、云端备用实例（`cloud:backup`）各自拥有独立执行通道，**互不阻塞**。
+  - 在 `.env.local` 中配置：
+    - `AUTODL_CONCURRENCY_MODE=failover`（默认，省钱保守模式）：平时只开一台云端机，主实例没库存才切备用机。
+    - `AUTODL_CONCURRENCY_MODE=parallel`（双机并发模式）：当任务选「云端自动」时，若主实例本机有任务在跑、或云端 ComfyUI `/queue` 检测到已有别人正在出片，引擎会自动唤醒备用实例并把第二个任务分流过去，实现真正的**两路云端并发**；两台机各自独立做空闲倒计时与自动关机，互不打断。
+  - **两个朋友同时用时的推荐配法**：
+    - 方式 A（自动分流）：两人都写入相同主备 UUID，并开启 `AUTODL_CONCURRENCY_MODE=parallel`；谁先发片谁占主实例，第二个人同时发片自动唤醒备用实例。
+    - 方式 B（错峰偏好）：朋友 A 设 `AUTODL_PREFERRED_SLOT=primary`，朋友 B 设 `AUTODL_PREFERRED_SLOT=backup`，并保持 `AUTODL_CONCURRENCY_MODE=parallel`（或 `failover`），平时各开各的，缺卡时自动借用另一台。
+
+---
+
+## 3. 需要开两套端口吗？
+
+- **平时自用不需要两套端口**：当你完成从旧版 `E:\AIGC-Workbench` 迁移后，直接停掉旧目录服务，在本仓库 `.env.local` 里用标准端口（`17372 / 17373 / 8199`）+ `STUDIO_EDITION=pro` + `STUDIO_ROOT=E:\AIGC-Studio` 一套跑到底即可。
+- **迁移过渡期或并行验好友版时可以用第二套端口**：例如本仓库 `.env.local` 设为 `18372 / 18373 / 18199`，就能在不关停旧工作台的前提下并行验收；以后如果你想同时开一个 `main` worktree 模拟朋友视角验收，给它配 `18372 / 18373 / 18199` + `STUDIO_EDITION=friend` 即可。
+
+---
+
+## 4. 日常工作流升级与向好友发版的标准闭环
+
+1. **在 `dev` 超测服调优与升级**：
+   - 打开工作台顶栏「工作流管理（`/workflows`）」。
+   - 克隆现有工作流做实验变体，或点「编辑 / 升级」直接导入新版 ComfyUI `.api.json`。
+   - 切到「多显卡预检」页签，分别针对 **本机 `:8188`**、**本机 `:8189`** 或 **云端主/备实例** 点一键 `/object_info` 预检，确认 0 缺节点、0 缺模型。
+   - 在画布/视频卡的「执行显卡」下拉里选本机或云端实片验效。
+2. **决定哪些工作流下放给朋友**：
+   - 只有实测稳定、云端镜像也已补齐权重的工作流，才打开列表上的 **「好友版开放」** 开关（对应 `.profile.json` 的 `enabled: true`）；纯自用或本机实验流只开「自用启用」。
+3. **发版前体检并合入 `main`**：
+   ```bash
+   node scripts/studio.mjs release-check
+   git status -sb
+   git checkout main
+   git merge --ff-only dev   # 或 git merge dev
+   git push origin main
+   ```
+   推送后，朋友打开工作台即可在顶部看到新版提示，一键无损升级（作品与 `.env.local` 均不受影响）。
+
+---
+
+## 5. 从旧版 `E:\AIGC-Workbench` 切换到超级好友端
+
+1. 确认旧版当前没有正在生成的视频任务。
+2. 停止旧版 `E:\AIGC-Workbench` 与 `E:\MiniMaxH3\h3-engine`（本地 ComfyUI `:8188` 和 `:8189` **保持开着即可**，新版通过 HTTP 直接连它们，不再硬依赖 `E:\MiniMaxH3\input` 磁盘路径）。
+3. 在本仓库运行一键配置（示例，按需补充你的 AutoDL 参数）：
+   ```bash
+   node scripts/studio.mjs set-remote --edition pro --concurrency parallel --local-video http://127.0.0.1:8188 --local-image http://127.0.0.1:8189
+   ```
+4. 将 `.env.local` 端口改为标准端口（`17372 / 17373 / 8199`）并确认 `STUDIO_ROOT=E:\AIGC-Studio`，执行：
+   ```bash
+   node scripts/studio.mjs doctor
+   node scripts/studio.mjs start
+   ```
+   你的所有既有项目（如 `zhiqing-clean`、`zhiqing-demo`）会原样出现在工作台中。

@@ -1,4 +1,6 @@
 import { useMemo } from "react";
+import { useStudioStore } from "@/studio-ext/stores/use-studio-store";
+import { targetOptions, targetStatus } from "@/studio-ext/workflows-helpers";
 import { Lock } from "lucide-react";
 import { Alert, Input, InputNumber, Select, Switch, Tag } from "antd";
 
@@ -28,6 +30,8 @@ export function SchemaParamControls({
     onChange,
     compact = false,
 }: SchemaParamControlsProps) {
+    const edition = useStudioStore(s => s.edition);
+    const targets = useStudioStore(s => s.computeTargets);
     const theme = canvasThemes[useThemeStore((s) => s.theme)];
     const effectiveConfig = useEffectiveConfig();
 
@@ -81,6 +85,13 @@ export function SchemaParamControls({
 
             {schema ? (
                 <>
+                    {edition === "pro" && schema.id !== "codex_builtin_image" && <label className="grid gap-1 text-xs">执行显卡
+                        <Select value={String(params.compute_target ?? "auto")} onChange={value => setParam("compute_target", value)}
+                            options={targetOptions(schema.kind).map(o => {
+                                const status = targetStatus(targets.find(t => t.id === o.value));
+                                return { ...o, label: o.value.endsWith("auto") ? o.label : <span><span style={{color:status === "在线" ? "green" : status === "忙碌" ? "orange" : "gray"}}>●</span> {o.label} · {status}</span> };
+                            })}/>
+                    </label>}
                     {schema.params.length ? (
                         <div className={compact ? "grid grid-cols-2 gap-2" : "grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3"}>
                             {schema.params.map((param) => (

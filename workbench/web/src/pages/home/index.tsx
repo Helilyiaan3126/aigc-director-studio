@@ -15,6 +15,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { Link, useNavigate } from "react-router-dom";
 
+import { labels, targetStatus } from "@/studio-ext/workflows-helpers";
 import { secondaryNavigationTools } from "@/constant/navigation-tools";
 import { cn } from "@/lib/utils";
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
@@ -492,7 +493,7 @@ export default function IndexPage() {
                                         {t("home.standaloneTools")}
                                     </h2>
                                     <ul className="divide-y divide-stone-200/80 border-y border-stone-200 dark:divide-stone-800/80 dark:border-stone-800">
-                                        {secondaryNavigationTools.map((tool) => {
+                                        {secondaryNavigationTools.filter(tool => tool.slug !== "workflows").map((tool) => {
                                             const Icon = tool.icon;
                                             return (
                                                 <li key={tool.slug}>
@@ -622,6 +623,17 @@ function StudioStatusOverviewCard({
         .filter(Boolean)
         .join(" · ");
 
+    const pro = useStudioStore(s => s.edition === "pro");
+    const targets = useStudioStore(s => s.computeTargets);
+    const busySlots = useStudioStore(s => s.busyCloudSlots);
+    const slots = cloudPower?.slots ?? (cloudPower?.configured ? [{ ...cloudPower, slot: cloudPower.activeSlot ?? "primary" }] : []);
+    const refreshPool = async () => {
+        try {
+            await useStudioStore.getState().refreshTargets(true);
+        } catch (error) {
+            useStudioStore.setState({ cloudActionError: String(error) });
+        }
+    };
     const hasAutoPower = Boolean(cloudPower?.configured);
     const isCloudWaking = Boolean(
         hasAutoPower && (wakingCloud || cloudPower?.phase === "waking" || cloudPower?.phase === "waiting_comfy"),
@@ -753,7 +765,130 @@ function StudioStatusOverviewCard({
                 <p className="mt-1 text-xs leading-5 text-stone-500 dark:text-stone-400">{imageDesc}</p>
             </div>
 
-            <div className="flex items-start justify-between gap-3 px-4 py-3.5 sm:px-5">
+            {pro || (cloudPower?.slots?.length ?? 0) > 1 ? (
+                <div className="space-y-2.5 px-4 py-3.5 sm:px-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                            <span className="text-xs font-medium text-stone-500 dark:text-stone-400">
+                                {isZh ? "算力池与显卡状态" : "Compute GPU pool"}
+                            </span>
+                            {cloudPower?.concurrencyMode ? (
+                                <span className="rounded bg-stone-100 px-1.5 py-0.5 text-[11px] font-medium text-stone-600 dark:bg-stone-800 dark:text-stone-300">
+                                    {cloudPower.concurrencyMode === "parallel" ? "双路并发已开" : "主备容灾"}
+                                </span>
+                            ) : null}
+                        </div>
+                        <div className="flex items-center gap-2">
+                            {pro ? (
+                                <Button size="small" type="text" onClick={refreshPool}>
+                                    检测显卡
+                                </Button>
+                            ) : null}
+                            {pro ? (
+                                <Link
+                                    to="/workflows"
+                                    className="text-xs font-medium text-sky-700 hover:underline dark:text-sky-400"
+                                >
+                                    工作流管理 ↗
+                                </Link>
+                            ) : null}
+                        </div>
+                    </div>
+                    {pro ? (
+                        <div className="space-y-1 text-xs">
+                            {(["local:video", "local:image"] as const).map((id) => {
+                                const info = targets.find((t) => t.id === id);
+                                const st = targetStatus(info);
+                                const dot = st === "在线" ? "bg-emerald-500" : st === "忙碌" ? "bg-amber-500" : "bg-stone-400";
+                                return (
+                                    <div key={id} className="flex items-center justify-between gap-2 text-stone-700 dark:text-stone-300">
+                                        <span className="flex items-center gap-1.5 font-medium">
+                                            <span className={cn("inline-block size-1.5 rounded-full", dot)} />
+                                            {labels[id]}
+                                        </span>
+                                        <span className="tabular-nums text-stone-500 dark:text-stone-400">
+                                            {st}
+                                            {info?.maskedHost ? ` · ${info.maskedHost}` : ""}
+                                        </span>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    ) : null}
+                    {slots.length ? (
+                        <div className="divide-y divide-stone-200/70 border-t border-stone-200/70 pt-1 dark:divide-stone-800 dark:border-stone-800">
+                            {slots.map((slot) => {
+                                const slotReady = slot.phase === "ready" || slot.comfyReady === true;
+                                const slotWaking = slot.phase === "waking" || slot.phase === "waiting_comfy" || busySlots[slot.slot] === "waking";
+                                const slotStopping = slot.phase === "stopping" || busySlots[slot.slot] === "sleeping";
+                                const slotError = slot.phase === "error";
+                                const slotCanSleep = slotReady || slot.phase === "waiting_comfy" || slotError || slot.instanceStatus === "running";
+                                const slotDot = slotReady ? "bg-emerald-500" : slotWaking ? "bg-amber-500 animate-pulse" : slotError ? "bg-red-500" : "bg-stone-400";
+                                const slotDisabled = slot.configured === false;
+                                return (
+                                    <div key={slot.slot} className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs">
+                                        <div className="min-w-0">
+                                            <div className="flex items-center gap-1.5 font-medium text-stone-800 dark:text-stone-200">
+                                                <span className={cn("inline-block size-1.5 shrink-0 rounded-full", slotDot)} />
+                                                <span>{slot.label || labels["cloud:" + slot.slot] || slot.slot}</span>
+                                                {slot.maskedInstance ? (
+                                                    <span className="font-mono text-[11px] text-stone-400">{slot.maskedInstance}</span>
+                                                ) : null}
+                                            </div>
+                                            <div className={cn("mt-0.5 text-[11px]", slotError ? "text-amber-600 dark:text-amber-400" : "text-stone-500 dark:text-stone-400")}>
+                                                {slotReady
+                                                    ? slot.errorHold
+                                                        ? "报错保机中"
+                                                        : slot.idleRemainingSeconds != null
+                                                          ? `已就绪 · 空闲约 ${Math.max(1, Math.ceil(slot.idleRemainingSeconds / 60))} 分钟后停表`
+                                                          : "已开机就绪"
+                                                    : slotWaking
+                                                      ? slot.message || "开机中..."
+                                                      : slotStopping
+                                                        ? "关机中..."
+                                                        : slotError
+                                                          ? slot.lastError || slot.message || "实例状态异常"
+                                                          : "待机省钱中（0算力费）"}
+                                            </div>
+                                        </div>
+                                        <div className="flex shrink-0 items-center gap-1.5">
+                                            <Button
+                                                size="small"
+                                                type={slotReady ? "default" : "primary"}
+                                                loading={slotWaking}
+                                                disabled={slotDisabled || slotReady || slotWaking || slotStopping}
+                                                onClick={() => void useStudioStore.getState().wakeCloud(slot.slot)}
+                                            >
+                                                开机
+                                            </Button>
+                                            <Button
+                                                size="small"
+                                                loading={slotStopping}
+                                                disabled={slotDisabled || !slotCanSleep || slotStopping}
+                                                onClick={() => void useStudioStore.getState().sleepCloud(slot.slot)}
+                                            >
+                                                关机
+                                            </Button>
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    ) : anyConfigured ? (
+                        <div className="flex items-center justify-between gap-2 border-t border-stone-200/70 pt-2 text-xs text-stone-600 dark:border-stone-800 dark:text-stone-400">
+                            <span>云端静态地址：{slotText}</span>
+                            <Button size="small" loading={probingRemote} onClick={onProbeRemote}>
+                                测连通
+                            </Button>
+                        </div>
+                    ) : null}
+                    {cloudActionError ? (
+                        <p role="alert" className="text-xs text-amber-600 dark:text-amber-400">
+                            {cloudActionError}
+                        </p>
+                    ) : null}
+                </div>
+            ) : <div className="flex items-start justify-between gap-3 px-4 py-3.5 sm:px-5">
                 <div className="min-w-0">
                     <div className="text-xs font-medium text-stone-500 dark:text-stone-400">
                         {isZh ? "云端显卡（出视频 / 超分）" : "Cloud GPU (Video / Upscale)"}
@@ -808,7 +943,7 @@ function StudioStatusOverviewCard({
                         {hasAutoPower ? null : (isZh ? "测连通" : "Check")}
                     </Button>
                 </div>
-            </div>
+            </div>}
         </section>
     );
 }

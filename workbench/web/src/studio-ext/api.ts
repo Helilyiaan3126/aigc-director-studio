@@ -2,6 +2,7 @@ import type {
     AnnotationAnchor,
     AnnotationStatus,
     AssetTreeNode,
+    StudioEdition, ComputeTargetInfo, WorkflowDetailResponse, WorkflowRecord, WorkflowPreflightResult, WorkflowPreflightAllResponse,
     BridgeHealth,
     CanvasBridgeOp,
     CloudPowerStatus,
@@ -90,20 +91,36 @@ export function getEngineImageJob(jobId: string, projectId?: string | null, sign
     );
 }
 
+type WorkflowUpdate = Partial<Pick<WorkflowDetailResponse, "graph" | "manifest">>;
+type ProbeInput = { target?: string; url?: string; graph?: Record<string, unknown>; manifest?: Record<string, unknown> };
+const workflows = "/api/engine/workflows";
+const workflowPath = (id: string) => workflows + "/" + encodeURIComponent(id);
+const jsonBody = (method: string, payload: unknown) => ({ method, body: JSON.stringify(payload) });
+
 export const studioApi = {
+    getComputeTargets: (opts?: { probe?: boolean }) => requestJson<{ edition: StudioEdition; concurrencyMode: string; preferredSlot: string; targets: ComputeTargetInfo[] }>("/api/engine/targets" + (opts?.probe ? "?probe=1" : "")),
+    listWorkflows: () => requestJson<{ ok: boolean; edition: StudioEdition; workflows: WorkflowRecord[] }>(workflows),
+    getWorkflow: (id: string) => requestJson<WorkflowDetailResponse>(workflowPath(id)),
+    createWorkflow: (payload: WorkflowUpdate & { id: string; clone_from?: string }) => requestJson<WorkflowDetailResponse>(workflows, jsonBody("POST", payload)),
+    updateWorkflow: (id: string, payload: WorkflowUpdate) => requestJson<WorkflowDetailResponse>(workflowPath(id), jsonBody("PUT", payload)),
+    deleteWorkflow: (id: string) => requestJson<{ ok: boolean; id: string }>(workflowPath(id), { method: "DELETE" }),
+    preflightWorkflow: (id: string, payload: ProbeInput) => requestJson<WorkflowPreflightResult>(workflowPath(id) + "/preflight", jsonBody("POST", payload)),
+    preflightAllWorkflows: (payload: ProbeInput & { include_disabled?: boolean }) => requestJson<WorkflowPreflightAllResponse>(workflows + "/preflight-all", jsonBody("POST", payload)),
     getHealth: (opts?: { probeRemote?: boolean }) =>
         requestJson<BridgeHealth>(opts?.probeRemote ? "/api/health?probeRemote=1" : "/api/health"),
 
     getCloudPowerStatus: (opts?: { refresh?: boolean }) =>
         requestJson<CloudPowerStatus>(opts?.refresh ? "/api/cloud/status?refresh=1" : "/api/cloud/status"),
 
-    wakeCloudGpu: () =>
+    wakeCloudGpu: (slot?: string) =>
         requestJson<{ ok: true; cloud: CloudPowerStatus }>("/api/cloud/wake", {
+            body: slot ? JSON.stringify({ slot }) : undefined,
             method: "POST",
         }),
 
-    sleepCloudGpu: () =>
+    sleepCloudGpu: (slot?: string) =>
         requestJson<{ ok: true; cloud: CloudPowerStatus }>("/api/cloud/sleep", {
+            body: slot ? JSON.stringify({ slot }) : undefined,
             method: "POST",
         }),
 

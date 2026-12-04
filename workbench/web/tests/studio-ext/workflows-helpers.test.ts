@@ -1,0 +1,19 @@
+import { it } from "node:test";
+import assert from "node:assert/strict";
+import { releaseGroup, targetOptions, targetStatus } from "../../src/studio-ext/workflows-helpers.ts";
+
+it("offers the matching local GPU alongside every cloud destination", () => {
+    for (const kind of ["image", "video", "upscale"]) {
+        const values = targetOptions(kind).map((o) => o.value);
+        assert.deepEqual(values, ["auto", kind === "image" ? "local:image" : "local:video", "cloud:auto", "cloud:primary", "cloud:backup"]);
+    }
+    assert.equal(targetStatus(undefined), "待检测");
+    assert.equal(targetStatus({ id: "local:image", reachable: false }), "离线");
+    assert.equal(targetStatus({ id: "local:image", online: true, busy: true }), "忙碌");
+});
+
+it("groups workflows by their independent release switches", () => {
+    for (const pro_enabled of [true, false]) assert.equal(releaseGroup({ id: "w", enabled: true, pro_enabled }), "好友发布版");
+    assert.equal(releaseGroup({ id: "w", enabled: false, pro_enabled: true }), "仅超测服");
+    assert.equal(releaseGroup({ id: "w", enabled: false, pro_enabled: false }), "已停用");
+});

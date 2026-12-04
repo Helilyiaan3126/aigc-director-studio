@@ -69,15 +69,15 @@ export function VideoCardModelPicker({ value, onChange, compact = false, classNa
 
     const options = useMemo(() => {
         const engineOpts = profiles.map((p) => {
-            const isUpscale = p.kind === "upscale";
-            const isRemote = p.backend === "cloud" || (p.backend as string) === "remote_http";
+            
+            const isRemote = !p.default_target?.startsWith("local:") && p.backend !== "local";
             return {
                 value: p.id,
                 label: (
                     <div className="flex items-center justify-between gap-2">
                         <span className="truncate">{p.label || p.id}</span>
-                        <Tag className="!m-0 shrink-0 !text-[10px]" color={isUpscale ? "purple" : isRemote ? "blue" : "green"}>
-                            {isUpscale ? "云端超分" : isRemote ? "云端显卡" : "本机"}
+                        <Tag className="!m-0 shrink-0 !text-[10px]" color={isRemote ? "blue" : "green"}>
+                            {isRemote ? "云端显卡" : "本机"}
                         </Tag>
                     </div>
                 ),

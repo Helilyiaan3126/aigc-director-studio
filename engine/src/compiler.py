@@ -13,10 +13,12 @@ import json
 import math
 import os
 import re
+import threading
+from functools import wraps
 from pathlib import Path
 from typing import Any
 
-from engine_settings import ROOT as ENGINE_ROOT
+from engine_settings import ROOT as ENGINE_ROOT, load_engine_config
 
 PROFILES_DIR = ENGINE_ROOT / "profiles"
 
@@ -48,19 +50,35 @@ def _normalize_presets(raw_presets: Any) -> dict[str, tuple[int, int]]:
     for key, val in raw_presets.items():
         if isinstance(val, (list, tuple)) and len(val) == 2:
             out[str(key)] = (int(val[0]), int(val[1]))
-        elif isinstance(val, str) and "x" in val.lower():
-            parts = val.lower().split("x", 1)
-            out[str(key)] = (int(parts[0].strip()), int(parts[1].strip()))
+        elif isinstance(val, str):
+            norm = val.replace("×", "x").replace("X", "x")
+            if "x" in norm:
+                parts = norm.split("x", 1)
+                out[str(key)] = (int(parts[0].strip()), int(parts[1].strip()))
     return out
 
 
-def load_profiles(profiles_dir: Path | None = None, *, include_disabled: bool | None = None) -> dict[str, dict[str, Any]]:
+_PROFILE_LOCK = threading.RLock()
+
+
+def profile_lock(fn):
+    @wraps(fn)
+    def locked(*args, **kwargs):
+        with _PROFILE_LOCK:
+            return fn(*args, **kwargs)
+    return locked
+
+
+@profile_lock
+def load_profiles(profiles_dir: Path | None = None, *, include_disabled: bool | None = None, edition: str | None = None) -> dict[str, dict[str, Any]]:
     """Load validated profile/template pairs from disk."""
     profiles: dict[str, dict[str, Any]] = {}
     target_dir = profiles_dir or PROFILES_DIR
     if not target_dir.is_dir():
         return profiles
 
+    edition = edition or load_engine_config()["STUDIO_EDITION"]
+    visibility = "pro_enabled" if include_disabled is None and edition == "pro" else "enabled"
     if include_disabled is None:
         include_disabled = os.environ.get("H3_SHOW_ALL_PROFILES", "").strip() == "1"
 
@@ -71,7 +89,7 @@ def load_profiles(profiles_dir: Path | None = None, *, include_disabled: bool | 
             continue
         if not isinstance(data, dict):
             continue
-        if not include_disabled and data.get("enabled") is False:
+        if not include_disabled and data.get(visibility) is False:
             continue
         pid = str(data.get("id") or manifest_path.name.removesuffix(".profile.json")).strip()
         tpl = str(data.get("template") or "").strip()
@@ -82,6 +100,7 @@ def load_profiles(profiles_dir: Path | None = None, *, include_disabled: bool | 
             continue
 
         data.update(id=pid, template=tpl, backend="remote_http", presets=_normalize_presets(data.get("presets")))
+        data["default_target"] = default_target(data, edition)
         profiles[pid] = data
     ordered = sorted(
         profiles.items(),
@@ -247,6 +266,15 @@ def _derive_hints(kind: str, fps: int, uses_speed_slider: bool) -> dict[str, Any
     }
 
 
+def default_target(profile, edition=None):
+    if profile.get("default_target"):
+        return profile["default_target"]
+    if profile["id"].startswith("local_") and _profile_kind(profile) == "video":
+        if (edition or load_engine_config()["STUDIO_EDITION"]) == "pro":
+            return "local:video"
+    return "cloud:auto"
+
+
 def build_profile_schema(profile: dict[str, Any]) -> dict[str, Any]:
     """Build complete declarative profile schema, deriving missing fields automatically."""
     mode = str(profile.get("mode") or "ref2va")
@@ -282,7 +310,14 @@ def build_profile_schema(profile: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": profile["id"],
         "label": profile["label"],
-        "backend": profile["backend"],
+        "backend": "local" if default_target(profile).startswith("local:") else "remote_http",
+        "default_target": default_target(profile),
+        "enabled": bool(profile.get("enabled", True)),
+        "pro_enabled": bool(profile.get("pro_enabled", True)),
+        "order": int(profile.get("order", 999)),
+        "version": str(profile.get("version") or "1.0"),
+        "tags": list(profile.get("tags") or []),
+        "notes": str(profile.get("notes") or ""),
         "mode": mode,
         "kind": kind,
         "steps": int(profile.get("steps", 8)),
@@ -673,6 +708,7 @@ def _append_upscale(graph, template_path, width, height, prefix):
     relay["14"]["inputs"]["filename_prefix"] = prefix + "_2k"
 
 
+@profile_lock
 def compile_shot(spec: dict[str, Any], profiles_dir: Path | None = None) -> dict[str, Any]:
     """Validate and compile a single Shot Spec into an executable ComfyUI graph."""
     errors: list[str] = []
@@ -702,6 +738,9 @@ def compile_shot(spec: dict[str, Any], profiles_dir: Path | None = None) -> dict
         raise CompileError([f"引擎模板缺失: {template_path}"])
     graph: dict[str, Any] = copy.deepcopy(json.loads(template_path.read_text(encoding="utf-8").lstrip("\ufeff")))
 
+    compute_target = spec.get("compute_target", spec.get("target", "auto"))
+    if not isinstance(compute_target, str) or not re.fullmatch(r"auto|local:(video|image)|cloud:[a-z0-9][a-z0-9_-]*", compute_target):
+        errors.append("无效的 compute_target")
     backend = "remote_http"
     if spec.get("backend") and spec["backend"] not in ("remote_http", "local", "cloud"):
         errors.append("不支持的执行后端")
@@ -1039,6 +1078,8 @@ def compile_shot(spec: dict[str, Any], profiles_dir: Path | None = None) -> dict
         "shot_id": shot_id,
         "profile": profile_id,
         "profile_label": profile["label"],
+        "compute_target": compute_target,
+        "default_target": profile["default_target"],
         "backend": backend,
         "mode": mode,
         "media_type": "image" if kind == "image" else "video",

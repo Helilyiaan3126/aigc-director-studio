@@ -12,6 +12,7 @@ t3.json
 .workbench-runtime.json
 .workbench-logs/
 .studio-logs/
+.audit/
 .scratch/
 logs/
 engine/data/

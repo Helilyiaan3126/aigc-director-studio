@@ -89,14 +89,23 @@ def upload(cfg, base, folder, source):
     return "/".join(filter(None, (result["subfolder"], result["name"])))
 
 
-def submit(shot, cfg, persist):
+def submit(shot, cfg, persist, *, target_slot=None, target_url=None, is_local=False, free_before_submit=False):
+    if is_local:
+        cfg = dict(cfg, REMOTE_COMFY_TOKEN="")
+    if is_local and free_before_submit:
+        try:
+            with request(cfg, target_url, "POST", "/free", b'{"unload_models":true,"free_memory":true}', "application/json"):
+                pass
+        except (HTTPFailure, *NETWORK_ERRORS):
+            pass
     last_error = None
-    for slot in ("primary", "backup"):
-        base = cfg.get(f"REMOTE_COMFY_{slot.upper()}_URL")
+    slots = ("primary", "backup") if target_slot is None and target_url is None else (target_slot or "primary",)
+    for slot in slots:
+        base = target_url or cfg.get(f"REMOTE_COMFY_{slot.upper()}_URL")
         if not base:
             continue
         folder = f"aigc_job_{int(time.time())}_{uuid.uuid4().hex[:8]}"
-        binding = dict(endpoint_slot=slot, base_url=base, upload_subfolder=folder, prompt_id=None)
+        binding = dict(endpoint_slot=slot, is_local=is_local, base_url=base, upload_subfolder=folder, prompt_id=None)
         graph = copy.deepcopy(shot["graph"])
         try:
             for asset in shot["input_files"]:
@@ -134,10 +143,12 @@ def submit(shot, cfg, persist):
         binding.update(prompt_id=prompt_id, phase="submitted")
         persist(binding)
         return binding
-    raise RuntimeError(str(last_error or "请配置远端主槽或备槽地址"))
+    raise BeforeSubmission(str(last_error or "请配置远端主槽或备槽地址"))
 
 
 def collect(shot, cfg, binding):
+    if binding.get("is_local"):
+        cfg = dict(cfg, REMOTE_COMFY_TOKEN="")
     base = binding["base_url"]
     prompt_id = binding["prompt_id"]
     deadline = time.monotonic() + cfg.get("job_timeout", 7200)
@@ -208,7 +219,8 @@ def collect(shot, cfg, binding):
             tmp.with_suffix(".png").unlink(missing_ok=True)
         paths.append(str(dest))
     receipt = {k: shot[k] for k in ("shot_id", "project_id", "profile", "compile_hash", "frames", "fps", "seed", "input_files", "prompt_zh")}
-    receipt.update(binding, resolution=f"{shot['width']}x{shot['height']}", backend="remote_http", finished_at=now_iso())
+    backend = "local" if binding.get("is_local") else "remote_http"
+    receipt.update(binding, resolution=f"{shot['width']}x{shot['height']}", backend=backend, finished_at=now_iso())
     if image:
         receipt.update(media_type="image", image_path=paths[0], all_images=paths)
     else:

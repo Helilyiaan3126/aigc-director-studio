@@ -41,11 +41,12 @@ export function AppTopNav() {
     const initStudio = useStudioStore((state) => state.init);
     const fetchProfiles = useEngineProfilesStore((state) => state.fetchProfiles);
     const hideHeader = /^\/canvas\/[^/]+/.test(pathname);
+    const pro = useStudioStore(s => s.edition === "pro");
     const slug = pathname.split("/").filter(Boolean)[0];
     const activeToolSlug = navigationTools.some((tool) => tool.slug === slug) ? (slug as NavigationToolSlug) : undefined;
     const activeSecondaryTool = secondaryNavigationTools.find((tool) => tool.slug === activeToolSlug);
 
-    const secondaryMenuItems: MenuProps["items"] = secondaryNavigationTools.map((tool) => {
+    const secondaryMenuItems: MenuProps["items"] = secondaryNavigationTools.filter(t => pro || t.slug !== "workflows").map((tool) => {
         const Icon = tool.icon;
         return {
             key: tool.slug,
@@ -102,6 +103,7 @@ export function AppTopNav() {
                                 />
                                 <span className="text-[15px] font-semibold tracking-tight">{t("meta.title")}</span>
                             </Link>
+                            {pro && <small className="ml-2 rounded border px-1.5 text-stone-500">超测服 · Pro</small>}
 
                             <button
                                 type="button"

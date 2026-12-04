@@ -63,6 +63,7 @@ export type EngineClient = {
         output_dir: string;
         aspect?: string;
         backend?: string;
+        compute_target?: string;
     }) => Promise<{ batchId: string; jobId: string; status: string }>;
 };
 
@@ -104,6 +105,14 @@ async function fetchJson<T>(
 function normalizeProfile(raw: Partial<Omit<ProfileSchema, "backend">> & { backend?: string }): ProfileSchema {
     const fps = typeof raw.fps === "number" ? raw.fps : 24;
     return {
+        supports_keyframe_guides: raw.supports_keyframe_guides,
+        enabled: raw.enabled,
+        pro_enabled: raw.pro_enabled,
+        default_target: raw.default_target,
+        order: raw.order,
+        version: raw.version,
+        tags: raw.tags,
+        notes: raw.notes,
         id: String(raw.id || ""),
         label: String(raw.label || raw.id || ""),
         backend: raw.backend === "cloud" || raw.backend === "remote_http" ? "cloud" : "local",

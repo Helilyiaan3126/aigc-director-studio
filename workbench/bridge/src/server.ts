@@ -270,18 +270,27 @@ export function createBridgeServer(options: BridgeServerOptions) {
         return fallbackAutodl;
     };
 
-    const proxyEngineCloud = async (
+    function normalizeEdition(value: unknown) {
+        const edition = typeof value === "string" ? value.trim().toLowerCase() : "";
+        return edition === "friend" || edition === "pro" ? edition : undefined;
+    }
+
+    const configuredEdition = () => normalizeEdition(options.codexEnv?.STUDIO_EDITION ?? process.env.STUDIO_EDITION);
+    const engineEdition = (data: unknown) => normalizeEdition(data && typeof data === "object" && "edition" in data && data.edition) ?? "friend";
+
+    const proxyEngineJson = async (
         res: ServerResponse,
         targetPath: string,
-        method: "GET" | "POST",
+        method: "GET" | "POST" | "PUT" | "DELETE",
+        body?: unknown,
     ): Promise<void> => {
         const engineUrl = (await resolveEngineUrl()).trim().replace(/\/+$/, "");
         let reply: Response;
         try {
             reply = await fetch(`${engineUrl}${targetPath}`, {
                 method,
-                headers: method === "POST" ? { "Content-Type": "application/json" } : undefined,
-                body: method === "POST" ? "{}" : undefined,
+                headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
+                body: JSON.stringify(body),
                 signal: AbortSignal.timeout(15000),
             });
         } catch {
@@ -330,6 +339,9 @@ export function createBridgeServer(options: BridgeServerOptions) {
                 studioRoot,
                 activeProject: cfg.active_project ?? null,
                 engineUrl,
+                edition: configuredEdition() ?? engineEdition(health.data),
+                ...(health.data && typeof health.data === "object" && "targets" in health.data && Array.isArray(health.data.targets)
+                    ? { computeTargets: health.data.targets } : {}),
                 engineHealthy: health.healthy,
                 codexImageAvailable: detectCodexImageAvailability({ env: options.codexEnv }).available,
                 remoteComfy,
@@ -342,16 +354,44 @@ export function createBridgeServer(options: BridgeServerOptions) {
         // GET /api/cloud/status & POST /api/cloud/wake & POST /api/cloud/sleep
         if (method === "GET" && pathname === "/api/cloud/status") {
             const refresh = query.get("refresh") === "1" || query.get("refresh") === "true";
-            await proxyEngineCloud(res, refresh ? "/api/cloud/status?refresh=1" : "/api/cloud/status", "GET");
+            await proxyEngineJson(res, refresh ? "/api/cloud/status?refresh=1" : "/api/cloud/status", "GET");
             return;
         }
-        if (method === "POST" && pathname === "/api/cloud/wake") {
-            await proxyEngineCloud(res, "/api/cloud/wake", "POST");
+        if (method === "POST" && (pathname === "/api/cloud/wake" || pathname === "/api/cloud/sleep")) {
+            await proxyEngineJson(res, pathname, method, await readJsonBody(req));
             return;
         }
-        if (method === "POST" && pathname === "/api/cloud/sleep") {
-            await proxyEngineCloud(res, "/api/cloud/sleep", "POST");
+        if (method === "GET" && pathname === "/api/engine/targets") {
+            await proxyEngineJson(res, query.get("probe") === "1" ? "/api/targets?probe=1" : "/api/targets", method);
             return;
+        }
+        const workflowRoute = /^\/api\/engine(\/workflows(?:\/([^/]+)(\/preflight)?)?)$/.exec(pathname);
+        if (workflowRoute) {
+            const [, targetPath, id, preflight] = workflowRoute;
+            const write = (method === "POST" && !id) || ((method === "PUT" || method === "DELETE") && id && !preflight);
+            const check = method === "POST" && (preflight || id === "preflight-all");
+            if (write || check || (method === "GET" && !preflight)) {
+                if (write) {
+                    const origin = typeof req.headers.origin === "string" ? req.headers.origin.trim() : "";
+                    if (origin) {
+                        let originHost = "";
+                        try {
+                            originHost = new URL(origin).hostname;
+                        } catch {
+                            originHost = "";
+                        }
+                        if (originHost !== "127.0.0.1" && originHost !== "localhost" && originHost !== "::1") {
+                            throw new HttpError(403, "禁止非本机来源修改工作流");
+                        }
+                    }
+                    if ((configuredEdition() ?? engineEdition((await engineClient.checkHealth()).data)) !== "pro") {
+                        throw new HttpError(403, "编辑工作流需要专业版");
+                    }
+                }
+                const body = method === "POST" || method === "PUT" ? await readJsonBody(req) : undefined;
+                await proxyEngineJson(res, "/api" + targetPath, method as "GET" | "POST" | "PUT" | "DELETE", body);
+                return;
+            }
         }
 
         // GET /api/system/update-status & POST /api/system/update
@@ -902,7 +942,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
                             return;
                         }
                         if (action === "upscale") {
-                            const body = await readJsonBody<{ aspect?: string }>(req);
+                            const body = await readJsonBody<{ aspect?: string; computeTarget?: string; compute_target?: string }>(req);
                             sendJson(
                                 res,
                                 200,
@@ -913,6 +953,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
                                     candidateId,
                                     engineClient,
                                     body.aspect,
+                                    body.computeTarget ?? body.compute_target,
                                 ),
                             );
                             return;

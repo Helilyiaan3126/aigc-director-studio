@@ -1,3 +1,4 @@
+import { useStudioStore } from "@/studio-ext/stores/use-studio-store";
 import { Drawer } from "antd";
 import { Link } from "react-router-dom";
 import { useTranslation } from "react-i18next";
@@ -16,6 +17,7 @@ type MobileNavDrawerProps = {
 };
 
 export function MobileNavDrawer({ open, activeToolSlug, onClose }: MobileNavDrawerProps) {
+    const pro = useStudioStore(s => s.edition === "pro");
     const { t } = useTranslation();
 
     const renderGroup = (
@@ -54,7 +56,8 @@ export function MobileNavDrawer({ open, activeToolSlug, onClose }: MobileNavDraw
             <div className="space-y-5">
                 {renderGroup(t("topNav.workspace"), primaryNavigationTools)}
                 <div className="border-t border-stone-200 dark:border-stone-800" />
-                {renderGroup(t("topNav.moreTools"), secondaryNavigationTools)}
+                {pro && <small>超测服 · Pro</small>}
+                {renderGroup(t("topNav.moreTools"), secondaryNavigationTools.filter(t => pro || t.slug !== "workflows"))}
             </div>
         </Drawer>
     );

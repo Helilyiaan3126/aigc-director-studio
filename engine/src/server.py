@@ -22,7 +22,10 @@ from compiler import (
     compile_batch,
     list_profiles,
 )
-from executors import enqueue_job, ensure_worker
+from executors import active_lanes, active_slots, enqueue_job, ensure_worker
+from compute_targets import list_compute_targets
+import workflow_manager as workflows
+from cloud_preflight import run_preflight
 from review_store import (
     create_batch,
     create_job,
@@ -37,6 +40,23 @@ from review_store import (
 WEB_INDEX = ENGINE_ROOT / "web" / "index.html"
 
 
+def _busy_cloud_slots(cfg):
+    busy = active_slots()
+    for job in list_jobs(limit=None):
+        if job.get("status") not in ("queued", "running"):
+            continue
+        lane = job.get("lane")
+        if lane and lane.startswith("cloud:"):
+            busy.add(lane.split(":")[1])
+        elif not lane:
+            target = job.get("compute_target", "auto")
+            if target.startswith("cloud:") and target != "cloud:auto":
+                busy.add(target.split(":")[1])
+            elif target in ("auto", "cloud:auto") and cfg.get("STUDIO_EDITION", "friend") == "friend":
+                busy.update(name for name, _ in AUTODL_MANAGER.configured_slots(cfg))
+    return busy
+
+
 class H3Handler(BaseHTTPRequestHandler):
     server_version = "H3Engine/1.0"
 
@@ -45,7 +65,7 @@ class H3Handler(BaseHTTPRequestHandler):
 
     def _send_cors_headers(self) -> None:
         self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
 
     def _send_json(self, data: Any, status: int = 200) -> None:
@@ -88,13 +108,16 @@ class H3Handler(BaseHTTPRequestHandler):
         if path == "/api/health":
             cfg = load_engine_config()
             refresh_cloud = query.get("refresh", ["0"])[0] == "1"
+            cloud_status = AUTODL_MANAGER.get_public_status(cfg, refresh=refresh_cloud)
             self._send_json({
                 "ok": True,
                 "engine": "h3-engine",
                 "port": cfg["port"],
-                "execution_mode": "remote_http",
+                "edition": cfg.get("STUDIO_EDITION", "friend"),
+                "execution_mode": "hybrid" if cfg.get("STUDIO_EDITION") == "pro" else "remote_http",
+                "targets": list_compute_targets(cfg, probe=refresh_cloud, active_lanes=active_lanes())["targets"],
                 "remote_http": endpoint_status(cfg),
-                "autodl": AUTODL_MANAGER.get_public_status(cfg, refresh=refresh_cloud),
+                "autodl": cloud_status,
             })
             return
 
@@ -104,8 +127,15 @@ class H3Handler(BaseHTTPRequestHandler):
             self._send_json(AUTODL_MANAGER.get_public_status(cfg, refresh=refresh_cloud))
             return
 
+        if path == "/api/targets":
+            self._send_json(list_compute_targets(load_engine_config(), probe=query.get("probe") == ["1"], active_lanes=active_lanes()))
+            return
+
+        if self._workflow_route(path):
+            return
+
         if path == "/api/profiles":
-            self._send_json({"profiles": list_profiles()})
+            self._send_json({"profiles": list_profiles(include_disabled=True if query.get("scope") == ["all"] else None)})
             return
 
         if path == "/api/batches":
@@ -160,6 +190,89 @@ class H3Handler(BaseHTTPRequestHandler):
 
         self._send_json({"error": f"Not found: {path}"}, status=404)
 
+    def _workflow_route(self, path, body=None):
+        parts = urllib.parse.unquote(path).strip("/").split("/")
+        if parts[:2] != ["api", "workflows"]:
+            return False
+        method = self.command
+        tail = parts[2:]
+        cfg = load_engine_config()
+        try:
+            if body is not None and not isinstance(body, dict):
+                raise ValueError("请求体必须为对象")
+            if method == "GET" and not tail:
+                result = {"ok": True, "edition": cfg.get("STUDIO_EDITION", "friend"), "workflows": workflows.list_workflows()}
+            elif method == "GET" and len(tail) == 1:
+                result = {"ok": True, **workflows.get_workflow(tail[0])}
+            elif method == "POST" and (tail == ["preflight-all"] or len(tail) == 2 and tail[1] == "preflight"):
+                ids = []
+                draft_graph = body.get("graph") if isinstance(body.get("graph"), dict) else None
+                draft_manifest = body.get("manifest") if isinstance(body.get("manifest"), dict) else None
+                if len(tail) == 2:
+                    existing = workflows.get_workflow(tail[0])
+                    ids.append(tail[0])
+                    if draft_graph is not None and draft_manifest is None:
+                        draft_manifest = existing.get("manifest")
+                result = run_preflight(ids, include_all=bool(body.get("include_disabled")), cfg=cfg,
+                                       target=body.get("target"), explicit_url=body.get("url"),
+                                       draft_graph=draft_graph, draft_manifest=draft_manifest)
+                for item in result.get("results") or []:
+                    item.setdefault("id", item.get("target"))
+                    item.setdefault("reachable", result.get("reachable", False))
+                    item.setdefault("maskedHost", result.get("maskedHost", ""))
+                if len(tail) == 2:
+                    first = (result.get("results") or [{}])[0]
+                    result.update(
+                        id=tail[0],
+                        target=body.get("target") or tail[0],
+                        missing_nodes=first.get("missing_nodes", []),
+                        missing_models=first.get("missing_models", []),
+                        invalid_enums=first.get("invalid_enums", []),
+                        missing_required_inputs=first.get("missing_required_inputs", []),
+                    )
+            elif (method == "POST" and not tail) or (method in ("PUT", "DELETE") and len(tail) == 1):
+                origin = (self.headers.get("Origin") or "").strip()
+                if origin:
+                    origin_host = urllib.parse.urlparse(origin).hostname or ""
+                    if origin_host not in ("127.0.0.1", "localhost", "::1"):
+                        self._send_json({"error": "禁止非本机来源修改工作流"}, 403)
+                        return True
+                if cfg.get("STUDIO_EDITION") != "pro":
+                    self._send_json({"error": "编辑工作流需要专业版"}, 403)
+                    return True
+                if method == "POST":
+                    result = {"ok": True, **workflows.create_workflow(body)}
+                elif method == "PUT":
+                    result = {"ok": True, **workflows.update_workflow(tail[0], body)}
+                else:
+                    result = workflows.delete_workflow(tail[0])
+            else:
+                self._send_json({"error": "未知工作流路由"}, 404)
+                return True
+            self._send_json(result, 201 if method == "POST" and not tail else 200)
+        except FileNotFoundError:
+            self._send_json({"error": "工作流不存在"}, 404)
+        except ConflictError as exc:
+            self._send_json({"error": str(exc)}, 409)
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            self._send_json({"error": str(exc)}, 422)
+        except RuntimeError as exc:
+            self._send_json({"error": str(exc)}, 502)
+        return True
+
+    def do_PUT(self):
+        try:
+            body = self._read_json_body()
+        except ValueError:
+            self._send_json({"error": "无效 JSON"}, 422)
+            return
+        if not self._workflow_route(urllib.parse.urlparse(self.path).path, body):
+            self._send_json({"error": "未知路由"}, 404)
+
+    def do_DELETE(self):
+        if not self._workflow_route(urllib.parse.urlparse(self.path).path):
+            self._send_json({"error": "未知路由"}, 404)
+
     def do_POST(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path.rstrip("/")
@@ -168,6 +281,9 @@ class H3Handler(BaseHTTPRequestHandler):
             body = self._read_json_body()
         except Exception as exc:
             self._send_json({"error": f"JSON 解析失败: {exc}"}, status=400)
+            return
+
+        if self._workflow_route(path, body):
             return
 
         if path == "/api/profiles/reload":
@@ -180,7 +296,10 @@ class H3Handler(BaseHTTPRequestHandler):
                 self._send_json({"ok": False, "error": "尚未配置 AutoDL Token 或实例 ID"}, status=400)
                 return
             try:
-                st = AUTODL_MANAGER.start_wake_async(cfg)
+                st = AUTODL_MANAGER.start_wake_async(cfg, slot=body.get("slot"))
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=422)
+                return
             except Exception as exc:
                 self._send_json({"ok": False, "error": str(exc)}, status=500)
                 return
@@ -195,10 +314,15 @@ class H3Handler(BaseHTTPRequestHandler):
             try:
                 st = AUTODL_MANAGER.power_off_now(
                     cfg,
+                    slot=body.get("slot"),
+                    active_slots_fn=lambda: _busy_cloud_slots(cfg),
                     has_active_jobs_fn=lambda: any(
                         j.get("status") in ("queued", "running") for j in list_jobs(limit=None)
                     ),
                 )
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=422)
+                return
             except ConflictError as exc:
                 self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.CONFLICT)
                 return
@@ -246,6 +370,7 @@ class H3Handler(BaseHTTPRequestHandler):
                 "project_id": body.get("project_id") or "upscale",
                 "shot_id": body.get("shot_id") or f"{Path(str(body.get('input_video', 'clip'))).stem}_2k",
                 "profile": "relayvsr_2k",
+                "compute_target": body.get("compute_target") or "auto",
                 "aspect": body.get("aspect") or "16:9",
                 "input_video": body.get("input_video"),
                 "output_dir": body.get("output_dir") or str(Path(str(body.get("input_video", "."))).parent),

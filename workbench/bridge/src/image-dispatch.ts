@@ -107,6 +107,7 @@ export async function dispatchImage(
         profile: profileId,
         output_dir: outputDir,
         prompt_zh: prompt,
+        ...(typeof params.compute_target === "string" && params.compute_target.trim() ? { compute_target: params.compute_target.trim() } : {}),
         prompt_exec: prompt,
         seed: typeof params.seed === "number" && params.seed >= 0 ? params.seed : randomInt(1, 0x7fffffff),
         aspect: typeof params.aspect === "string" ? params.aspect : "1:1",

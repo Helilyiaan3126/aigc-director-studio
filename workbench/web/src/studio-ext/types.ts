@@ -74,7 +74,21 @@ export type ProfileHints = {
     promptLanguage?: "zh" | "en" | "any";
 };
 
+export type StudioEdition = "friend" | "pro";
+export type ComputeTargetInfo = { id: string; label?: string; kind?: "local" | "cloud"; maskedHost?: string; online?: boolean | null; busy?: boolean; reachable?: boolean | null; status?: string };
+export type CloudPowerSlotStatus = Omit<CloudPowerStatus, "slots"> & { slot: string; label?: string };
+export type WorkflowRecord = Partial<ProfileSchema> & { id: string; node_types?: string[]; model_refs?: unknown[] };
+export type WorkflowDetailResponse = { ok: boolean; workflow: WorkflowRecord; manifest: Record<string, unknown>; graph: Record<string, unknown> };
+export type WorkflowPreflightResult = { ok: boolean; reachable: boolean; target: string; source: string; maskedHost: string; nodeCount?: number; missing_nodes: unknown[]; missing_models: unknown[]; invalid_enums: unknown[]; missing_required_inputs: unknown[] };
+export type WorkflowPreflightAllResponse = Omit<WorkflowPreflightResult, "missing_nodes" | "missing_models" | "invalid_enums" | "missing_required_inputs"> & { results: (WorkflowPreflightResult & { id?: string; profile_id?: string })[] };
 export type ProfileSchema = {
+    enabled?: boolean;
+    pro_enabled?: boolean;
+    default_target?: string;
+    order?: number;
+    version?: string;
+    tags?: string[];
+    notes?: string;
     id: string;
     label: string;
     backend: "local" | "cloud";
@@ -186,6 +200,9 @@ export type RemoteEndpointHealth = {
 };
 
 export type CloudPowerStatus = {
+    concurrencyMode?: "parallel" | "failover";
+    preferredSlot?: string;
+    slots?: CloudPowerSlotStatus[];
     configured: boolean;
     phase: "unconfigured" | "idle" | "waking" | "waiting_comfy" | "ready" | "stopping" | "error";
     instanceStatus?: string;
@@ -202,6 +219,8 @@ export type CloudPowerStatus = {
 };
 
 export type BridgeHealth = {
+    edition?: StudioEdition;
+    computeTargets?: ComputeTargetInfo[];
     ok: boolean;
     service: string;
     port: number;

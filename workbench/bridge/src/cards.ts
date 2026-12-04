@@ -405,6 +405,7 @@ function buildShotSpec(
         profile: frozenRun.profileId,
         output_dir: outputDir,
         prompt_zh: frozenRun.promptPrimary,
+        ...(typeof params.compute_target === "string" && params.compute_target.trim() ? { compute_target: params.compute_target.trim() } : {}),
         prompt_exec: frozenRun.promptPrimary,
         seed: frozenRun.seed,
         aspect: typeof params.aspect === "string" && params.aspect ? params.aspect : "16:9",
@@ -772,6 +773,7 @@ export async function upscaleCandidate(
     candidateId: string,
     engineClient: EngineClient,
     aspect?: string,
+    computeTarget?: string,
 ): Promise<{ card: VideoCard; candidate: Candidate }> {
     const card = await readCardOrThrow(projectDir, cardId);
     const idx = card.candidates.findIndex((c) => c.id === candidateId);
@@ -813,6 +815,7 @@ export async function upscaleCandidate(
             output_dir: path.join(projectDir, "outputs", "workbench"),
             aspect: resolvedAspect,
             backend: "remote_http",
+            ...(typeof computeTarget === "string" && computeTarget.trim() ? { compute_target: computeTarget.trim() } : {}),
         });
         upscale = {
             status: "running",
