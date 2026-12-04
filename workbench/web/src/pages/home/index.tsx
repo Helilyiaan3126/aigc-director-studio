@@ -1,120 +1,502 @@
-import { ArrowRight } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
-import { App, Button, Image, Tag } from "antd";
-import { useNavigate } from "react-router-dom";
-import { Trans, useTranslation } from "react-i18next";
+import { useEffect, useMemo } from "react";
+import { Button } from "antd";
+import {
+    ArrowRight,
+    Clapperboard,
+    FolderKanban,
+    Images,
+    Maximize2,
+    MessageSquareText,
+    Plus,
+    RefreshCw,
+} from "lucide-react";
+import { useTranslation } from "react-i18next";
+import { Link, useNavigate } from "react-router-dom";
 
-import { fetchPrompts, type Prompt } from "@/services/api/prompts";
-import { navigationTools } from "@/constant/navigation-tools";
-import i18n from "@/i18n";
+import { secondaryNavigationTools } from "@/constant/navigation-tools";
 import { cn } from "@/lib/utils";
+import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
+import { useAnnotationsStore } from "@/studio-ext/stores/use-annotations-store";
+import { selectActiveProject, useStudioStore } from "@/studio-ext/stores/use-studio-store";
+import type { AnnotationStatus, WorkbenchAnnotation } from "@/studio-ext/types";
 
-function Highlighter({ action, color, children }: { action: "highlight" | "underline"; color: string; children?: ReactNode }) {
-    return (
-        <span className="relative inline-block px-1">
-            {action === "highlight" ? (
-                <span className="absolute inset-x-0 bottom-0 top-1 rounded-sm opacity-45" style={{ backgroundColor: color }} />
-            ) : (
-                <span className="absolute inset-x-0 bottom-0 h-1 rounded-full opacity-80" style={{ backgroundColor: color }} />
-            )}
-            <span className="relative font-medium text-stone-800 dark:text-stone-200">{children}</span>
-        </span>
-    );
+function formatShortTime(value: string | undefined, locale: string): string {
+    if (!value) return "—";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return "—";
+    try {
+        return new Intl.DateTimeFormat(locale || "zh-CN", {
+            month: "2-digit",
+            day: "2-digit",
+            hour: "2-digit",
+            minute: "2-digit",
+        }).format(date);
+    } catch {
+        return value.slice(0, 16).replace("T", " ");
+    }
+}
+
+function annotationStatusLabel(status: AnnotationStatus, isZh: boolean): string {
+    if (status === "awaiting_review") return isZh ? "待验收" : "Awaiting review";
+    if (status === "in_progress") return isZh ? "处理中" : "In progress";
+    return isZh ? "待处理" : "Pending";
 }
 
 export default function IndexPage() {
-    const { message } = App.useApp();
-    const { t } = useTranslation();
+    const { i18n, t } = useTranslation();
     const navigate = useNavigate();
-    const [primaryTool] = navigationTools;
-    const [promptShowcase, setPromptShowcase] = useState<Prompt[]>([]);
-    const [previewIndex, setPreviewIndex] = useState(0);
-    const [previewOpen, setPreviewOpen] = useState(false);
+    const locale = i18n.resolvedLanguage || "zh-CN";
+    const isZh = locale.startsWith("zh");
+
+    const initialized = useStudioStore((s) => s.initialized);
+    const studioLoading = useStudioStore((s) => s.loading);
+    const bridgeOnline = useStudioStore((s) => s.bridgeOnline);
+    const engineHealthy = useStudioStore((s) => s.engineHealthy);
+    const activeProjectId = useStudioStore((s) => s.activeProjectId);
+    const activeProject = useStudioStore(selectActiveProject);
+    const refreshStudio = useStudioStore((s) => s.refresh);
+
+    const canvasesHydrated = useCanvasStore((s) => s.hydrated);
+    const canvasStudioProjectId = useCanvasStore((s) => s.studioProjectId);
+    const canvases = useCanvasStore((s) => s.projects);
+    const loadForStudioProject = useCanvasStore((s) => s.loadForStudioProject);
+    const createCanvas = useCanvasStore((s) => s.createProject);
+
+    const annotations = useAnnotationsStore((s) => s.annotations);
+    const annotationsProjectId = useAnnotationsStore((s) => s.projectId);
+    const loadAnnotations = useAnnotationsStore((s) => s.loadAnnotations);
+    const setDrawerOpen = useAnnotationsStore((s) => s.setDrawerOpen);
+    const setFocusedAnnotationId = useAnnotationsStore((s) => s.setFocusedAnnotationId);
+    const requestLocate = useAnnotationsStore((s) => s.requestLocate);
 
     useEffect(() => {
-        void fetchPrompts({ pageSize: 12 })
-            .then((data) => setPromptShowcase(data.items))
-            .catch((error) => message.error(error instanceof Error ? error.message : i18n.t("home.promptError")));
-    }, [message]);
+        if (!initialized) return;
+        const targetProjectId = bridgeOnline ? activeProjectId : null;
+        if (canvasStudioProjectId !== targetProjectId) {
+            void loadForStudioProject(targetProjectId);
+        }
+    }, [activeProjectId, bridgeOnline, canvasStudioProjectId, initialized, loadForStudioProject]);
+
+    useEffect(() => {
+        if (!initialized || !bridgeOnline || !activeProjectId) return;
+        if (annotationsProjectId !== activeProjectId) {
+            void loadAnnotations(activeProjectId);
+        }
+    }, [activeProjectId, annotationsProjectId, bridgeOnline, initialized, loadAnnotations]);
+
+    const recentCanvases = useMemo(
+        () =>
+            [...canvases]
+                .sort((a, b) => new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime())
+                .slice(0, 6),
+        [canvases],
+    );
+
+    const activeAnnotations = useMemo(
+        () =>
+            annotations
+                .filter((item) => item.status === "awaiting_review" || item.status === "pending" || item.status === "in_progress")
+                .sort((a, b) => {
+                    const weight = (s: AnnotationStatus) => (s === "awaiting_review" ? 0 : s === "in_progress" ? 1 : 2);
+                    const diff = weight(a.status) - weight(b.status);
+                    if (diff !== 0) return diff;
+                    return new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime();
+                }),
+        [annotations],
+    );
+
+    const awaitingReviewCount = useMemo(
+        () => activeAnnotations.filter((item) => item.status === "awaiting_review").length,
+        [activeAnnotations],
+    );
+    const pendingReviewCount = activeAnnotations.length - awaitingReviewCount;
+
+    const canvasCount = canvasesHydrated ? canvases.length : (activeProject?.canvasCount ?? 0);
+    const shotCount = activeProject?.shotCount ?? 0;
+    const adoptedShotCount = activeProject?.adoptedShotCount ?? 0;
+    const cardCount = activeProject?.cardCount ?? 0;
+    const assetCount = activeProject?.assetCount ?? 0;
+
+    const handleEnterCanvas = () => {
+        if (recentCanvases[0]) {
+            navigate(`/canvas/${recentCanvases[0].id}`);
+            return;
+        }
+        navigate("/canvas");
+    };
+
+    const handleCreateCanvas = () => {
+        const id = createCanvas(t("canvas.defaultTitle", { count: canvases.length + 1 }));
+        navigate(`/canvas/${id}`);
+    };
+
+    const handleOpenAnnotation = (annotation: WorkbenchAnnotation) => {
+        setFocusedAnnotationId(annotation.id);
+        setDrawerOpen(true);
+        const targetCanvasId = annotation.canvasId || ("canvasId" in annotation.anchor ? annotation.anchor.canvasId : undefined);
+        if (targetCanvasId) {
+            const nodeId = "nodeId" in annotation.anchor ? annotation.anchor.nodeId : undefined;
+            requestLocate({
+                canvasId: targetCanvasId,
+                ...(nodeId ? { nodeId } : {}),
+                ...(annotation.anchor.kind === "canvas_point" ? { x: annotation.anchor.x, y: annotation.anchor.y } : {}),
+            });
+            navigate(`/canvas/${targetCanvasId}`);
+        }
+    };
+
+    const statusText = !bridgeOnline
+        ? t("home.bridgeOffline")
+        : engineHealthy
+          ? t("home.bridgeOnlineEngineReady")
+          : t("home.bridgeOnlineEngineOffline");
+
+    const statusDotClass = !bridgeOnline
+        ? "bg-stone-400 dark:bg-stone-500"
+        : engineHealthy
+          ? "bg-emerald-500"
+          : "bg-amber-500";
 
     return (
-        <main className="relative h-full overflow-y-auto bg-background bg-[radial-gradient(#e5e7eb_1px,transparent_1px)] [background-size:16px_16px] text-stone-950 dark:bg-[radial-gradient(rgba(245,245,244,.18)_1px,transparent_1px)] dark:text-stone-100">
-            <section className="relative mx-auto min-h-[calc(100vh-4rem)] max-w-7xl overflow-hidden px-6">
-                <div className="pointer-events-none absolute left-[15%] top-24 size-20 rounded-full border border-dashed border-stone-200 dark:border-stone-800" />
-                <div className="pointer-events-none absolute right-[23%] top-[48%] size-20 rounded-full border border-dashed border-stone-200 dark:border-stone-800" />
-
-                <div className="relative flex min-h-[620px] flex-col items-center justify-center pt-10 text-center">
-                    <h1 className="ai-title-aurora max-w-5xl text-balance text-5xl font-semibold tracking-normal sm:text-7xl lg:text-8xl">{t("meta.title")}</h1>
-                    <p className="mt-8 max-w-3xl text-balance text-lg leading-8 text-stone-500 dark:text-stone-400">
-                        <Trans i18nKey="home.description" components={{ canvas: <Highlighter action="underline" color="#FF9800" />, content: <Highlighter action="highlight" color="#87CEFA" /> }} />
-                    </p>
-                    <div className="mt-10 flex flex-wrap items-center justify-center gap-3">
-                        <Button type="primary" size="large" onClick={() => navigate(`/${primaryTool.slug}`)} icon={<ArrowRight className="size-4" />} iconPlacement="end">
-                            {t("home.start")}
-                        </Button>
-                        <Button size="large" onClick={() => navigate("/canvas")}>
-                            {t("home.openCanvas")}
-                        </Button>
+        <main className="h-full overflow-y-auto bg-background text-stone-950 dark:text-stone-100">
+            <div className="mx-auto max-w-[1200px] px-6 py-10 lg:px-10 lg:py-12">
+                {!initialized && studioLoading ? (
+                    <div className="flex min-h-[260px] items-center justify-center text-sm text-stone-500 dark:text-stone-400">
+                        {t("home.loadingStudio")}
                     </div>
-                </div>
-
-                <section className="relative mx-auto mb-20 max-w-6xl border-t border-stone-200 pt-12 dark:border-stone-800">
-                    <div className="mb-8 grid gap-4 md:grid-cols-[1fr_auto_1fr] md:items-start">
-                        <div />
-                        <div className="max-w-2xl text-center">
-                            <h2 className="text-3xl font-semibold text-stone-950 dark:text-stone-100">{t("home.showcaseTitle")}</h2>
-                            <p className="mt-3 text-base leading-7 text-stone-500 dark:text-stone-400">{t("home.showcaseDescription")}</p>
-                        </div>
-                        <Button type="link" onClick={() => navigate("/prompts")} className="justify-self-center md:justify-self-end" icon={<ArrowRight className="size-4" />} iconPlacement="end">
-                            {t("home.viewPrompts")}
-                        </Button>
-                    </div>
-                    <div className="grid auto-rows-[210px] gap-4 md:grid-cols-4">
-                        {promptShowcase.map((item, index) => (
-                            <button
-                                key={item.id}
-                                type="button"
-                                onClick={() => {
-                                    setPreviewIndex(index);
-                                    setPreviewOpen(true);
-                                }}
-                                className={cn(
-                                    "group relative cursor-pointer overflow-hidden border border-stone-200 bg-stone-100 text-left dark:border-stone-800 dark:bg-stone-900",
-                                    index === 0 && "md:col-span-2 md:row-span-2",
-                                    index === 3 && "md:col-span-2",
-                                )}
-                            >
-                                <img src={item.coverUrl} alt={item.title} className="h-full w-full object-cover transition duration-500 group-hover:scale-[1.03]" />
-                                <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/70 via-black/35 to-transparent p-4 text-white">
-                                    <div className="mb-2 flex flex-wrap gap-1.5">
-                                        {item.tags.slice(0, 2).map((tag) => (
-                                            <Tag key={tag} variant="filled" className="m-0 bg-white/15 text-[11px] text-white backdrop-blur">
-                                                {tag}
-                                            </Tag>
-                                        ))}
-                                    </div>
-                                    <h3 className="text-sm font-medium">{item.title}</h3>
-                                    <p className="mt-1 line-clamp-2 text-xs leading-5 text-white/75">{item.prompt}</p>
+                ) : (
+                    <>
+                        {initialized && !bridgeOnline ? (
+                            <div className="mb-8 flex flex-wrap items-center justify-between gap-3 border-b border-stone-200 pb-4 text-sm text-stone-600 dark:border-stone-800 dark:text-stone-300">
+                                <div className="flex min-w-0 items-center gap-2.5">
+                                    <span className="size-2 shrink-0 rounded-full bg-stone-400 dark:bg-stone-500" />
+                                    <span>{t("home.bridgeOfflineHint")}</span>
                                 </div>
-                            </button>
-                        ))}
-                    </div>
-                </section>
-            </section>
-            <Image.PreviewGroup
-                preview={{
-                    open: previewOpen,
-                    current: previewIndex,
-                    onOpenChange: setPreviewOpen,
-                    onChange: setPreviewIndex,
-                }}
-            >
-                <div className="hidden">
-                    {promptShowcase.map((item) => (
-                        <Image key={item.id} src={item.coverUrl} alt={item.title} />
-                    ))}
-                </div>
-            </Image.PreviewGroup>
+                                <Button
+                                    size="small"
+                                    icon={<RefreshCw className="size-3.5" />}
+                                    onClick={() => void refreshStudio()}
+                                >
+                                    {t("home.retryConnection")}
+                                </Button>
+                            </div>
+                        ) : null}
+
+                        <header className="pb-9">
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-stone-500 dark:text-stone-400">
+                                <span className="inline-flex items-center gap-1.5 font-medium text-stone-700 dark:text-stone-300">
+                                    <span className={cn("inline-block size-2 rounded-full", statusDotClass)} />
+                                    {statusText}
+                                </span>
+                                {activeProject ? (
+                                    <>
+                                        <span className="opacity-40">/</span>
+                                        <span className="font-mono">{activeProject.id}</span>
+                                        {activeProject.aspect ? (
+                                            <>
+                                                <span className="opacity-40">/</span>
+                                                <span className="font-mono">{activeProject.aspect}</span>
+                                            </>
+                                        ) : null}
+                                    </>
+                                ) : null}
+                            </div>
+
+                            <div className="mt-4 flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
+                                <div className="min-w-0 max-w-2xl">
+                                    <h1 className="text-3xl font-semibold tracking-tight text-stone-950 sm:text-4xl dark:text-stone-50">
+                                        {activeProject ? activeProject.title || activeProject.id : t("meta.title")}
+                                    </h1>
+                                    <p className="mt-2.5 text-sm leading-6 text-stone-500 sm:text-[15px] dark:text-stone-400">
+                                        {activeProject
+                                            ? activeProject.summary || t("home.studioSubtitle")
+                                            : bridgeOnline
+                                              ? t("home.noActiveProjectDescription")
+                                              : t("home.studioSubtitle")}
+                                    </p>
+                                </div>
+
+                                <div className="flex shrink-0 flex-wrap items-center gap-2">
+                                    <Button
+                                        type="primary"
+                                        size="middle"
+                                        icon={<Maximize2 className="size-4" />}
+                                        onClick={handleEnterCanvas}
+                                    >
+                                        {t("home.enterCanvas")}
+                                    </Button>
+                                    <Button
+                                        size="middle"
+                                        icon={<Clapperboard className="size-4" />}
+                                        onClick={() => navigate("/shots")}
+                                    >
+                                        {t("home.shotBoard")}
+                                    </Button>
+                                    <Button
+                                        size="middle"
+                                        icon={<Images className="size-4" />}
+                                        onClick={() => navigate("/assets")}
+                                    >
+                                        {t("home.projectAssets")}
+                                    </Button>
+                                    <Button
+                                        size="middle"
+                                        icon={<FolderKanban className="size-4" />}
+                                        onClick={() => navigate("/projects")}
+                                    >
+                                        {t("home.projectManagement")}
+                                    </Button>
+                                </div>
+                            </div>
+                        </header>
+
+                        <section
+                            aria-label="Studio metrics"
+                            className="grid grid-cols-2 divide-y divide-stone-200 border-y border-stone-200 sm:grid-cols-5 sm:divide-x sm:divide-y-0 dark:divide-stone-800 dark:border-stone-800"
+                        >
+                            <MetricCell
+                                label={t("home.metricsCanvases")}
+                                value={canvasCount}
+                                onClick={() => navigate("/canvas")}
+                            />
+                            <MetricCell
+                                label={t("home.metricsShots")}
+                                value={shotCount}
+                                subtext={adoptedShotCount > 0 ? t("home.metricsAdopted", { count: adoptedShotCount }) : undefined}
+                                onClick={() => navigate("/shots")}
+                            />
+                            <MetricCell
+                                label={t("home.metricsCards")}
+                                value={cardCount}
+                                onClick={() => navigate("/shots")}
+                            />
+                            <MetricCell
+                                label={t("home.metricsAssets")}
+                                value={assetCount}
+                                onClick={() => navigate("/assets")}
+                            />
+                            <MetricCell
+                                label={t("home.metricsReviews")}
+                                value={activeAnnotations.length}
+                                accent={awaitingReviewCount > 0}
+                                subtext={
+                                    awaitingReviewCount > 0
+                                        ? t("home.awaitingReviewCount", { count: awaitingReviewCount })
+                                        : pendingReviewCount > 0
+                                          ? t("home.pendingReviewCount", { count: pendingReviewCount })
+                                          : undefined
+                                }
+                                onClick={() => setDrawerOpen(true)}
+                            />
+                        </section>
+
+                        <div className="grid grid-cols-1 gap-10 pt-10 lg:grid-cols-12">
+                            <section className="lg:col-span-7">
+                                <div className="mb-3 flex items-center justify-between gap-3">
+                                    <h2 className="text-sm font-semibold tracking-tight text-stone-900 dark:text-stone-100">
+                                        {t("home.recentCanvases")}
+                                    </h2>
+                                    <div className="flex items-center gap-3">
+                                        <button
+                                            type="button"
+                                            onClick={handleCreateCanvas}
+                                            className="inline-flex cursor-pointer items-center gap-1 text-xs font-medium text-stone-600 transition hover:text-stone-950 dark:text-stone-400 dark:hover:text-stone-100"
+                                        >
+                                            <Plus className="size-3.5" />
+                                            <span>{t("home.newCanvas")}</span>
+                                        </button>
+                                        <Link
+                                            to="/canvas"
+                                            className="inline-flex items-center gap-1 text-xs font-medium text-stone-500 transition hover:text-stone-950 dark:text-stone-400 dark:hover:text-stone-100"
+                                        >
+                                            <span>{t("home.viewAllCanvases")}</span>
+                                            <ArrowRight className="size-3.5" />
+                                        </Link>
+                                    </div>
+                                </div>
+
+                                {!canvasesHydrated ? (
+                                    <div className="border-t border-stone-200 py-8 text-sm text-stone-500 dark:border-stone-800 dark:text-stone-400">
+                                        {t("canvas.loading")}
+                                    </div>
+                                ) : recentCanvases.length === 0 ? (
+                                    <div className="border-t border-stone-200 py-8 dark:border-stone-800">
+                                        <p className="text-sm font-medium text-stone-800 dark:text-stone-200">
+                                            {activeProject || !bridgeOnline ? t("home.noCanvases") : t("home.noActiveProject")}
+                                        </p>
+                                        <p className="mt-1 text-xs leading-5 text-stone-500 dark:text-stone-400">
+                                            {activeProject || !bridgeOnline
+                                                ? t("home.noCanvasesDescription")
+                                                : t("home.noActiveProjectDescription")}
+                                        </p>
+                                        <div className="mt-4">
+                                            {activeProject || !bridgeOnline ? (
+                                                <Button size="small" type="primary" icon={<Plus className="size-3.5" />} onClick={handleCreateCanvas}>
+                                                    {t("home.createFirstCanvas")}
+                                                </Button>
+                                            ) : (
+                                                <Button size="small" type="primary" icon={<FolderKanban className="size-3.5" />} onClick={() => navigate("/projects")}>
+                                                    {t("home.projectManagement")}
+                                                </Button>
+                                            )}
+                                        </div>
+                                    </div>
+                                ) : (
+                                    <ul className="divide-y divide-stone-200/80 border-y border-stone-200 dark:divide-stone-800/80 dark:border-stone-800">
+                                        {recentCanvases.map((canvas) => (
+                                            <li key={canvas.id}>
+                                                <Link
+                                                    to={`/canvas/${canvas.id}`}
+                                                    className="group flex items-center justify-between gap-4 py-3.5 transition hover:bg-stone-100/60 dark:hover:bg-stone-900/60 -mx-2 px-2 rounded-md"
+                                                >
+                                                    <div className="min-w-0 flex-1">
+                                                        <div className="truncate text-sm font-medium text-stone-900 dark:text-stone-100">
+                                                            {canvas.title || t("canvas.project.untitled")}
+                                                        </div>
+                                                        <div className="mt-0.5 text-xs tabular-nums text-stone-500 dark:text-stone-400">
+                                                            {t("canvas.project.stats", {
+                                                                nodes: canvas.nodes.length,
+                                                                connections: canvas.connections.length,
+                                                            })}
+                                                        </div>
+                                                    </div>
+                                                    <div className="flex shrink-0 items-center gap-3 text-xs tabular-nums text-stone-400 dark:text-stone-500">
+                                                        <span>{formatShortTime(canvas.updatedAt, locale)}</span>
+                                                        <ArrowRight className="size-3.5 opacity-0 transition group-hover:translate-x-0.5 group-hover:opacity-100" />
+                                                    </div>
+                                                </Link>
+                                            </li>
+                                        ))}
+                                    </ul>
+                                )}
+                            </section>
+
+                            <aside className="space-y-8 lg:col-span-5">
+                                <section>
+                                    <div className="mb-3 flex items-center justify-between gap-3">
+                                        <h2 className="text-sm font-semibold tracking-tight text-stone-900 dark:text-stone-100">
+                                            {t("home.reviewQueue")}
+                                        </h2>
+                                        <button
+                                            type="button"
+                                            onClick={() => setDrawerOpen(true)}
+                                            className="inline-flex cursor-pointer items-center gap-1 text-xs font-medium text-stone-500 transition hover:text-stone-950 dark:text-stone-400 dark:hover:text-stone-100"
+                                        >
+                                            <MessageSquareText className="size-3.5" />
+                                            <span>{t("home.openReviewDrawer")}</span>
+                                        </button>
+                                    </div>
+
+                                    {activeAnnotations.length === 0 ? (
+                                        <div className="border-t border-stone-200 py-6 text-xs leading-5 text-stone-500 dark:border-stone-800 dark:text-stone-400">
+                                            {t("home.noActiveAnnotations")}
+                                        </div>
+                                    ) : (
+                                        <ul className="divide-y divide-stone-200/80 border-y border-stone-200 dark:divide-stone-800/80 dark:border-stone-800">
+                                            {activeAnnotations.slice(0, 4).map((item) => (
+                                                <li key={item.id}>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => handleOpenAnnotation(item)}
+                                                        className="group -mx-2 flex w-[calc(100%+1rem)] cursor-pointer items-start justify-between gap-3 rounded-md px-2 py-3 text-left transition hover:bg-stone-100/60 dark:hover:bg-stone-900/60"
+                                                    >
+                                                        <div className="min-w-0 flex-1">
+                                                            <div className="flex items-center gap-2">
+                                                                <span
+                                                                    className={cn(
+                                                                        "inline-block size-1.5 shrink-0 rounded-full",
+                                                                        item.status === "awaiting_review"
+                                                                            ? "bg-emerald-500"
+                                                                            : "bg-amber-500",
+                                                                    )}
+                                                                />
+                                                                <span className="text-[11px] font-medium text-stone-500 dark:text-stone-400">
+                                                                    {annotationStatusLabel(item.status, isZh)}
+                                                                </span>
+                                                                <span className="text-[11px] tabular-nums text-stone-400 dark:text-stone-500">
+                                                                    {formatShortTime(item.updatedAt, locale)}
+                                                                </span>
+                                                            </div>
+                                                            <p className="mt-1 line-clamp-2 text-xs leading-5 text-stone-800 dark:text-stone-200">
+                                                                {item.content}
+                                                            </p>
+                                                        </div>
+                                                        <ArrowRight className="mt-1 size-3.5 shrink-0 text-stone-400 opacity-0 transition group-hover:translate-x-0.5 group-hover:opacity-100" />
+                                                    </button>
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    )}
+                                </section>
+
+                                <section>
+                                    <h2 className="mb-3 text-sm font-semibold tracking-tight text-stone-900 dark:text-stone-100">
+                                        {t("home.standaloneTools")}
+                                    </h2>
+                                    <ul className="divide-y divide-stone-200/80 border-y border-stone-200 dark:divide-stone-800/80 dark:border-stone-800">
+                                        {secondaryNavigationTools.map((tool) => {
+                                            const Icon = tool.icon;
+                                            return (
+                                                <li key={tool.slug}>
+                                                    <Link
+                                                        to={`/${tool.slug}`}
+                                                        className="group -mx-2 flex items-center justify-between gap-3 rounded-md px-2 py-3 text-sm text-stone-700 transition hover:bg-stone-100/60 hover:text-stone-950 dark:text-stone-300 dark:hover:bg-stone-900/60 dark:hover:text-stone-50"
+                                                    >
+                                                        <span className="flex items-center gap-2.5">
+                                                            <Icon className="size-4 text-stone-500 dark:text-stone-400" />
+                                                            <span>{t(`navigation.${tool.slug}`)}</span>
+                                                        </span>
+                                                        <ArrowRight className="size-3.5 text-stone-400 opacity-0 transition group-hover:translate-x-0.5 group-hover:opacity-100" />
+                                                    </Link>
+                                                </li>
+                                            );
+                                        })}
+                                    </ul>
+                                </section>
+                            </aside>
+                        </div>
+                    </>
+                )}
+            </div>
         </main>
+    );
+}
+
+function MetricCell({
+    label,
+    value,
+    subtext,
+    accent = false,
+    onClick,
+}: {
+    label: string;
+    value: number;
+    subtext?: string;
+    accent?: boolean;
+    onClick: () => void;
+}) {
+    return (
+        <button
+            type="button"
+            onClick={onClick}
+            className="group flex cursor-pointer flex-col items-start px-4 py-4 text-left transition first:pl-0 hover:bg-stone-100/50 dark:hover:bg-stone-900/50 sm:px-5 sm:first:pl-0"
+        >
+            <span className="text-xs font-medium text-stone-500 transition group-hover:text-stone-800 dark:text-stone-400 dark:group-hover:text-stone-200">
+                {label}
+            </span>
+            <div className="mt-1.5 flex items-baseline gap-2">
+                <span
+                    className={cn(
+                        "text-2xl font-semibold tracking-tight tabular-nums",
+                        accent ? "text-emerald-600 dark:text-emerald-400" : "text-stone-950 dark:text-stone-50",
+                    )}
+                >
+                    {value}
+                </span>
+                {subtext ? (
+                    <span className="truncate text-xs tabular-nums text-stone-500 dark:text-stone-400">{subtext}</span>
+                ) : null}
+            </div>
+        </button>
     );
 }

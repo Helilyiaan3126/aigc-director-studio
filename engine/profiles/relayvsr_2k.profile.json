@@ -74,5 +74,6 @@
     "frameGrid": null,
     "fps": 24,
     "promptLanguage": "any"
-  }
+  },
+  "enabled": true
 }

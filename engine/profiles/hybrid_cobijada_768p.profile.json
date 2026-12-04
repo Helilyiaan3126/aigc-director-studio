@@ -68,5 +68,6 @@
     }
   ],
   "summary": "Cobijada Hybrid INT8 + MiniMaxH3ReferenceToVideo + MiniMaxH3AddGuide(frame_idx=0) 首帧锁死叠加多参考图",
-  "kind": "video"
+  "kind": "video",
+  "enabled": false
 }

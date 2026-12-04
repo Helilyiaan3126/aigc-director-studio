@@ -143,6 +143,7 @@ before(async () => {
         engineUrl: `http://127.0.0.1:${engPort}`,
         host: "127.0.0.1",
         port: 0,
+        codexEnv: { ...process.env, CODEX_IMAGE_ENABLED: "false" },
     });
     const addr = await bridgeInstance.start();
     bridgeUrl = `http://127.0.0.1:${addr.port}`;

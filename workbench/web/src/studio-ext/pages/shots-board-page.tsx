@@ -10,6 +10,7 @@ import {
     LoaderCircle,
     MapPin,
     RefreshCw,
+    Search,
     Wand2,
 } from "lucide-react";
 import { App, Button, Drawer, Empty, Input, Segmented, Tag, Tooltip } from "antd";
@@ -31,11 +32,15 @@ const STATUS_LABEL: Record<ShotBoardItem["status"], string> = {
     pending: "待拍",
 };
 
-const STATUS_COLOR: Record<ShotBoardItem["status"], string> = {
-    adopted: "success",
-    candidates_ready: "processing",
-    running: "warning",
-    pending: "default",
+const STATUS_BADGE_CLASS: Record<ShotBoardItem["status"], string> = {
+    adopted:
+        "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800/80 dark:bg-emerald-950/70 dark:text-emerald-200",
+    candidates_ready:
+        "border-sky-200 bg-sky-50 text-sky-900 dark:border-sky-800/80 dark:bg-sky-950/70 dark:text-sky-200",
+    running:
+        "border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-800/80 dark:bg-amber-950/70 dark:text-amber-200",
+    pending:
+        "border-stone-200 bg-stone-100 text-stone-700 dark:border-stone-700 dark:bg-stone-800 dark:text-stone-300",
 };
 
 export default function ShotsBoardPage() {
@@ -190,6 +195,15 @@ export default function ShotsBoardPage() {
         navigate("/canvas");
     };
 
+    if (!initialized) {
+        return (
+            <div className="flex h-full flex-col items-center justify-center gap-2 bg-stone-50 p-6 text-sm text-stone-600 dark:bg-stone-950 dark:text-stone-300">
+                <LoaderCircle className="size-5 animate-spin" />
+                <span>连接检测中…</span>
+            </div>
+        );
+    }
+
     if (!bridgeOnline || !activeProjectId) {
         return (
             <div className="flex h-full flex-col items-center justify-center bg-stone-50 p-6 text-center dark:bg-stone-950">
@@ -216,39 +230,34 @@ export default function ShotsBoardPage() {
 
     return (
         <div className="flex h-full flex-col overflow-hidden bg-stone-50 text-stone-900 dark:bg-stone-950 dark:text-stone-100">
-            {/* Header & Stats */}
-            <div className="border-b border-stone-200 bg-card px-8 py-5 dark:border-stone-800">
+            {/* Header & Filter Bar */}
+            <div className="border-b border-stone-200 bg-card px-6 py-4 dark:border-stone-800">
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex items-center gap-3">
-                        <Clapperboard className="size-6 text-stone-500" />
-                        <div>
-                            <div className="flex items-center gap-2">
-                                <h1 className="m-0 text-2xl font-semibold">镜头产物平铺</h1>
+                    <div className="flex min-w-0 items-center gap-3">
+                        <Clapperboard className="size-5 shrink-0 text-stone-500 dark:text-stone-400" />
+                        <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                                <h1 className="m-0 text-xl font-semibold tracking-tight text-stone-950 dark:text-stone-100">
+                                    镜头产物平铺
+                                </h1>
                                 {activeProject ? (
-                                    <Tag className="!m-0" color="default">
+                                    <span className="inline-flex items-center rounded border border-stone-200 bg-stone-100 px-2 py-0.5 text-xs font-medium text-stone-700 dark:border-stone-700 dark:bg-stone-800 dark:text-stone-200">
                                         {activeProject.title}
-                                    </Tag>
+                                    </span>
                                 ) : null}
                             </div>
-                            <p className="m-0 text-sm text-stone-500 dark:text-stone-400">
-                                汇总已分配镜头号（S01..S20）的视频卡定稿、候选对比、2K 超分与画布定位
+                            <p className="m-0 mt-0.5 text-xs text-stone-600 dark:text-stone-400">
+                                按镜头号汇总定稿预览、候选对比、2K 超分与画布定位
                             </p>
                         </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2.5">
-                        <StatPill label="总镜头" value={stats.total} />
-                        <StatPill label="已定稿" value={stats.adopted} color="green" />
-                        <StatPill label="有候选" value={stats.candidatesReady} color="blue" />
-                        <StatPill label="生成中" value={stats.running} color="orange" />
-                        <StatPill label="待拍" value={stats.pending} />
-                        <Button icon={<RefreshCw className="size-4" />} loading={refreshing} onClick={() => void handleRefresh()}>
-                            刷新
-                        </Button>
-                    </div>
+                    <Button icon={<RefreshCw className="size-4" />} loading={refreshing} onClick={() => void handleRefresh()}>
+                        刷新
+                    </Button>
                 </div>
 
-                <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="mt-3.5 flex flex-wrap items-center justify-between gap-3">
                     <Segmented
                         value={filter}
                         onChange={(v) => setFilter(v as ShotStatusFilter)}
@@ -261,8 +270,9 @@ export default function ShotsBoardPage() {
                         ]}
                     />
 
-                    <Input.Search
+                    <Input
                         allowClear
+                        prefix={<Search className="size-4 text-stone-400" />}
                         placeholder="搜索镜头号或名称..."
                         className="!w-72"
                         value={searchText}
@@ -272,9 +282,9 @@ export default function ShotsBoardPage() {
             </div>
 
             {/* Shots Grid */}
-            <div className="thin-scrollbar min-h-0 flex-1 overflow-y-auto p-8">
+            <div className="thin-scrollbar min-h-0 flex-1 overflow-y-auto p-6">
                 {filteredShots.length ? (
-                    <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                         {filteredShots.map((item) => (
                             <ShotBoardTile
                                 key={`${item.shotId}-${item.cardId}`}
@@ -342,23 +352,6 @@ export default function ShotsBoardPage() {
     );
 }
 
-function StatPill({ label, value, color }: { label: string; value: number; color?: "green" | "blue" | "orange" }) {
-    const colorCls =
-        color === "green"
-            ? "text-emerald-600 dark:text-emerald-400"
-            : color === "blue"
-              ? "text-blue-600 dark:text-blue-400"
-              : color === "orange"
-                ? "text-amber-600 dark:text-amber-400"
-                : "text-stone-700 dark:text-stone-200";
-    return (
-        <div className="inline-flex items-center gap-1.5 rounded-lg border border-stone-200 bg-background px-3 py-1.5 text-sm dark:border-stone-800">
-            <span className="text-stone-500 dark:text-stone-400">{label}</span>
-            <span className={`font-semibold tabular-nums ${colorCls}`}>{value}</span>
-        </div>
-    );
-}
-
 function ShotBoardTile({
     projectId,
     item,
@@ -398,86 +391,98 @@ function ShotBoardTile({
 
     return (
         <div className="flex flex-col overflow-hidden rounded-xl border border-stone-200 bg-card shadow-sm transition hover:border-stone-300 dark:border-stone-800 dark:hover:border-stone-700">
-            <div className="flex items-center justify-between gap-2 border-b border-stone-200 px-3.5 py-2.5 dark:border-stone-800">
-                <div className="flex min-w-0 items-center gap-2">
-                    <Tag className="!m-0 shrink-0 font-mono font-semibold" color="blue">
+            <div className="flex items-center justify-between gap-2 border-b border-stone-200 px-3 py-2 dark:border-stone-800">
+                <div className="flex min-w-0 items-center gap-1.5">
+                    <span className="inline-flex shrink-0 items-center rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-sky-900 dark:border-sky-800/80 dark:bg-sky-950/70 dark:text-sky-200">
                         {item.shotId}
-                    </Tag>
+                    </span>
                     <Tooltip title={item.title}>
-                        <span className="truncate text-sm font-semibold">{item.title}</span>
+                        <span className="truncate text-sm font-semibold text-stone-950 dark:text-stone-100">{item.title}</span>
                     </Tooltip>
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
                     {item.card.missingSlotKeys?.length ? (
                         <Tooltip title={`上游参考缺失：${item.card.missingSlotKeys.join(", ")}`}>
-                            <Tag className="!m-0" color="error" icon={<AlertTriangle className="inline size-3" />} />
+                            <span className="inline-flex items-center rounded border border-red-200 bg-red-50 p-1 text-red-700 dark:border-red-800/80 dark:bg-red-950/70 dark:text-red-300">
+                                <AlertTriangle className="size-3" />
+                            </span>
                         </Tooltip>
                     ) : null}
-                    <Tag className="!m-0" color={STATUS_COLOR[item.status]}>
+                    <span
+                        className={`inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${STATUS_BADGE_CLASS[item.status]}`}
+                    >
                         {STATUS_LABEL[item.status]}
-                    </Tag>
+                    </span>
                 </div>
             </div>
 
-            <div className="relative aspect-video bg-black">
+            <div className="relative h-[260px] w-full overflow-hidden bg-stone-950 sm:h-[280px]">
                 {previewRelPath ? (
                     <video
                         src={projectFileUrl(projectId, previewRelPath)}
                         controls
-                        className="size-full bg-black object-contain"
+                        preload="metadata"
+                        className="size-full bg-stone-950 object-contain"
                     />
                 ) : item.status === "running" ? (
-                    <div className="flex size-full flex-col items-center justify-center gap-2 bg-stone-100 text-xs text-stone-500 dark:bg-stone-900 dark:text-stone-400">
+                    <div className="flex size-full flex-col items-center justify-center gap-2 bg-stone-100 text-xs text-stone-600 dark:bg-stone-900 dark:text-stone-300">
                         <LoaderCircle className="size-6 animate-spin" />
                         <span>正在生成中...</span>
                     </div>
                 ) : (
-                    <div className="flex size-full flex-col items-center justify-center gap-1.5 bg-stone-100 text-xs text-stone-400 dark:bg-stone-900">
+                    <div className="flex size-full flex-col items-center justify-center gap-1.5 bg-stone-100 text-xs text-stone-500 dark:bg-stone-900 dark:text-stone-400">
                         <Film className="size-7" />
                         <span>{item.totalCandidates ? "暂无已完成视频" : "待拍镜头"}</span>
                     </div>
                 )}
 
                 {item.adoptedCandidate ? (
-                    <span className="pointer-events-none absolute left-2 top-2 inline-flex items-center gap-1 rounded bg-emerald-600/90 px-1.5 py-0.5 text-[10px] font-medium text-white">
+                    <span className="pointer-events-none absolute left-2 top-2 inline-flex items-center gap-1 rounded bg-emerald-700/90 px-1.5 py-0.5 text-[10px] font-medium text-white">
                         <CheckCircle2 className="size-3" />
                         定稿预览
                     </span>
                 ) : null}
                 {upscale?.status === "completed" ? (
-                    <span className="pointer-events-none absolute right-2 top-2 rounded bg-purple-600/90 px-1.5 py-0.5 text-[10px] font-medium text-white">
+                    <span className="pointer-events-none absolute right-2 top-2 rounded bg-purple-700/90 px-1.5 py-0.5 text-[10px] font-medium text-white">
                         2K
                     </span>
                 ) : null}
             </div>
 
-            <div className="flex items-center justify-between gap-2 px-3.5 py-2 text-xs text-stone-500 dark:text-stone-400">
-                <span className="truncate">{item.card.profileId}</span>
+            <div className="flex items-center justify-between gap-2 px-3 py-2 text-xs text-stone-600 dark:text-stone-400">
+                <span className="truncate font-mono text-[11px]">{item.card.profileId}</span>
                 <span className="shrink-0 tabular-nums">
                     {item.activeCandidates} / {item.totalCandidates} 候选
                 </span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5 border-t border-stone-200 px-3 py-2.5 dark:border-stone-800">
-                <Button size="small" icon={<Layers className="size-3.5" />} onClick={onOpenCandidates}>
-                    候选对比
+            <div className="flex items-center gap-1 border-t border-stone-200 px-2.5 py-2 dark:border-stone-800">
+                <Button size="small" className="shrink-0 whitespace-nowrap" icon={<Layers className="size-3.5" />} onClick={onOpenCandidates}>
+                    候选
                 </Button>
 
                 <Button
                     size="small"
+                    className="shrink-0 whitespace-nowrap"
                     icon={<Wand2 className="size-3.5" />}
                     disabled={!completedTarget || upscaleBusy}
                     loading={upscaleBusy}
                     onClick={onUpscale}
                 >
-                    {upscale?.status === "completed" ? "已 2K" : "2K 超分"}
+                    {upscale?.status === "completed" ? "已 2K" : "2K"}
                 </Button>
 
-                <Button size="small" icon={<MapPin className="size-3.5" />} onClick={onLocateCanvas}>
-                    在画布定位
+                <Button size="small" className="shrink-0 whitespace-nowrap" icon={<MapPin className="size-3.5" />} onClick={onLocateCanvas}>
+                    定位
                 </Button>
 
-                <Button size="small" type="link" className="!ml-auto !px-1" icon={<ExternalLink className="size-3.5" />} onClick={onGoWorkbench}>
+                <Button
+                    size="small"
+                    type="link"
+                    className="!ml-auto shrink-0 whitespace-nowrap !px-1"
+                    icon={<ExternalLink className="size-3.5" />}
+                    onClick={onGoWorkbench}
+                >
                     精调
                 </Button>
             </div>

@@ -6,7 +6,7 @@ import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import type { AiConfig } from "@/stores/use-config-store";
 import type { ReferenceImage } from "@/types/image";
 import { dispatchEngineImage, getEngineImageJob, studioBridgeUrl, type EngineImageDispatch } from "./api";
-import { defaultParamsForSchema, extractEngineProfileId, isEngineImageModel } from "./schema-helpers";
+import { defaultParamsForSchema, extractEngineProfileId, getEngineImageJobTerminalError, isEngineImageModel } from "./schema-helpers";
 import { useEngineProfilesStore } from "./stores/use-engine-profiles-store";
 import { useStudioStore } from "./stores/use-studio-store";
 
@@ -14,7 +14,8 @@ export async function runEngineImageGeneration({ signal, ...payload }: EngineIma
     const { jobId, projectId } = await dispatchEngineImage(payload, signal);
     for (;;) {
         const job = await getEngineImageJob(jobId, projectId, signal);
-        if (job.status === "failed") throw new Error(job.error || "引擎生图失败", { cause: job.rawLog });
+        const terminalError = getEngineImageJobTerminalError(job);
+        if (terminalError) throw new Error(terminalError, { cause: job.rawLog });
         if (job.status === "done") {
             const url = job.imageUrls?.[0];
             if (!url) throw new Error("引擎任务未返回图片");

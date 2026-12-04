@@ -1,9 +1,17 @@
 import type { ProfileSchema, ProfileSlotSchema, VideoCard } from "./types";
 
 export const ENGINE_IMAGE_PREFIX = "engine:";
+export const CODEX_IMAGE_PROFILE_ID = "codex_builtin_image";
+export const CODEX_IMAGE_MODEL_ID = `${ENGINE_IMAGE_PREFIX}${CODEX_IMAGE_PROFILE_ID}`;
+export const WORKBENCH_IMAGE_DEFAULT_PRESET_KEY = "studio-image-default-preset";
+export const WORKBENCH_IMAGE_DEFAULT_PRESET_VERSION = "codex-first-v1";
 
 export function isEngineImageModel(model?: string | null): boolean {
     return Boolean(model && model.startsWith(ENGINE_IMAGE_PREFIX));
+}
+
+export function isCodexImageModel(model?: string | null): boolean {
+    return model === CODEX_IMAGE_MODEL_ID;
 }
 
 export function toEngineImageModelId(profileId: string) {
@@ -79,6 +87,44 @@ export function defaultParamsForSchema(schema?: ProfileSchema | null): Record<st
     return out;
 }
 
+export function getEngineImageJobTerminalError(job: { status?: string | null; error?: string | null }): string | null {
+    if (job.status === "submission_uncertain") {
+        return job.error || "提交结果待确认，请在远端核对任务记录，以免重复计费";
+    }
+    if (job.status === "failed") {
+        return job.error || "引擎生图失败";
+    }
+    return null;
+}
+
 export function naturalCompareShotId(a: string, b: string): number {
     return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
+}
+
+export function resolveDefaultImageModel(options: {
+    currentModel?: string;
+    hasConfiguredChannel: boolean;
+    profiles: ProfileSchema[];
+    appliedPreset?: string | null;
+}): { model: string; presetVersion: string } | null {
+    const hasCodex = options.profiles.some((p) => p.id === CODEX_IMAGE_PROFILE_ID);
+    const hasH3Image = options.profiles.some((p) => p.id === "h3_image_t2i");
+    if (options.currentModel === CODEX_IMAGE_MODEL_ID && !hasCodex) {
+        return hasH3Image
+            ? { model: toEngineImageModelId("h3_image_t2i"), presetVersion: WORKBENCH_IMAGE_DEFAULT_PRESET_VERSION }
+            : null;
+    }
+    if (options.appliedPreset === WORKBENCH_IMAGE_DEFAULT_PRESET_VERSION) {
+        return null;
+    }
+    if (options.hasConfiguredChannel && options.currentModel && !isEngineImageModel(options.currentModel)) {
+        return null;
+    }
+    if (hasCodex) {
+        return { model: CODEX_IMAGE_MODEL_ID, presetVersion: WORKBENCH_IMAGE_DEFAULT_PRESET_VERSION };
+    }
+    if (hasH3Image && (!options.currentModel || !options.hasConfiguredChannel)) {
+        return { model: toEngineImageModelId("h3_image_t2i"), presetVersion: WORKBENCH_IMAGE_DEFAULT_PRESET_VERSION };
+    }
+    return null;
 }

@@ -80,5 +80,6 @@
     "frameGrid": null,
     "fps": 24,
     "promptLanguage": "zh"
-  }
+  },
+  "enabled": false
 }

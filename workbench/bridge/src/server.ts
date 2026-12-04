@@ -44,6 +44,11 @@ import {
     upscaleCandidate,
 } from "./cards.ts";
 import { readLastLocation, writeLastLocation } from "./config.ts";
+import {
+    buildCodexImageProfile,
+    CODEX_IMAGE_PROFILE_ID,
+    detectCodexImageAvailability,
+} from "./codex-image.ts";
 import { createEngineClient, defaultEngineUrl, EngineClientError } from "./engine-client.ts";
 import { createEventBus } from "./events.ts";
 import { dispatchImage, getImageJob, resolveCachedImage, type ImageDispatch } from "./image-dispatch.ts";
@@ -72,6 +77,7 @@ export type BridgeServerOptions = {
     engineUrl?: string;
     port?: number;
     host?: string;
+    codexEnv?: NodeJS.ProcessEnv;
 };
 
 function setCorsHeaders(res: ServerResponse): void {
@@ -185,6 +191,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
                 activeProject: cfg.active_project ?? null,
                 engineUrl,
                 engineHealthy: health.healthy,
+                codexImageAvailable: detectCodexImageAvailability({ env: options.codexEnv }).available,
             };
             sendJson(res, 200, payload);
             return;
@@ -227,7 +234,13 @@ export function createBridgeServer(options: BridgeServerOptions) {
         }
 
         if (method === "POST" && pathname === "/api/engine/image-dispatch") {
-            sendJson(res, 202, await dispatchImage(studioRoot, engineClient, await readJsonBody<ImageDispatch>(req)));
+            sendJson(
+                res,
+                202,
+                await dispatchImage(studioRoot, engineClient, await readJsonBody<ImageDispatch>(req), {
+                    codexEnv: options.codexEnv,
+                }),
+            );
             return;
         }
 
@@ -242,27 +255,37 @@ export function createBridgeServer(options: BridgeServerOptions) {
             return;
         }
 
-        // GET /api/engine/profiles
-        if (method === "GET" && pathname === "/api/engine/profiles") {
-            const refresh = query.get("refresh") === "1" || query.get("refresh") === "true";
+        // GET /api/engine/profiles & POST /api/engine/profiles/reload
+        if (
+            (method === "GET" && pathname === "/api/engine/profiles") ||
+            (method === "POST" && pathname === "/api/engine/profiles/reload")
+        ) {
+            const refresh =
+                method === "POST" || query.get("refresh") === "1" || query.get("refresh") === "true";
+            const codex = detectCodexImageAvailability({ refresh, env: options.codexEnv });
+            let engineHealthy = false;
+            let engineError: string | undefined;
+            let engineProfiles: Awaited<ReturnType<typeof engineClient.getProfiles>> = [];
             try {
-                const profiles = await engineClient.getProfiles(refresh);
-                sendJson(res, 200, { ok: true, engineHealthy: true, profiles });
+                engineProfiles = await engineClient.getProfiles(refresh);
+                engineHealthy = true;
             } catch (err) {
-                sendJson(res, 200, {
-                    ok: false,
-                    engineHealthy: false,
-                    error: err instanceof Error ? err.message : String(err),
-                    profiles: [],
-                });
+                engineError = err instanceof Error ? err.message : String(err);
             }
-            return;
-        }
-
-        // POST /api/engine/profiles/reload
-        if (method === "POST" && pathname === "/api/engine/profiles/reload") {
-            const profiles = await engineClient.getProfiles(true);
-            sendJson(res, 200, { ok: true, profiles });
+            const filtered = engineProfiles.filter((item) => item.id !== CODEX_IMAGE_PROFILE_ID);
+            const profiles = codex.available ? [buildCodexImageProfile(), ...filtered] : filtered;
+            const fallbackImage = filtered.find((p) => p.id === "h3_image_t2i");
+            const defaultImageProfileId = codex.available
+                ? CODEX_IMAGE_PROFILE_ID
+                : (fallbackImage?.id ?? null);
+            sendJson(res, 200, {
+                ok: engineHealthy || codex.available,
+                engineHealthy,
+                codexImageAvailable: codex.available,
+                defaultImageProfileId,
+                profiles,
+                ...(engineError ? { error: engineError } : {}),
+            });
             return;
         }
 

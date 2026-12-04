@@ -99,5 +99,6 @@
     "frameGrid": null,
     "fps": 24,
     "promptLanguage": "en"
-  }
+  },
+  "enabled": false
 }

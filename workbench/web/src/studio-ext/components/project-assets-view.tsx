@@ -1,6 +1,26 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Alert, App, Button, Card, Drawer, Empty, Image, Input, Modal, Select, Space, Spin, Tag, Tree, Typography, type TreeDataNode } from "antd";
-import { Copy, FileText, FolderTree, Music, RefreshCw, Replace, Search, Send, Trash2, Upload, Video } from "lucide-react";
+import {
+    Alert,
+    App,
+    Button,
+    Card,
+    Drawer,
+    Dropdown,
+    Empty,
+    Image,
+    Input,
+    Modal,
+    Segmented,
+    Select,
+    Space,
+    Spin,
+    Tag,
+    Tree,
+    Typography,
+    type MenuProps,
+    type TreeDataNode,
+} from "antd";
+import { Copy, FileText, FolderTree, LoaderCircle, MoreHorizontal, Music, RefreshCw, Replace, Search, Send, Trash2, Upload, Video } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 
 import { useCopyText } from "@/hooks/use-copy-text";
@@ -8,7 +28,7 @@ import { formatBytes } from "@/lib/image-utils";
 import { cn } from "@/lib/utils";
 import { projectFileUrl } from "../api";
 import { useProjectAssetsStore } from "../stores/use-project-assets-store";
-import { selectActiveProject, useStudioStore } from "../stores/use-studio-store";
+import { useStudioStore } from "../stores/use-studio-store";
 import type { AssetKind, AssetTreeNode, ProjectAsset } from "../types";
 
 const KIND_FILTERS: Array<{ value: "all" | AssetKind; label: string }> = [
@@ -64,7 +84,14 @@ function matchesFolder(asset: ProjectAsset, folder: string): boolean {
     );
 }
 
-export function ProjectAssetsView() {
+export type AssetsScope = "project" | "global";
+
+type ProjectAssetsViewProps = {
+    scope?: AssetsScope;
+    onScopeChange?: (scope: AssetsScope) => void;
+};
+
+export function ProjectAssetsView({ scope = "project", onScopeChange }: ProjectAssetsViewProps) {
     const { message } = App.useApp();
     const navigate = useNavigate();
     const copyText = useCopyText();
@@ -76,7 +103,6 @@ export function ProjectAssetsView() {
     const initialized = useStudioStore((s) => s.initialized);
     const bridgeOnline = useStudioStore((s) => s.bridgeOnline);
     const activeProjectId = useStudioStore((s) => s.activeProjectId);
-    const activeProject = useStudioStore(selectActiveProject);
     const initStudio = useStudioStore((s) => s.init);
     const refreshStudio = useStudioStore((s) => s.refresh);
 
@@ -260,6 +286,15 @@ export function ProjectAssetsView() {
         navigate("/canvas");
     };
 
+    if (!initialized) {
+        return (
+            <div className="flex min-h-[280px] flex-col items-center justify-center gap-2 text-sm text-stone-600 dark:text-stone-300">
+                <LoaderCircle className="size-5 animate-spin" />
+                <span>连接检测中…</span>
+            </div>
+        );
+    }
+
     if (!bridgeOnline) {
         return (
             <div className="mx-auto max-w-4xl py-8">
@@ -267,11 +302,18 @@ export function ProjectAssetsView() {
                     type="warning"
                     showIcon
                     message="Studio Bridge 未连接"
-                    description="当前无法访问本地项目磁盘资产库。请启动 Studio Bridge 后重试，或切换至顶部「全局公共」查看浏览器本地资产。"
+                    description="当前无法访问本地项目磁盘资产库。请启动 Studio Bridge 后重试，或切换至「全局公共」查看浏览器本地资产。"
                     action={
-                        <Button size="small" onClick={() => void refreshStudio()}>
-                            重新检测
-                        </Button>
+                        <Space>
+                            {onScopeChange ? (
+                                <Button size="small" onClick={() => onScopeChange("global")}>
+                                    切换到全局公共
+                                </Button>
+                            ) : null}
+                            <Button size="small" type="primary" onClick={() => void refreshStudio()}>
+                                重新检测
+                            </Button>
+                        </Space>
                     }
                 />
             </div>
@@ -285,67 +327,32 @@ export function ProjectAssetsView() {
                 description="尚未选择当前项目，请先在项目管理页激活或新建项目"
                 className="py-20"
             >
-                <Button type="primary" onClick={() => navigate("/projects")}>
-                    前往项目管理
-                </Button>
+                <Space>
+                    {onScopeChange ? (
+                        <Button onClick={() => onScopeChange("global")}>查看全局公共资产</Button>
+                    ) : null}
+                    <Button type="primary" onClick={() => navigate("/projects")}>
+                        前往项目管理
+                    </Button>
+                </Space>
             </Empty>
         );
     }
 
     return (
         <div className="mx-auto flex max-w-[1680px] flex-col gap-5">
-            <div className="flex flex-col gap-3 rounded-xl border border-stone-200/80 bg-background/70 p-4 dark:border-stone-800">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex flex-wrap items-center gap-2">
-                        <Tag color="success" className="m-0">
-                            当前项目：{activeProject?.title || activeProjectId}
-                        </Tag>
-                        <Typography.Text type="secondary" className="font-mono text-xs">
-                            {activeProjectId}
-                        </Typography.Text>
-                        {selectedFolder ? (
-                            <Tag closable onClose={() => setSelectedFolder("")} className="m-0">
-                                目录：{selectedFolder}
-                            </Tag>
-                        ) : null}
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2">
-                        <Select
-                            className="w-52"
-                            value={uploadDir}
-                            options={uploadDirOptions}
-                            onChange={setUploadDir}
-                            placeholder="上传目标目录"
-                        />
-                        <Button
-                            type="primary"
-                            icon={<Upload className="size-4" />}
-                            loading={uploading}
-                            onClick={() => uploadInputRef.current?.click()}
-                        >
-                            上传资产
-                        </Button>
-                        <Button
-                            icon={<RefreshCw className="size-4" />}
-                            loading={loading}
-                            onClick={() => void loadAssets(activeProjectId)}
-                        >
-                            刷新
-                        </Button>
-                    </div>
-                </div>
-
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                    <Input.Search
+            {/* Compact unified toolbar row (no redundant project-name header bar) */}
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-stone-200/80 bg-background/85 px-4 py-3 dark:border-stone-800">
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2.5">
+                    <Input
                         allowClear
-                        className="w-full sm:max-w-md"
+                        className="w-full sm:w-64 md:w-72"
                         prefix={<Search className="size-4 text-stone-400" />}
                         placeholder="搜索文件名、路径或文本片段..."
                         value={keyword}
                         onChange={(e) => setKeyword(e.target.value)}
                     />
-                    <div className="flex flex-wrap items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1">
                         {KIND_FILTERS.map((item) => (
                             <Tag.CheckableTag
                                 key={item.value}
@@ -357,24 +364,73 @@ export function ProjectAssetsView() {
                             </Tag.CheckableTag>
                         ))}
                     </div>
+                    {selectedFolder ? (
+                        <Tag closable onClose={() => setSelectedFolder("")} className="m-0 font-mono text-xs">
+                            {selectedFolder}
+                        </Tag>
+                    ) : null}
+                </div>
+
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    <Select
+                        className="w-48"
+                        value={uploadDir}
+                        options={uploadDirOptions}
+                        onChange={setUploadDir}
+                        placeholder="上传目标目录"
+                    />
+                    <Button
+                        type="primary"
+                        icon={<Upload className="size-4" />}
+                        loading={uploading}
+                        onClick={() => uploadInputRef.current?.click()}
+                    >
+                        上传资产
+                    </Button>
+                    <Button
+                        icon={<RefreshCw className="size-4" />}
+                        loading={loading}
+                        onClick={() => void loadAssets(activeProjectId)}
+                    >
+                        刷新
+                    </Button>
                 </div>
             </div>
 
             {error ? <Alert type="error" showIcon message={error} /> : null}
 
-            <div className="grid gap-5 lg:grid-cols-[270px_minmax(0,1fr)]">
-                <aside className="rounded-xl border border-stone-200/80 bg-background/70 p-3.5 dark:border-stone-800">
-                    <div className="mb-2 flex items-center gap-1.5 px-1 text-sm font-medium text-stone-500 dark:text-stone-400">
-                        <FolderTree className="size-4" />
-                        <span>项目目录</span>
+            <div className="grid gap-5 lg:grid-cols-[260px_minmax(0,1fr)]">
+                <aside className="flex flex-col gap-3 rounded-xl border border-stone-200/80 bg-background/85 p-3.5 dark:border-stone-800">
+                    {onScopeChange ? (
+                        <div className="border-b border-stone-200/80 pb-3 dark:border-stone-800">
+                            <Segmented
+                                block
+                                size="small"
+                                value={scope}
+                                options={[
+                                    { label: "当前项目", value: "project" },
+                                    { label: "全局公共", value: "global" },
+                                ]}
+                                onChange={(value) => onScopeChange(value as AssetsScope)}
+                            />
+                        </div>
+                    ) : null}
+                    <div>
+                        <div className="mb-2 flex items-center justify-between px-1 text-xs font-medium text-stone-600 dark:text-stone-400">
+                            <span className="inline-flex items-center gap-1.5">
+                                <FolderTree className="size-3.5" />
+                                <span>项目目录</span>
+                            </span>
+                            <span className="tabular-nums text-stone-500 dark:text-stone-400">{filteredAssets.length} 项</span>
+                        </div>
+                        <Tree
+                            blockNode
+                            defaultExpandAll
+                            selectedKeys={[selectedFolder]}
+                            treeData={treeData}
+                            onSelect={handleSelectFolder}
+                        />
                     </div>
-                    <Tree
-                        blockNode
-                        defaultExpandAll
-                        selectedKeys={[selectedFolder]}
-                        treeData={treeData}
-                        onSelect={handleSelectFolder}
-                    />
                 </aside>
 
                 <section className="min-w-0">
@@ -567,6 +623,25 @@ function ProjectAssetCard({
     const fileUrl = projectFileUrl(projectId, asset.relPath, revision);
     const refCount = asset.referencedByCardIds.length;
 
+    const moreMenuItems: MenuProps["items"] = [
+        {
+            key: "replace",
+            label: "原位替换",
+            icon: <Replace className="size-3.5" />,
+            disabled: busy,
+            onClick: () => onReplace(),
+        },
+        { type: "divider" },
+        {
+            key: "delete",
+            label: "删除",
+            icon: <Trash2 className="size-3.5" />,
+            danger: true,
+            disabled: busy,
+            onClick: () => onDelete(),
+        },
+    ];
+
     return (
         <div
             data-annotatable="asset_file"
@@ -582,11 +657,28 @@ function ProjectAssetCard({
             cover={
                 <button type="button" className="block w-full cursor-pointer text-left" onClick={onPreview}>
                     {asset.kind === "image" ? (
-                        <img src={fileUrl} alt={asset.name} className="aspect-[4/3] w-full object-cover" />
+                        <img
+                            src={fileUrl}
+                            alt={asset.name}
+                            loading="lazy"
+                            decoding="async"
+                            className="aspect-[4/3] w-full object-cover"
+                        />
                     ) : asset.kind === "video" ? (
-                        <div className="relative aspect-[4/3] w-full bg-black">
-                            <video src={fileUrl} muted playsInline preload="metadata" className="h-full w-full object-cover" />
-                            <span className="absolute right-2 top-2 inline-flex items-center gap-1 rounded bg-black/60 px-1.5 py-0.5 text-[11px] text-white">
+                        <div className="relative aspect-[4/3] w-full bg-stone-950">
+                            <video
+                                src={fileUrl}
+                                muted
+                                playsInline
+                                preload="none"
+                                onMouseEnter={(e) => {
+                                    if (e.currentTarget.preload === "none") {
+                                        e.currentTarget.preload = "metadata";
+                                    }
+                                }}
+                                className="h-full w-full object-cover"
+                            />
+                            <span className="absolute right-2 top-2 inline-flex items-center gap-1 rounded bg-black/70 px-1.5 py-0.5 text-[11px] font-medium text-white">
                                 <Video className="size-3" />
                                 视频
                             </span>
@@ -598,7 +690,7 @@ function ProjectAssetCard({
                         </div>
                     ) : (
                         <div className="flex aspect-[4/3] flex-col justify-between border-b border-stone-200/70 p-4 text-stone-600 dark:border-stone-800 dark:text-stone-300">
-                            <div className="flex items-center gap-1.5 text-xs text-stone-400">
+                            <div className="flex items-center gap-1.5 text-xs text-stone-500 dark:text-stone-400">
                                 <FileText className="size-3.5" />
                                 <span>{KIND_LABELS[asset.kind]}</span>
                             </div>
@@ -610,10 +702,10 @@ function ProjectAssetCard({
                 </button>
             }
         >
-            <div className="space-y-2.5 p-4">
+            <div className="space-y-2.5 p-3.5">
                 <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                        <h3 className="truncate text-base font-semibold text-stone-950 dark:text-stone-100" title={asset.name}>
+                        <h3 className="truncate text-sm font-semibold text-stone-950 dark:text-stone-100" title={asset.name}>
                             {asset.name}
                         </h3>
                         <Typography.Text type="secondary" className="mt-0.5 block truncate font-mono text-xs" title={asset.relPath}>
@@ -623,28 +715,43 @@ function ProjectAssetCard({
                     <Tag className="m-0 shrink-0 text-xs">{KIND_LABELS[asset.kind]}</Tag>
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <Typography.Text type="secondary" className="text-xs">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                    <Typography.Text type="secondary" className="text-xs tabular-nums">
                         {formatBytes(asset.sizeBytes) || `${asset.sizeBytes} B`}
                     </Typography.Text>
-                    <Tag color={refCount > 0 ? "blue" : "default"} className="m-0 text-xs">
+                    <span
+                        className={
+                            refCount > 0
+                                ? "inline-flex items-center rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-sky-900 dark:border-sky-800/80 dark:bg-sky-950/70 dark:text-sky-200"
+                                : "inline-flex items-center rounded border border-stone-200 bg-stone-100 px-1.5 py-0.5 text-[11px] tabular-nums text-stone-600 dark:border-stone-700 dark:bg-stone-800 dark:text-stone-300"
+                        }
+                    >
                         引用 {refCount} 张卡
-                    </Tag>
+                    </span>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                    <Button size="small" onClick={onPreview}>
-                        查看
-                    </Button>
-                    <Button size="small" icon={<Send className="size-3" />} onClick={onSendToCanvas}>
+                <div className="flex flex-nowrap items-center gap-1.5 border-t border-stone-200/80 pt-2.5 dark:border-stone-800">
+                    <Button
+                        size="small"
+                        type="primary"
+                        className="min-w-0 flex-1 whitespace-nowrap"
+                        icon={<Send className="size-3" />}
+                        onClick={onSendToCanvas}
+                    >
                         发送到画布
                     </Button>
-                    <Button size="small" loading={busy} icon={<Replace className="size-3" />} onClick={onReplace}>
-                        原位替换
+                    <Button size="small" className="shrink-0 whitespace-nowrap" onClick={onPreview}>
+                        查看
                     </Button>
-                    <Button size="small" danger loading={busy} icon={<Trash2 className="size-3" />} onClick={onDelete}>
-                        删除
-                    </Button>
+                    <Dropdown menu={{ items: moreMenuItems }} trigger={["click"]} placement="bottomRight">
+                        <Button
+                            size="small"
+                            className="shrink-0"
+                            loading={busy}
+                            icon={<MoreHorizontal className="size-4" />}
+                            aria-label="更多操作"
+                        />
+                    </Dropdown>
                 </div>
             </div>
         </Card>

@@ -11,6 +11,7 @@ import copy
 import hashlib
 import json
 import math
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -47,12 +48,15 @@ def _normalize_presets(raw_presets: Any) -> dict[str, tuple[int, int]]:
     return out
 
 
-def load_profiles(profiles_dir: Path | None = None) -> dict[str, dict[str, Any]]:
+def load_profiles(profiles_dir: Path | None = None, *, include_disabled: bool | None = None) -> dict[str, dict[str, Any]]:
     """Load validated profile/template pairs from disk."""
     profiles: dict[str, dict[str, Any]] = {}
     target_dir = profiles_dir or PROFILES_DIR
     if not target_dir.is_dir():
         return profiles
+
+    if include_disabled is None:
+        include_disabled = os.environ.get("H3_SHOW_ALL_PROFILES", "").strip() == "1"
 
     for manifest_path in sorted(target_dir.glob("*.profile.json")):
         try:
@@ -60,6 +64,8 @@ def load_profiles(profiles_dir: Path | None = None) -> dict[str, dict[str, Any]]
         except Exception:
             continue
         if not isinstance(data, dict):
+            continue
+        if not include_disabled and data.get("enabled") is False:
             continue
         pid = str(data.get("id") or manifest_path.name.removesuffix(".profile.json")).strip()
         tpl = str(data.get("template") or "").strip()
@@ -284,8 +290,8 @@ def build_profile_schema(profile: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def list_profiles(profiles_dir: Path | None = None) -> list[dict[str, Any]]:
-    return [build_profile_schema(p) for p in load_profiles(profiles_dir).values()]
+def list_profiles(profiles_dir: Path | None = None, *, include_disabled: bool | None = None) -> list[dict[str, Any]]:
+    return [build_profile_schema(p) for p in load_profiles(profiles_dir, include_disabled=include_disabled).values()]
 
 
 def snap_frames(duration_sec: float | None = None, frames: int | None = None, fps: int = 24) -> tuple[int, float]:
@@ -492,7 +498,7 @@ def compile_shot(spec: dict[str, Any], profiles_dir: Path | None = None) -> dict
     warnings: list[str] = []
 
     target_dir = profiles_dir or PROFILES_DIR
-    profiles = load_profiles(target_dir)
+    profiles = load_profiles(target_dir, include_disabled=True)
 
     project_id = str(spec.get("project_id") or "").strip()
     shot_id = str(spec.get("shot_id") or "").strip()

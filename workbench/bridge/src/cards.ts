@@ -418,6 +418,8 @@ function buildShotSpec(
     if (params.height !== undefined) spec.height = params.height;
     if (params.ref_image_size !== undefined) spec.ref_image_size = params.ref_image_size;
     if (params.upscale_2k !== undefined) spec.upscale_2k = params.upscale_2k;
+    if (params.anime_strength !== undefined) spec.anime_strength = params.anime_strength;
+    if (params.wushu_strength !== undefined) spec.wushu_strength = params.wushu_strength;
     if (params.backend !== undefined) spec.backend = params.backend;
 
     return spec;
@@ -578,11 +580,15 @@ export async function syncCandidateJob(
         }
         nextCand.status = "completed";
         nextCand.completedAt = nowIso();
-    } else if (job.status === "failed") {
+    } else if (job.status === "failed" || job.status === "submission_uncertain") {
+        const fallbackMsg =
+            job.status === "submission_uncertain"
+                ? "提交结果待确认，请在远端核对任务记录，避免重复计费"
+                : "引擎任务执行失败";
         nextCand.status = "failed";
         nextCand.completedAt = nowIso();
-        nextCand.error = job.error || "引擎任务执行失败";
-        nextCand.rawLog = job.raw_log || job.log || job.error || "引擎任务执行失败";
+        nextCand.error = job.error || fallbackMsg;
+        nextCand.rawLog = job.raw_log || job.log || job.error || fallbackMsg;
     } else {
         nextCand.status = job.status === "running" ? "running" : "queued";
     }
@@ -802,7 +808,7 @@ export async function upscaleCandidate(
             input_video: inputAbs,
             output_dir: path.join(projectDir, "outputs", "workbench"),
             aspect: resolvedAspect,
-            backend: "local",
+            backend: "remote_http",
         });
         upscale = {
             status: "running",
@@ -865,10 +871,14 @@ export async function syncUpscaleJob(
         }
         nextUpscale.status = "completed";
         nextUpscale.completedAt = nowIso();
-    } else if (job.status === "failed") {
+    } else if (job.status === "failed" || job.status === "submission_uncertain") {
+        const fallbackMsg =
+            job.status === "submission_uncertain"
+                ? "2K 超分提交结果待确认，请在远端核对任务记录"
+                : "2K 超分执行失败";
         nextUpscale.status = "failed";
         nextUpscale.completedAt = nowIso();
-        nextUpscale.error = job.error || "2K 超分执行失败";
+        nextUpscale.error = job.error || fallbackMsg;
     } else {
         nextUpscale.status = job.status === "running" ? "running" : "queued";
     }

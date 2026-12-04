@@ -1,8 +1,14 @@
-import { Menu } from "lucide-react";
-import { Link, useLocation } from "react-router-dom";
+import { ChevronDown, Menu } from "lucide-react";
+import { Dropdown, type MenuProps } from "antd";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 
-import { navigationTools, type NavigationToolSlug } from "@/constant/navigation-tools";
+import {
+    navigationTools,
+    primaryNavigationTools,
+    secondaryNavigationTools,
+    type NavigationToolSlug,
+} from "@/constant/navigation-tools";
 import { AppConfigModal } from "@/components/layout/app-config-modal";
 import { MobileNavDrawer } from "@/components/layout/mobile-nav-drawer";
 import { UserStatusActions } from "@/components/layout/user-status-actions";
@@ -20,6 +26,7 @@ import { useVideoCardsStore } from "@/studio-ext/stores/use-video-cards-store";
 export function AppTopNav() {
     const { t } = useTranslation();
     const { pathname } = useLocation();
+    const navigate = useNavigate();
     const [mobileNavOpen, setMobileNavOpen] = useState(false);
     const autoConnectRef = useRef(false);
     const agentUrl = useAgentStore((state) => state.url);
@@ -36,6 +43,17 @@ export function AppTopNav() {
     const hideHeader = /^\/canvas\/[^/]+/.test(pathname);
     const slug = pathname.split("/").filter(Boolean)[0];
     const activeToolSlug = navigationTools.some((tool) => tool.slug === slug) ? (slug as NavigationToolSlug) : undefined;
+    const activeSecondaryTool = secondaryNavigationTools.find((tool) => tool.slug === activeToolSlug);
+
+    const secondaryMenuItems: MenuProps["items"] = secondaryNavigationTools.map((tool) => {
+        const Icon = tool.icon;
+        return {
+            key: tool.slug,
+            icon: <Icon className="size-4" />,
+            label: t(`navigation.${tool.slug}`),
+            onClick: () => navigate(`/${tool.slug}`),
+        };
+    });
 
     useEffect(() => {
         void initStudio();
@@ -68,10 +86,13 @@ export function AppTopNav() {
     return (
         <>
             {!hideHeader ? (
-                <header className="sticky top-0 z-20 h-16 shrink-0 border-b border-stone-200 bg-background/90 backdrop-blur-xl dark:border-stone-800">
-                    <div className="mx-auto flex h-full max-w-[1680px] items-stretch justify-between gap-5 px-6 lg:px-8">
+                <header className="sticky top-0 z-20 h-16 shrink-0 border-b border-stone-200 bg-background/92 backdrop-blur-xl dark:border-stone-800">
+                    <div className="mx-auto flex h-full max-w-[1680px] items-stretch justify-between gap-4 px-5 lg:px-8">
                         <div className="flex min-w-0 items-center">
-                            <Link to="/" className="flex h-full shrink-0 items-center gap-2 text-sm font-semibold leading-none tracking-tight text-stone-950 transition hover:text-stone-600 dark:text-stone-100 dark:hover:text-stone-300">
+                            <Link
+                                to="/"
+                                className="flex h-full shrink-0 items-center gap-2 whitespace-nowrap text-stone-950 transition hover:text-stone-600 dark:text-stone-100 dark:hover:text-stone-300"
+                            >
                                 <span
                                     className="size-5 shrink-0 bg-current"
                                     style={{
@@ -79,12 +100,12 @@ export function AppTopNav() {
                                         WebkitMask: "url(/logo.svg) center / contain no-repeat",
                                     }}
                                 />
-                                <span className="text-lg font-medium">{t("meta.title")}</span>
+                                <span className="text-[15px] font-semibold tracking-tight">{t("meta.title")}</span>
                             </Link>
 
                             <button
                                 type="button"
-                                className="ml-3 inline-flex size-8 shrink-0 items-center justify-center text-stone-600 transition hover:text-stone-950 md:hidden dark:text-stone-300 dark:hover:text-white"
+                                className="ml-3 inline-flex size-8 shrink-0 items-center justify-center rounded-md text-stone-600 transition hover:bg-stone-100 hover:text-stone-950 md:hidden dark:text-stone-300 dark:hover:bg-stone-800 dark:hover:text-white"
                                 onClick={() => setMobileNavOpen(true)}
                                 aria-label={t("topNav.openMenu")}
                                 title={t("topNav.menu")}
@@ -92,8 +113,8 @@ export function AppTopNav() {
                                 <Menu className="size-5" />
                             </button>
 
-                            <nav className="hide-scrollbar ml-8 hidden h-16 min-w-0 items-center gap-7 overflow-x-auto md:flex">
-                                {navigationTools.map((tool) => {
+                            <nav aria-label={t("topNav.navigation")} className="ml-6 hidden h-16 shrink-0 items-center gap-4 lg:ml-8 lg:gap-6 md:flex">
+                                {primaryNavigationTools.map((tool) => {
                                     const Icon = tool.icon;
                                     const active = tool.slug === activeToolSlug;
                                     return (
@@ -101,22 +122,44 @@ export function AppTopNav() {
                                             key={tool.slug}
                                             to={`/${tool.slug}`}
                                             className={cn(
-                                                "relative flex h-16 shrink-0 items-center gap-2 text-[15px] leading-6 transition after:absolute after:inset-x-0 after:bottom-0 after:h-px",
+                                                "relative flex h-16 shrink-0 items-center gap-1.5 whitespace-nowrap text-[14px] leading-6 transition after:absolute after:inset-x-0 after:bottom-0 after:h-[2px]",
                                                 active
                                                     ? "font-medium text-stone-950 after:bg-stone-950 dark:text-stone-100 dark:after:bg-stone-100"
                                                     : "text-stone-500 after:bg-transparent hover:text-stone-950 dark:text-stone-400 dark:hover:text-stone-100",
                                             )}
                                         >
-                                            <Icon className="size-4" />
-                                            <span className="truncate">{t(`navigation.${tool.slug}`)}</span>
+                                            <Icon className="size-4 shrink-0" />
+                                            <span>{t(`navigation.${tool.slug}`)}</span>
                                         </Link>
                                     );
                                 })}
+
+                                <Dropdown
+                                    trigger={["click"]}
+                                    placement="bottomLeft"
+                                    menu={{
+                                        items: secondaryMenuItems,
+                                        selectedKeys: activeSecondaryTool ? [activeSecondaryTool.slug] : [],
+                                    }}
+                                >
+                                    <button
+                                        type="button"
+                                        className={cn(
+                                            "relative flex h-16 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap text-[14px] leading-6 transition after:absolute after:inset-x-0 after:bottom-0 after:h-[2px]",
+                                            activeSecondaryTool
+                                                ? "font-medium text-stone-950 after:bg-stone-950 dark:text-stone-100 dark:after:bg-stone-100"
+                                                : "text-stone-500 after:bg-transparent hover:text-stone-950 dark:text-stone-400 dark:hover:text-stone-100",
+                                        )}
+                                    >
+                                        <span>{activeSecondaryTool ? t(`navigation.${activeSecondaryTool.slug}`) : t("topNav.moreTools")}</span>
+                                        <ChevronDown className="size-3.5 shrink-0 opacity-70" />
+                                    </button>
+                                </Dropdown>
                             </nav>
                         </div>
 
-                        <div className="my-auto flex h-9 min-w-0 items-center justify-end gap-2 justify-self-end whitespace-nowrap">
-                            <ProjectSwitcher />
+                        <div className="my-auto flex h-9 shrink-0 items-center justify-end gap-2 whitespace-nowrap">
+                            <ProjectSwitcher showManageButton={false} />
                             <AnnotationsBadgeButton />
                             <UserStatusActions />
                         </div>

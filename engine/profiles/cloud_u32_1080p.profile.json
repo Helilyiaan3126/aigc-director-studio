@@ -165,5 +165,6 @@
     "minFrames": 39,
     "maxFrames": 362,
     "promptLanguage": "zh"
-  }
+  },
+  "enabled": false
 }

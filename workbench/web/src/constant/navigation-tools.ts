@@ -1,6 +1,6 @@
 import { Clapperboard, FileText, FolderKanban, ImagePlus, Images, Maximize2, Settings2, Video } from "lucide-react";
 
-export const navigationTools = [
+export const primaryNavigationTools = [
     {
         slug: "projects",
         icon: FolderKanban,
@@ -18,6 +18,13 @@ export const navigationTools = [
         icon: Images,
     },
     {
+        slug: "config",
+        icon: Settings2,
+    },
+] as const;
+
+export const secondaryNavigationTools = [
+    {
         slug: "video",
         icon: Video,
     },
@@ -29,10 +36,10 @@ export const navigationTools = [
         slug: "prompts",
         icon: FileText,
     },
-    {
-        slug: "config",
-        icon: Settings2,
-    },
 ] as const;
 
+export const navigationTools = [...primaryNavigationTools, ...secondaryNavigationTools] as const;
+
+export type PrimaryNavigationToolSlug = (typeof primaryNavigationTools)[number]["slug"];
+export type SecondaryNavigationToolSlug = (typeof secondaryNavigationTools)[number]["slug"];
 export type NavigationToolSlug = (typeof navigationTools)[number]["slug"];

@@ -1,6 +1,6 @@
 {
   "id": "h3_image_edit",
-  "label": "MiniMax H3 图片编辑",
+  "label": "MiniMax H3 图片编辑 (INT8)",
   "backend": "remote_http",
   "mode": "image_edit",
   "template": "h3_image_edit.api.json",
@@ -36,7 +36,7 @@
       2048
     ]
   },
-  "summary": "MiniMax H3 Image W4A8 多参考图编辑",
+  "summary": "MiniMax H3 Image INT8 convrot 多参考图编辑",
   "slots": [
     {
       "key": "image1",
@@ -123,5 +123,6 @@
     "frameGrid": null,
     "fps": 24,
     "promptLanguage": "en"
-  }
+  },
+  "enabled": true
 }

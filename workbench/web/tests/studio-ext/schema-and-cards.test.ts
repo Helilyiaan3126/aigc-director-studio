@@ -2,18 +2,24 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
 import {
+    CODEX_IMAGE_MODEL_ID,
+    CODEX_IMAGE_PROFILE_ID,
     defaultParamsForSchema,
     ENGINE_IMAGE_PREFIX,
     extractEngineProfileId,
+    getEngineImageJobTerminalError,
     getEngineImageProfiles,
     getEngineVideoProfiles,
     getEngineWorkflowStatus,
+    isCodexImageModel,
     isEngineImageModel,
     naturalCompareShotId,
     resolveCardSlotBindings,
+    resolveDefaultImageModel,
     snapH3Frames,
     toEngineImageModelId,
     validatePromptAgainstSchema,
+    WORKBENCH_IMAGE_DEFAULT_PRESET_VERSION,
 } from "../../src/studio-ext/schema-helpers.ts";
 import type { ProfileSchema } from "../../src/studio-ext/types.ts";
 
@@ -151,5 +157,65 @@ describe("schema-helpers", () => {
         });
         assert.deepEqual(defaultParamsForSchema(schema), { aspect: "9:16", duration_sec: 8 });
         assert.deepEqual(["S10", "S02", "S1", "S20", "S03"].sort(naturalCompareShotId), ["S1", "S02", "S03", "S10", "S20"]);
+    });
+
+    it("treats failed and submission_uncertain image jobs as terminal errors", () => {
+        assert.equal(getEngineImageJobTerminalError({ status: "running" }), null);
+        assert.equal(getEngineImageJobTerminalError({ status: "done" }), null);
+        assert.match(getEngineImageJobTerminalError({ status: "failed" }) || "", /失败/);
+        assert.match(getEngineImageJobTerminalError({ status: "submission_uncertain" }) || "", /待确认/);
+        assert.equal(getEngineImageJobTerminalError({ status: "submission_uncertain", error: "自定义错误" }), "自定义错误");
+    });
+
+    it("prefers Codex built-in image generation by default while respecting explicit choices and fallbacks", () => {
+        const codexProfile = makeProfile({ id: CODEX_IMAGE_PROFILE_ID, kind: "image", mode: "t2i" });
+        const h3Profile = makeProfile({ id: "h3_image_t2i", kind: "image", mode: "t2i" });
+
+        assert.equal(isCodexImageModel(CODEX_IMAGE_MODEL_ID), true);
+        assert.equal(isCodexImageModel("engine:h3_image_t2i"), false);
+
+        // Picks Codex first when available and no third-party channel is configured
+        assert.deepEqual(
+            resolveDefaultImageModel({
+                currentModel: "default::gpt-image-2",
+                hasConfiguredChannel: false,
+                profiles: [codexProfile, h3Profile],
+                appliedPreset: null,
+            }),
+            { model: CODEX_IMAGE_MODEL_ID, presetVersion: WORKBENCH_IMAGE_DEFAULT_PRESET_VERSION },
+        );
+
+        // Respects explicit user override after Codex-first preset was already applied
+        assert.equal(
+            resolveDefaultImageModel({
+                currentModel: "engine:h3_image_t2i",
+                hasConfiguredChannel: false,
+                profiles: [codexProfile, h3Profile],
+                appliedPreset: WORKBENCH_IMAGE_DEFAULT_PRESET_VERSION,
+            }),
+            null,
+        );
+
+        // Falls back to h3_image_t2i if Codex becomes unavailable while bound to Codex
+        assert.deepEqual(
+            resolveDefaultImageModel({
+                currentModel: CODEX_IMAGE_MODEL_ID,
+                hasConfiguredChannel: false,
+                profiles: [h3Profile],
+                appliedPreset: WORKBENCH_IMAGE_DEFAULT_PRESET_VERSION,
+            }),
+            { model: "engine:h3_image_t2i", presetVersion: WORKBENCH_IMAGE_DEFAULT_PRESET_VERSION },
+        );
+
+        // Does not hijack an already-configured third-party image channel
+        assert.equal(
+            resolveDefaultImageModel({
+                currentModel: "custom::my-image-model",
+                hasConfiguredChannel: true,
+                profiles: [codexProfile, h3Profile],
+                appliedPreset: null,
+            }),
+            null,
+        );
     });
 });

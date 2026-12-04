@@ -18,3 +18,8 @@
 ## 4. 部署与更新
 - 首次部署、微信凭据注入、MCP 接驳和无损更新一律按 [docs/AGENT_DEPLOY_GUIDE.md](docs/AGENT_DEPLOY_GUIDE.md) 执行。
 - 更新前确认 `http://127.0.0.1:8199/api/jobs` 无运行中任务，绝不中途强杀出片进程。
+
+## 5. 生图优先策略（Codex 优先，绝不空占云端显卡）
+- 只要当前运行环境为 Codex 或本机检测到 Codex CLI（`codex_image` / `codex_builtin_image` 可用），**所有静态生图、参考改图与局部重绘一律默认走 Codex 内置生图，绝不占用云端 AutoDL 显卡**；云端 GPU 默认仅承接视频生成（`cobijada_480p` / `local_cobijada_768p` / `fl2va_8step`）与 2K 超分（`relayvsr_2k`）。
+- 仅在以下两种情况回退到云端 `h3_image_t2i` / `h3_image_edit`：（1）本机未安装或未登录 Codex CLI / 内置生图不可用；（2）用户在当前轮次显式指定改用云端 `H3 Image`。
+- 画布侧预设 `studio-image-default-preset` (`codex-first-v1`) 与 Bridge 接口 `/api/engine/profiles` 会自动把 `Codex 内置生图（默认 · 免云端显卡）` 设为首位；若由外部 Codex 对话直接调内置 `image_generation` 生图，须将成片存入 `STUDIO_ROOT/projects/<projectId>/assets/generated/<filename>.png`，并通过 `workbench_apply_canvas_ops` (`nodeType: "image"`, `metadata.studioAssetRelPath`) 回写无限画布。

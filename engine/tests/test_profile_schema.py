@@ -152,10 +152,23 @@ class ProfileSchemaTests(unittest.TestCase):
             return exc.code, dict(exc.headers.items()), parsed
 
     def test_builtin_profiles_schema_completeness_and_backward_compat(self) -> None:
-        profiles = compiler.list_profiles(self._orig_profiles_dir)
+        enabled_profiles = compiler.list_profiles(self._orig_profiles_dir)
+        self.assertEqual(
+            {p["id"] for p in enabled_profiles},
+            {
+                "cobijada_480p",
+                "local_cobijada_768p",
+                "fl2va_8step",
+                "relayvsr_2k",
+                "h3_image_t2i",
+                "h3_image_edit",
+            },
+        )
+        profiles = compiler.list_profiles(self._orig_profiles_dir, include_disabled=True)
         by_id = {p["id"]: p for p in profiles}
 
         expected_ids = {
+            "cobijada_480p",
             "local_cobijada_768p",
             "cloud_u32_1080p",
             "local_u32_1080p",
@@ -241,6 +254,43 @@ class ProfileSchemaTests(unittest.TestCase):
         self.assertFalse(combat["uses_speed_slider"])
         self.assertEqual(combat["hints"]["forbiddenPhrases"], [])
         self.assertEqual(len(combat["slots"]), 9)
+
+        cobi480 = by_id["cobijada_480p"]
+        self.assertEqual(cobi480["presets"], {"16:9": "864x480", "9:16": "480x864", "1:1": "640x640"})
+        self.assertFalse(cobi480["default_upscale_2k"])
+        self.assertIn("upscale_2k", {pm["key"] for pm in cobi480["params"]})
+        self.assertIn("慢动作", cobi480["hints"]["forbiddenPhrases"])
+
+    def test_cobijada_480p_and_h3_image_int8_alignment(self) -> None:
+        first = str(self._make_dummy_png("ref480.png"))
+        cobi_profiles = compiler.load_profiles(self._orig_profiles_dir)
+        self.assertEqual(
+            compiler.resolve_dimensions(cobi_profiles["cobijada_480p"], aspect="16:9"),
+            (864, 480),
+        )
+        self.assertEqual(
+            compiler.resolve_dimensions(cobi_profiles["cobijada_480p"], aspect="9:16"),
+            (480, 864),
+        )
+        self.assertEqual(
+            compiler.resolve_dimensions(cobi_profiles["cobijada_480p"], aspect="1:1"),
+            (640, 640),
+        )
+
+        shot_480 = self._compile_profile("cobijada_480p", refs={"image1": first}, aspect="9:16", upscale_2k=True)
+        self.assertEqual((shot_480["width"], shot_480["height"]), (480, 864))
+        self.assertIn("relay_14", shot_480["graph"])
+        self.assertEqual(shot_480["graph"]["relay_12"]["inputs"]["width"], 1440)
+        self.assertEqual(shot_480["graph"]["relay_12"]["inputs"]["height"], 2560)
+
+        with self.assertRaisesRegex(compiler.CompileError, "慢动作"):
+            self._compile_profile("cobijada_480p", refs={"image1": first}, prompt_zh="慢动作走过巷口")
+
+        for pid, refs in (("h3_image_t2i", {}), ("h3_image_edit", {"image1": first})):
+            with self.subTest(profile=pid):
+                g = self._compile_profile(pid, refs=refs)["graph"]
+                self.assertEqual(g["29"]["inputs"]["unet_name"], "minimax_h3_image_pruned_int8_convrot.safetensors")
+                self.assertEqual(g["30"]["inputs"]["clip_name"], "qwen3vl_32b_minimax_h3_int8_convrot.safetensors")
 
     def test_build_profile_schema_derives_defaults(self) -> None:
         minimal_t2v = {
@@ -448,7 +498,7 @@ class ProfileSchemaTests(unittest.TestCase):
         self._copy_builtin_profiles_to_tmp()
         first = str(self._make_dummy_png("first.png"))
         second = str(self._make_dummy_png("second.png"))
-        schema_by_id = {p["id"]: p for p in compiler.list_profiles()}
+        schema_by_id = {p["id"]: p for p in compiler.list_profiles(include_disabled=True)}
         cases = [
             ("h3_image_t2i", "t2i", {}, "9", "32", "prompt", "38", "seed", (2048, 2048)),
             ("h3_image_edit", "image_edit", {"refs": {"image1": first, "image2": second}},

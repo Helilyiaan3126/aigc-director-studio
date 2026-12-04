@@ -35,9 +35,15 @@ node scripts/workbench-cli.mjs resolve <projectId> <annotationId> "已按批注�
 
 ---
 
-## 2. 引擎 16 套 Profile 选型参考（均支持纯 HTTP 远程固化模式）
+## 2. 生图路由与引擎 Profile 选型参考
 
-好友版默认执行模式为 `remote_http`，由本地引擎（`:8199`）把工作流发往维护者提供的 AutoDL 远程 ComfyUI 6006 地址。
+- **生图优先策略（Codex 默认优先）**：只要本机可用 Codex（Bridge 返回 `codex_builtin_image`），画布节点与生图工作台默认选中 **Codex 内置生图（免占云端显卡）**；仅在无 Codex 或显式切换时回退云端 `h3_image_t2i` / `h3_image_edit`。
+- **云端首期默认启用（6 套主力，其余默认折叠，`H3_SHOW_ALL_PROFILES=1` 可展开全部 17 套）**：
+  - 视频主力：`cobijada_480p`（480P 极速试片）、`local_cobijada_768p`（768P 主力）、`fl2va_8step`（首/首尾帧锁定）
+  - 2K 超分：`relayvsr_2k`（16:9 横屏视频超分）
+  - 云端备用生图：`h3_image_t2i`（H3 Image INT8 文生图）、`h3_image_edit`（H3 Image INT8 编辑）
+
+以下为仓库完整 Profile 目录参考（`remote_http` 纯 HTTP 远程固化模式）：
 
 ### 视频工作流（7 套）
 | Profile ID | 模式 | 适用场景 | 注意事项 |

@@ -106,5 +106,6 @@
     "promptNotes": [
       "提示词首行使用 2danime。wushu_strength 设为 0 可跳过武术动作 LoRA。"
     ]
-  }
+  },
+  "enabled": false
 }

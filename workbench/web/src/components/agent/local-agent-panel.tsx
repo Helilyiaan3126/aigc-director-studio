@@ -22,6 +22,8 @@ import { useAgentStore, type AgentAttachment, type AgentBootstrapStatus, type Ag
 import { type CanvasAgentOp, type CanvasAgentSnapshot } from "@/lib/canvas/canvas-agent-ops";
 import { isSiteTool, runSiteTool } from "@/lib/agent/agent-site-tools";
 import { resolveAgentModelSelection, WORKBENCH_AGENT_PRESET_KEY } from "@/studio-ext/agent-defaults";
+import { useProjectAssetsStore } from "@/studio-ext/stores/use-project-assets-store";
+import { useStudioStore } from "@/studio-ext/stores/use-studio-store";
 import { acknowledgeCodexHistory, activateAgentClient, AgentApiError, discoverAgentConfig, fetchAgentJson, interruptCodexTurn, postCodexApproval, postState, postToolResult } from "@/services/api/canvas-agent";
 import { AgentChatTimeline, AgentTaskProgress, AgentUsageBar } from "./agent-chat";
 import { AgentChatComposer } from "./agent-chat-composer";
@@ -1261,11 +1263,32 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         if (!event.replayed && event.type === "item.completed" && event.item?.type === "image_generation" && event.item.id && event.sourceClientId === clientIdRef.current) {
             const generated = await importGeneratedImages(endpoint, token, event.item);
             if (generated.length) {
+                const { bridgeOnline, activeProjectId } = useStudioStore.getState();
+                const projectAssets = new Map<number, { studioAssetRelPath: string; studioProjectId: string }>();
+                if (bridgeOnline && activeProjectId) {
+                    await Promise.all(
+                        generated.map(async (image, index) => {
+                            try {
+                                const ext = (image.blob.type.split("/")[1] || "png").replace("jpeg", "jpg");
+                                const uploaded = await useProjectAssetsStore
+                                    .getState()
+                                    .uploadAsset(activeProjectId, "assets/generated", `codex-${Date.now()}-${index + 1}.${ext}`, image.blob);
+                                projectAssets.set(index, {
+                                    studioAssetRelPath: uploaded.relPath,
+                                    studioProjectId: activeProjectId,
+                                });
+                            } catch {
+                                // Best-effort project persistence; localforage image node remains intact on failure.
+                            }
+                        }),
+                    );
+                }
                 const context = canvasContextRef.current;
                 if (context) {
                     const right = Math.max(0, ...context.snapshot.nodes.map((node) => node.position.x + node.width)) + 80;
                     const ops = generated.map<CanvasAgentOp>((image, index) => {
                         const size = fitNodeSize(image.upload.width, image.upload.height);
+                        const assetMeta = projectAssets.get(index);
                         return {
                             type: "add_node",
                             id: `image-${createId()}`,
@@ -1273,7 +1296,10 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                             title: image.name,
                             position: { x: right + index * 40, y: index * 40 },
                             ...size,
-                            metadata: imageMetadata(image.upload),
+                            metadata: {
+                                ...imageMetadata(image.upload),
+                                ...(assetMeta || {}),
+                            },
                         };
                     });
                     const result = context.applyOps(ops);
@@ -1577,15 +1603,16 @@ async function importGeneratedImages(endpoint: string, token: string, item: Agen
             const blob = await response.blob();
             const upload = await uploadImage(blob);
             const dataUrl = await readDataUrl(blob);
-            const name = source.startsWith("/") ? source.split("/").at(-1) || rt("generatedImageName", { index: index + 1 }) : rt("generatedImageName", { index: index + 1 });
-            return { upload, name, attachment: { id: createId(), name, type: blob.type || upload.mimeType, size: blob.size, width: upload.width, height: upload.height, url: upload.url, dataUrl } };
+            const isLocalPath = source.startsWith("/") || /^[A-Za-z]:[\\/]/.test(source);
+            const name = (isLocalPath ? source.split(/[\\/]/).at(-1) : undefined) || rt("generatedImageName", { index: index + 1 });
+            return { blob, upload, name, attachment: { id: createId(), name, type: blob.type || upload.mimeType, size: blob.size, width: upload.width, height: upload.height, url: upload.url, dataUrl } };
         }),
     );
 }
 
 function generatedImageSources(value: unknown, result = new Set<string>()) {
     if (typeof value === "string") {
-        if (value.startsWith("data:image/") || (/^\/.+\.(?:avif|gif|jpe?g|png|webp)$/i.test(value) && !value.includes("\n"))) result.add(value);
+        if (value.startsWith("data:image/") || ((/^\/.+\.(?:avif|gif|jpe?g|png|webp)$/i.test(value) || /^[A-Za-z]:[\\/].+\.(?:avif|gif|jpe?g|png|webp)$/i.test(value)) && !value.includes("\n"))) result.add(value);
         return result;
     }
     if (Array.isArray(value)) value.forEach((item) => generatedImageSources(item, result));

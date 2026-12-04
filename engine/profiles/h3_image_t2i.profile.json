@@ -1,6 +1,6 @@
 {
   "id": "h3_image_t2i",
-  "label": "MiniMax H3 文生图",
+  "label": "MiniMax H3 文生图 (INT8)",
   "backend": "remote_http",
   "mode": "t2i",
   "template": "h3_image_t2i.api.json",
@@ -32,7 +32,7 @@
       2048
     ]
   },
-  "summary": "MiniMax H3 Image W4A8 文生图",
+  "summary": "MiniMax H3 Image INT8 convrot 文生图",
   "slots": [],
   "params": [
     {
@@ -77,5 +77,6 @@
     "frameGrid": null,
     "fps": 24,
     "promptLanguage": "en"
-  }
+  },
+  "enabled": true
 }

@@ -1,7 +1,7 @@
 import { create } from "zustand";
 
 import { studioApi } from "../api";
-import type { BridgeHealth, StudioProjectSummary } from "../types";
+import type { StudioProjectSummary } from "../types";
 import { useEngineProfilesStore } from "./use-engine-profiles-store";
 
 type StudioStore = {
@@ -21,6 +21,7 @@ type StudioStore = {
 };
 
 let pollTimer: number | null = null;
+let initPromise: Promise<void> | null = null;
 
 export const useStudioStore = create<StudioStore>((set, get) => ({
     initialized: false,
@@ -34,11 +35,19 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     error: null,
 
     init: async () => {
-        await get().refresh();
-        if (!pollTimer && typeof window !== "undefined") {
-            pollTimer = window.setInterval(() => {
-                void get().refresh();
-            }, 5000);
+        if (initPromise) return initPromise;
+        initPromise = (async () => {
+            await get().refresh();
+            if (!pollTimer && typeof window !== "undefined") {
+                pollTimer = window.setInterval(() => {
+                    void get().refresh();
+                }, 5000);
+            }
+        })();
+        try {
+            await initPromise;
+        } finally {
+            initPromise = null;
         }
     },
 
@@ -62,8 +71,16 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
                 error: null,
             });
             const profileState = useEngineProfilesStore.getState();
-            if (health.ok && health.engineHealthy) {
-                if (!profileState.loading && (!prevEngineHealthy || !profileState.engineHealthy || profileState.profiles.length === 0)) {
+            const codexAvailable = Boolean(health.codexImageAvailable);
+            if (health.ok && (health.engineHealthy || codexAvailable)) {
+                if (
+                    !profileState.loading &&
+                    (
+                        (health.engineHealthy && (!prevEngineHealthy || !profileState.engineHealthy)) ||
+                        codexAvailable !== profileState.codexImageAvailable ||
+                        profileState.profiles.length === 0
+                    )
+                ) {
                     void profileState.fetchProfiles(false);
                 }
             } else if (!health.engineHealthy) {

@@ -5,6 +5,10 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
+import {
+    CODEX_IMAGE_PROFILE_ID,
+    extractCodexImagesFromJsonl,
+} from "../src/codex-image.ts";
 import { createBridgeServer } from "../src/server.ts";
 import type {
     BridgeHealth,
@@ -320,6 +324,7 @@ describe("Studio Bridge Vertical Slice (Issues 01–07)", () => {
             studioRoot,
             port: 0,
             host: "127.0.0.1",
+            codexEnv: { ...process.env, CODEX_IMAGE_ENABLED: "false" },
         });
         const info = await bridge.start();
         bridgeUrl = info.url;
@@ -1050,5 +1055,344 @@ describe("Studio Bridge Vertical Slice (Issues 01–07)", () => {
         assert.equal(upSynced.status, 200);
         assert.equal(upSynced.data.candidate.upscale?.status, "completed");
         assert.ok(upSynced.data.candidate.upscale?.outputRelPath?.startsWith("outputs/workbench/"));
+    });
+
+    test("Forwards optional image/video params and terminates polling on submission_uncertain", async () => {
+        const imageProfile = { ...fakeEngine.state.profiles[0], id: "local_image_test", kind: "image" as const, slots: [] };
+        fakeEngine.state.profiles.push(imageProfile);
+        try {
+            const imgDispatch = await apiJson<{ jobId: string; batchId: string }>(bridgeUrl, "/api/engine/image-dispatch", {
+                method: "POST",
+                body: JSON.stringify({
+                    profileId: imageProfile.id,
+                    prompt: "角色四视图",
+                    params: { unet_model: "krea2_turbo_nvfp4.safetensors", fourview_strength: 0.75 },
+                }),
+            });
+            assert.equal(imgDispatch.status, 202);
+            const imgSpec = fakeEngine.state.batches.get(imgDispatch.data.batchId)?.spec;
+            assert.equal(imgSpec?.unet_model, "krea2_turbo_nvfp4.safetensors");
+            assert.equal(imgSpec?.fourview_strength, 0.75);
+
+            fakeEngine.state.jobs.set(imgDispatch.data.jobId, {
+                job_id: imgDispatch.data.jobId,
+                status: "submission_uncertain",
+                error: "提交结果待确认",
+            });
+            const imgUncertain = await apiJson<{ status: string; error?: string }>(
+                bridgeUrl,
+                `/api/engine/image-jobs/${imgDispatch.data.jobId}`,
+            );
+            assert.equal(imgUncertain.status, 200);
+            assert.equal(imgUncertain.data.status, "submission_uncertain");
+            assert.match(imgUncertain.data.error || "", /待确认/);
+        } finally {
+            fakeEngine.state.profiles.pop();
+        }
+
+        const vidCard = await apiJson<{ card: VideoCard }>(bridgeUrl, "/api/projects/demo-film/cards", {
+            method: "POST",
+            body: JSON.stringify({
+                id: "card_uncertain",
+                title: "参数与断线测试",
+                profileId: "fl2va_anime2d_768p",
+                promptPrimary: "武术动作测试",
+                params: { anime_strength: 0.6, wushu_strength: 0.4 },
+            }),
+        });
+        assert.equal(vidCard.status, 201);
+
+        const vidDispatch = await apiJson<{ candidate: VideoCard["candidates"][number] }>(
+            bridgeUrl,
+            "/api/projects/demo-film/cards/card_uncertain/dispatch",
+            { method: "POST", body: JSON.stringify({}) },
+        );
+        assert.equal(vidDispatch.status, 200);
+        const vidSpec = fakeEngine.state.batches.get(vidDispatch.data.candidate.engineBatchId!)?.spec;
+        assert.equal(vidSpec?.anime_strength, 0.6);
+        assert.equal(vidSpec?.wushu_strength, 0.4);
+
+        fakeEngine.state.jobs.set(vidDispatch.data.candidate.engineJobId!, {
+            job_id: vidDispatch.data.candidate.engineJobId,
+            status: "submission_uncertain",
+            error: "提交结果待确认",
+        });
+        const vidSync = await apiJson<{ candidate: VideoCard["candidates"][number] }>(
+            bridgeUrl,
+            `/api/projects/demo-film/cards/card_uncertain/candidates/${vidDispatch.data.candidate.id}/sync`,
+            { method: "POST" },
+        );
+        assert.equal(vidSync.status, 200);
+        assert.equal(vidSync.data.candidate.status, "failed");
+        assert.match(vidSync.data.candidate.error || "", /待确认/);
+
+        // Also check submission_uncertain during 2K upscale
+        const outMp4 = path.join(externalOutDir, "for_upscale.mp4");
+        await fs.writeFile(outMp4, Buffer.from("FAKE_MP4"));
+        const upCard = await apiJson<{ card: VideoCard }>(bridgeUrl, "/api/projects/demo-film/cards", {
+            method: "POST",
+            body: JSON.stringify({ id: "card_up_uncertain", title: "超分断线测试" }),
+        });
+        assert.equal(upCard.status, 201);
+        const upCandDispatch = await apiJson<{ candidate: VideoCard["candidates"][number] }>(
+            bridgeUrl,
+            "/api/projects/demo-film/cards/card_up_uncertain/dispatch",
+            { method: "POST", body: JSON.stringify({}) },
+        );
+        fakeEngine.state.jobs.set(upCandDispatch.data.candidate.engineJobId!, {
+            job_id: upCandDispatch.data.candidate.engineJobId,
+            status: "done",
+            results: [{ video_path: outMp4 }],
+        });
+        await apiJson(
+            bridgeUrl,
+            `/api/projects/demo-film/cards/card_up_uncertain/candidates/${upCandDispatch.data.candidate.id}/sync`,
+            { method: "POST" },
+        );
+        const upStart = await apiJson<{ candidate: VideoCard["candidates"][number] }>(
+            bridgeUrl,
+            `/api/projects/demo-film/cards/card_up_uncertain/candidates/${upCandDispatch.data.candidate.id}/upscale`,
+            { method: "POST", body: JSON.stringify({ aspect: "16:9" }) },
+        );
+        const upReq = fakeEngine.state.requests.filter((r) => r.path === "/api/upscale").pop();
+        assert.equal((upReq?.body as { backend?: string })?.backend, "remote_http");
+
+        fakeEngine.state.jobs.set(upStart.data.candidate.upscale!.engineJobId!, {
+            job_id: upStart.data.candidate.upscale!.engineJobId,
+            status: "submission_uncertain",
+        });
+        const upSync = await apiJson<{ candidate: VideoCard["candidates"][number] }>(
+            bridgeUrl,
+            `/api/projects/demo-film/cards/card_up_uncertain/candidates/${upCandDispatch.data.candidate.id}/upscale/sync`,
+            { method: "POST" },
+        );
+        assert.equal(upSync.status, 200);
+        assert.equal(upSync.data.candidate.upscale?.status, "failed");
+        assert.match(upSync.data.candidate.upscale?.error || "", /待确认/);
+    });
+});
+
+describe("Codex Built-in Image Provider", () => {
+    const TINY_PNG = Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+        "base64",
+    );
+
+    test("extractCodexImagesFromJsonl extracts POSIX path, Windows path, data URL, and raw base64", () => {
+        const jsonl = [
+            "not json telemetry line",
+            JSON.stringify({
+                type: "item.completed",
+                item: {
+                    id: "ig_1",
+                    type: "image_generation",
+                    status: "completed",
+                    savedPath: "C:\\temp\\codex-out\\shot_win.png",
+                },
+            }),
+            JSON.stringify({
+                type: "item.completed",
+                item: {
+                    id: "ig_2",
+                    type: "image_generation",
+                    status: "completed",
+                    saved_path: "/tmp/codex-out/shot_posix.webp",
+                },
+            }),
+            JSON.stringify({
+                type: "item.completed",
+                item: {
+                    id: "ig_3",
+                    type: "image_generation",
+                    status: "completed",
+                    result: `data:image/png;base64,${TINY_PNG.toString("base64")}`,
+                },
+            }),
+            JSON.stringify({
+                type: "item.completed",
+                item: {
+                    id: "ig_4",
+                    type: "image_generation",
+                    status: "completed",
+                    result: TINY_PNG.toString("base64"),
+                },
+            }),
+        ].join("\n");
+
+        const items = extractCodexImagesFromJsonl(jsonl);
+        assert.equal(items.length, 4);
+        assert.deepEqual(items[0], { kind: "path", path: "C:\\temp\\codex-out\\shot_win.png" });
+        assert.deepEqual(items[1], { kind: "path", path: "/tmp/codex-out/shot_posix.webp" });
+        assert.equal(items[2].kind, "bytes");
+        assert.equal(items[2].ext, "png");
+        assert.deepEqual(items[2].bytes, TINY_PNG);
+        assert.equal(items[3].kind, "bytes");
+        assert.equal(items[3].ext, "png");
+        assert.deepEqual(items[3].bytes, TINY_PNG);
+    });
+
+    test("exposes codex_builtin_image first even when H3 engine is offline and dispatches locally without hitting engine", async () => {
+        const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "studio-codex-img-"));
+        const studioRoot = path.join(tmpRoot, "studio");
+        const projDir = path.join(studioRoot, "projects", "codex-proj");
+        await fs.mkdir(path.join(projDir, "assets"), { recursive: true });
+        await fs.mkdir(path.join(projDir, ".workbench"), { recursive: true });
+        await fs.writeFile(
+            path.join(studioRoot, "studio.json"),
+            JSON.stringify({ studio_root: studioRoot, active_project: "codex-proj" }),
+        );
+        await fs.writeFile(
+            path.join(projDir, ".workbench", "project.json"),
+            JSON.stringify({ id: "codex-proj", title: "Codex Test" }),
+        );
+        await fs.writeFile(path.join(projDir, "assets", "ref1.png"), TINY_PNG);
+
+        const extOutDir = path.join(tmpRoot, "ext");
+        const fakeEngine = await startFakeEngine(extOutDir);
+
+        // Build mock Codex script (plus Windows .cmd shim on win32 so cmd.exe wrapper path is verified too)
+        const mockJs = path.join(tmpRoot, "mock-codex.mjs");
+        const capturedMetaPath = path.join(tmpRoot, "captured-codex-call.json");
+        await fs.writeFile(
+            mockJs,
+            `
+import fs from "node:fs";
+import path from "node:path";
+const stdinText = fs.readFileSync(0, "utf8");
+const args = process.argv.slice(2);
+const outPng = path.join(${JSON.stringify(tmpRoot)}, "codex-generated.png");
+fs.writeFileSync(outPng, Buffer.from(${JSON.stringify(TINY_PNG.toString("base64"))}, "base64"));
+fs.writeFileSync(${JSON.stringify(capturedMetaPath)}, JSON.stringify({ args, stdinText }));
+console.log(JSON.stringify({ type: "thread.started", thread_id: "t_mock" }));
+console.log(JSON.stringify({
+    type: "item.completed",
+    item: { id: "ig_mock", type: "image_generation", status: "completed", savedPath: outPng }
+}));
+`,
+            "utf8",
+        );
+        let codexBin = mockJs;
+        if (process.platform === "win32") {
+            const mockCmd = path.join(tmpRoot, "mock-codex.cmd");
+            await fs.writeFile(mockCmd, `@echo off\r\n"${process.execPath}" "${mockJs}" %*\r\n`, "utf8");
+            codexBin = mockCmd;
+        }
+
+        const codexEnv = {
+            ...process.env,
+            CODEX_IMAGE_ENABLED: "auto",
+            CODEX_BIN: codexBin,
+        };
+
+        // 1. Offline engine bridge still serves codex_builtin_image
+        const offlineBridge = createBridgeServer({
+            studioRoot,
+            port: 0,
+            host: "127.0.0.1",
+            engineUrl: "http://127.0.0.1:1",
+            codexEnv,
+        });
+        const offlineInfo = await offlineBridge.start();
+        try {
+            const offlineProfiles = await apiJson<{
+                ok: boolean;
+                engineHealthy: boolean;
+                codexImageAvailable: boolean;
+                defaultImageProfileId: string | null;
+                profiles: ProfileSchema[];
+            }>(offlineInfo.url, "/api/engine/profiles");
+            assert.equal(offlineProfiles.status, 200);
+            assert.equal(offlineProfiles.data.ok, true);
+            assert.equal(offlineProfiles.data.engineHealthy, false);
+            assert.equal(offlineProfiles.data.codexImageAvailable, true);
+            assert.equal(offlineProfiles.data.defaultImageProfileId, CODEX_IMAGE_PROFILE_ID);
+            assert.equal(offlineProfiles.data.profiles.length, 1);
+            assert.equal(offlineProfiles.data.profiles[0].id, CODEX_IMAGE_PROFILE_ID);
+        } finally {
+            await offlineBridge.stop();
+        }
+
+        // 2. Online engine bridge prepends codex_builtin_image first & dispatches with zero engine requests
+        const onlineBridge = createBridgeServer({
+            studioRoot,
+            port: 0,
+            host: "127.0.0.1",
+            engineUrl: fakeEngine.url,
+            codexEnv,
+        });
+        const onlineInfo = await onlineBridge.start();
+        try {
+            const health = await apiJson<BridgeHealth>(onlineInfo.url, "/api/health");
+            assert.equal(health.status, 200);
+            assert.equal(health.data.codexImageAvailable, true);
+
+            const profilesRes = await apiJson<{
+                codexImageAvailable: boolean;
+                defaultImageProfileId: string | null;
+                profiles: ProfileSchema[];
+            }>(onlineInfo.url, "/api/engine/profiles");
+            assert.equal(profilesRes.data.codexImageAvailable, true);
+            assert.equal(profilesRes.data.defaultImageProfileId, CODEX_IMAGE_PROFILE_ID);
+            assert.equal(profilesRes.data.profiles[0].id, CODEX_IMAGE_PROFILE_ID);
+            assert.equal(profilesRes.data.profiles.length, 3);
+
+            fakeEngine.state.requests.length = 0;
+            const dispatch = await apiJson<{
+                ok: boolean;
+                jobId: string;
+                projectId: string | null;
+            }>(onlineInfo.url, "/api/engine/image-dispatch", {
+                method: "POST",
+                body: JSON.stringify({
+                    profileId: CODEX_IMAGE_PROFILE_ID,
+                    prompt: "雨夜江南小院水墨插画",
+                    params: { aspect: "16:9", quality: "high" },
+                    references: [{ relPath: "assets/ref1.png" }],
+                }),
+            });
+            assert.equal(dispatch.status, 202);
+            assert.equal(dispatch.data.ok, true);
+            assert.equal(dispatch.data.projectId, "codex-proj");
+
+            let finalJob: {
+                status: string;
+                outputRelPaths?: string[];
+                imageUrls?: string[];
+                error?: string;
+            } | null = null;
+            for (let i = 0; i < 60; i += 1) {
+                const polled = await apiJson<typeof finalJob>(
+                    onlineInfo.url,
+                    `/api/engine/image-jobs/${dispatch.data.jobId}?projectId=codex-proj`,
+                );
+                assert.equal(polled.status, 200);
+                finalJob = polled.data;
+                if (finalJob?.status === "done" || finalJob?.status === "failed") break;
+                await new Promise((r) => setTimeout(r, 50));
+            }
+            assert.equal(finalJob?.status, "done", finalJob?.error);
+            assert.equal(finalJob?.outputRelPaths?.length, 1);
+            assert.ok(finalJob?.outputRelPaths?.[0].startsWith("outputs/workbench/images/codex_img_"));
+
+            const fetchedImg = await fetch(onlineInfo.url + finalJob!.imageUrls![0]);
+            assert.equal(fetchedImg.status, 200);
+            assert.deepEqual(Buffer.from(await fetchedImg.arrayBuffer()), TINY_PNG);
+
+            // Must NOT touch H3 engine / cloud GPU at all!
+            assert.equal(fakeEngine.state.requests.length, 0);
+
+            const captured = JSON.parse(await fs.readFile(capturedMetaPath, "utf8")) as {
+                args: string[];
+                stdinText: string;
+            };
+            assert.ok(captured.args.includes("image_generation"));
+            assert.ok(captured.args.includes("-i"));
+            assert.match(captured.stdinText, /雨夜江南小院水墨插画/);
+            assert.match(captured.stdinText, /16:9/);
+        } finally {
+            await onlineBridge.stop();
+            await fakeEngine.close();
+            await fs.rm(tmpRoot, { recursive: true, force: true });
+        }
     });
 });

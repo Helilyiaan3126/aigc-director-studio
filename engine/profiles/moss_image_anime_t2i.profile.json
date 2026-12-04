@@ -92,5 +92,6 @@
     "promptNotes": [
       "在提示词开头加 anime character，再描述人物和画面。"
     ]
-  }
+  },
+  "enabled": false
 }

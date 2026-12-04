@@ -185,6 +185,7 @@ export type BridgeHealth = {
     activeProject: string | null;
     engineUrl: string;
     engineHealthy: boolean;
+    codexImageAvailable?: boolean;
 };
 
 export type CanvasBridgeOp =

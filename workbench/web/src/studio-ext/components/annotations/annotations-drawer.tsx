@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
-import { App, Button, Drawer, Empty, Input, Segmented, Tag, Tooltip } from "antd";
-import { Check, Copy, LocateFixed, MessageSquareText, Pin, RotateCcw, Trash2 } from "lucide-react";
+import { App, Button, Drawer, Empty, Input, Popconfirm, Segmented, Tag, Tooltip } from "antd";
+import { Check, ChevronDown, ChevronUp, Copy, LocateFixed, MessageSquareText, Pin, RotateCcw, Trash2 } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -35,34 +35,34 @@ export function AnnotationsBadgeButton({ canvasId, showPinToggle = false }: Badg
     ).length;
 
     return (
-        <div className="inline-flex items-center gap-1">
+        <div className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap">
             {showPinToggle ? (
                 <Tooltip title={pinMode ? "退出图钉模式 (Esc)" : "进入图钉模式，左键直接批注 (C)"}>
                     <button
                         type="button"
                         onClick={() => setPinMode(!pinMode)}
-                        className="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-medium transition hover:bg-black/5 dark:hover:bg-white/10"
+                        className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs font-medium transition hover:bg-black/5 dark:hover:bg-white/10"
                         style={{
                             color: pinMode ? "#ef4444" : theme.node.text,
                             background: pinMode ? theme.toolbar.activeBg : "transparent",
                         }}
                     >
-                        <Pin className="size-3.5" />
-                        <span className="hidden sm:inline">{pinMode ? "批注中" : "图钉"}</span>
+                        <Pin className="size-3.5 shrink-0" />
+                        <span className="hidden whitespace-nowrap sm:inline">{pinMode ? "批注中" : "图钉"}</span>
                     </button>
                 </Tooltip>
             ) : null}
             <button
                 type="button"
                 onClick={() => setDrawerOpen(true)}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-xs font-medium transition hover:bg-black/5 dark:hover:bg-white/10"
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-xs font-medium transition hover:bg-black/5 dark:hover:bg-white/10"
                 style={{ color: theme.node.text }}
                 title="查看并管理批注"
             >
-                <MessageSquareText className="size-3.5" />
-                <span>待处理批注</span>
+                <MessageSquareText className="size-3.5 shrink-0" />
+                <span className="whitespace-nowrap">待处理批注</span>
                 <span
-                    className={`inline-flex min-w-5 items-center justify-center rounded-full px-1.5 py-0.5 text-[11px] font-semibold leading-none ${
+                    className={`inline-flex min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 py-0.5 text-[11px] font-semibold leading-none tabular-nums ${
                         activeCount > 0 ? "bg-red-500 text-white" : "opacity-60"
                     }`}
                 >
@@ -73,13 +73,79 @@ export function AnnotationsBadgeButton({ canvasId, showPinToggle = false }: Badg
     );
 }
 
-const STATUS_META: Record<WorkbenchAnnotation["status"], { color: string; label: string }> = {
-    pending: { color: "red", label: "待处理" },
-    in_progress: { color: "orange", label: "处理中" },
-    awaiting_review: { color: "blue", label: "待验收" },
-    rejected: { color: "magenta", label: "打回追评" },
-    resolved: { color: "green", label: "已通过" },
+const STATUS_META: Record<WorkbenchAnnotation["status"], { badgeClass: string; label: string }> = {
+    pending: {
+        badgeClass: "border-red-200 bg-red-50 text-red-800 dark:border-red-800/80 dark:bg-red-950/70 dark:text-red-200",
+        label: "待处理",
+    },
+    in_progress: {
+        badgeClass: "border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-800/80 dark:bg-amber-950/70 dark:text-amber-200",
+        label: "处理中",
+    },
+    awaiting_review: {
+        badgeClass: "border-sky-200 bg-sky-50 text-sky-900 dark:border-sky-800/80 dark:bg-sky-950/70 dark:text-sky-200",
+        label: "待验收",
+    },
+    rejected: {
+        badgeClass: "border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-800/80 dark:bg-rose-950/70 dark:text-rose-200",
+        label: "打回追评",
+    },
+    resolved: {
+        badgeClass: "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800/80 dark:bg-emerald-950/70 dark:text-emerald-200",
+        label: "已通过",
+    },
 };
+
+function isLongText(text: string): boolean {
+    if (text.length > 96) return true;
+    const lineBreaks = text.match(/\n/g)?.length ?? 0;
+    return lineBreaks >= 3;
+}
+
+function CollapsibleText({
+    text,
+    prefix,
+    className,
+    toggleClassName,
+}: {
+    text: string;
+    prefix?: string;
+    className?: string;
+    toggleClassName?: string;
+}) {
+    const [expanded, setExpanded] = useState(false);
+    const collapsible = isLongText(text);
+
+    return (
+        <div>
+            <div className={`${className || ""} whitespace-pre-wrap break-words leading-relaxed ${collapsible && !expanded ? "line-clamp-3" : ""}`}>
+                {prefix ? <span className="font-semibold">{prefix}</span> : null}
+                {text}
+            </div>
+            {collapsible ? (
+                <button
+                    type="button"
+                    onClick={() => setExpanded((prev) => !prev)}
+                    className={`mt-1 inline-flex items-center gap-0.5 text-[11px] font-medium transition hover:underline ${
+                        toggleClassName || "text-stone-600 dark:text-stone-300"
+                    }`}
+                >
+                    {expanded ? (
+                        <>
+                            <span>收起</span>
+                            <ChevronUp className="size-3" />
+                        </>
+                    ) : (
+                        <>
+                            <span>展开全文</span>
+                            <ChevronDown className="size-3" />
+                        </>
+                    )}
+                </button>
+            ) : null}
+        </div>
+    );
+}
 
 export function AnnotationsDrawer() {
     const { message } = App.useApp();
@@ -98,6 +164,23 @@ export function AnnotationsDrawer() {
     const [rejectingId, setRejectingId] = useState<string | null>(null);
     const [rejectText, setRejectText] = useState("");
 
+    const counts = useMemo(() => {
+        let active = 0;
+        let awaitingReview = 0;
+        let resolved = 0;
+        const pendingIds: string[] = [];
+        for (const item of annotations) {
+            if (item.status === "resolved") {
+                resolved += 1;
+            } else {
+                active += 1;
+                if (item.status === "awaiting_review") awaitingReview += 1;
+                if (item.status === "pending" || item.status === "rejected") pendingIds.push(item.id);
+            }
+        }
+        return { active, awaitingReview, resolved, pendingIds };
+    }, [annotations]);
+
     const filtered = useMemo(() => {
         if (filter === "active") {
             return annotations.filter((item) => item.status !== "resolved");
@@ -105,13 +188,17 @@ export function AnnotationsDrawer() {
         return annotations.filter((item) => item.status === filter);
     }, [annotations, filter]);
 
-    const pendingIds = useMemo(
-        () =>
-            annotations
-                .filter((item) => item.status === "pending" || item.status === "rejected")
-                .map((item) => item.id),
-        [annotations],
-    );
+    const copyTooltip = useMemo(() => {
+        if (counts.pendingIds.length > 0) {
+            return counts.awaitingReview > 0
+                ? `复制 ${counts.pendingIds.length} 条待处理/打回批注口令（不含 ${counts.awaitingReview} 条待验收）`
+                : `复制 ${counts.pendingIds.length} 条待处理/打回批注口令`;
+        }
+        if (counts.awaitingReview > 0) {
+            return `暂无待派发项（另有 ${counts.awaitingReview} 条待验收，请确认通过或打回）`;
+        }
+        return "暂无待处理批注";
+    }, [counts.awaitingReview, counts.pendingIds.length]);
 
     const handleLocate = (ann: WorkbenchAnnotation) => {
         setFocusedAnnotationId(ann.id);
@@ -144,19 +231,24 @@ export function AnnotationsDrawer() {
         <Drawer
             title={
                 <div className="flex items-center justify-between gap-2 pr-2">
-                    <span>工作台批注面板</span>
-                    <Button
-                        size="small"
-                        type="primary"
-                        icon={<Copy className="size-3.5" />}
-                        disabled={pendingIds.length === 0}
-                        onClick={async () => {
-                            await copyTextToClipboard(buildAnnotationDispatchCommand(pendingIds));
-                            message.success(`已复制 ${pendingIds.length} 条待处理批注派单口令`);
-                        }}
-                    >
-                        复制待办口令 ({pendingIds.length})
-                    </Button>
+                    <span className="truncate font-semibold">工作台批注</span>
+                    <Tooltip title={copyTooltip}>
+                        <span className="inline-flex shrink-0">
+                            <Button
+                                size="small"
+                                type={counts.pendingIds.length > 0 ? "primary" : "default"}
+                                icon={<Copy className="size-3.5" />}
+                                disabled={counts.pendingIds.length === 0}
+                                className="whitespace-nowrap"
+                                onClick={async () => {
+                                    await copyTextToClipboard(buildAnnotationDispatchCommand(counts.pendingIds));
+                                    message.success(`已复制 ${counts.pendingIds.length} 条待处理批注派单口令`);
+                                }}
+                            >
+                                复制待办 ({counts.pendingIds.length})
+                            </Button>
+                        </span>
+                    </Tooltip>
                 </div>
             }
             open={drawerOpen}
@@ -169,9 +261,9 @@ export function AnnotationsDrawer() {
                     value={filter}
                     onChange={(v) => setFilter(v as typeof filter)}
                     options={[
-                        { label: "全部待办", value: "active" },
-                        { label: "待验收", value: "awaiting_review" },
-                        { label: "已通过", value: "resolved" },
+                        { label: `全部未结 (${counts.active})`, value: "active" },
+                        { label: `待验收 (${counts.awaitingReview})`, value: "awaiting_review" },
+                        { label: `已通过 (${counts.resolved})`, value: "resolved" },
                     ]}
                 />
 
@@ -184,19 +276,21 @@ export function AnnotationsDrawer() {
                             return (
                                 <div key={ann.id} className="rounded-xl border border-stone-200 p-3 text-xs dark:border-stone-800">
                                     <div className="mb-1.5 flex items-center justify-between gap-2">
-                                        <div className="flex items-center gap-1.5 font-semibold">
-                                            <span>#{ann.id}</span>
-                                            <Tag color={statusMeta.color} className="!m-0">
+                                        <div className="flex shrink-0 items-center gap-1.5 font-semibold">
+                                            <span className="font-mono">#{ann.id}</span>
+                                            <span
+                                                className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${statusMeta.badgeClass}`}
+                                            >
                                                 {statusMeta.label}
-                                            </Tag>
+                                            </span>
                                             {ann.mode === "direct" ? <Tag className="!m-0">直发</Tag> : null}
                                         </div>
-                                        <span className="truncate opacity-60">
+                                        <span className="truncate text-stone-500 dark:text-stone-400">
                                             {describeAnnotationAnchor(ann.anchor)}
                                         </span>
                                     </div>
 
-                                    <div className="whitespace-pre-wrap leading-relaxed">{ann.content}</div>
+                                    <CollapsibleText text={ann.content} className="text-stone-800 dark:text-stone-200" />
 
                                     {activeProjectId && (ann.crops?.overviewRelPath || ann.crops?.cropRelPath) ? (
                                         <div className="mt-2 grid grid-cols-2 gap-2">
@@ -204,6 +298,7 @@ export function AnnotationsDrawer() {
                                                 <img
                                                     src={studioApi.annotationCropUrl(activeProjectId, ann.crops.overviewRelPath)}
                                                     alt="红框总览"
+                                                    loading="lazy"
                                                     className="h-24 w-full rounded-lg border object-cover"
                                                 />
                                             ) : null}
@@ -211,6 +306,7 @@ export function AnnotationsDrawer() {
                                                 <img
                                                     src={studioApi.annotationCropUrl(activeProjectId, ann.crops.cropRelPath)}
                                                     alt="局部放大"
+                                                    loading="lazy"
                                                     className="h-24 w-full rounded-lg border object-cover"
                                                 />
                                             ) : null}
@@ -218,8 +314,12 @@ export function AnnotationsDrawer() {
                                     ) : null}
 
                                     {ann.agentSummary ? (
-                                        <div className="mt-2 rounded-lg bg-blue-500/10 p-2 text-[11px] text-blue-600 dark:text-blue-400">
-                                            Agent：{ann.agentSummary}
+                                        <div className="mt-2 rounded-lg border border-sky-200/80 bg-sky-50/70 p-2 text-[11px] text-sky-950 dark:border-sky-800/60 dark:bg-sky-950/50 dark:text-sky-200">
+                                            <CollapsibleText
+                                                prefix="Agent："
+                                                text={ann.agentSummary}
+                                                toggleClassName="text-sky-800 dark:text-sky-300"
+                                            />
                                         </div>
                                     ) : null}
 
@@ -257,7 +357,7 @@ export function AnnotationsDrawer() {
                                             </div>
                                         </div>
                                     ) : (
-                                        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1.5">
+                                        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1.5 border-t border-stone-200/70 pt-2 dark:border-stone-800">
                                             <div className="flex flex-wrap items-center gap-1">
                                                 <Button
                                                     size="small"
@@ -303,16 +403,26 @@ export function AnnotationsDrawer() {
                                                 )}
                                             </div>
                                             {activeProjectId ? (
-                                                <Button
-                                                    size="small"
-                                                    type="text"
-                                                    danger
-                                                    icon={<Trash2 className="size-3" />}
-                                                    onClick={async () => {
+                                                <Popconfirm
+                                                    title={`确认删除批注 #${ann.id}？`}
+                                                    description="删除后无法恢复。"
+                                                    okText="删除"
+                                                    cancelText="取消"
+                                                    okButtonProps={{ danger: true }}
+                                                    onConfirm={async () => {
                                                         await deleteAnnotation(activeProjectId, ann.id);
                                                         message.success(`已删除 #${ann.id}`);
                                                     }}
-                                                />
+                                                >
+                                                    <Button
+                                                        size="small"
+                                                        type="text"
+                                                        danger
+                                                        aria-label="删除批注"
+                                                        title="删除批注"
+                                                        icon={<Trash2 className="size-3.5" />}
+                                                    />
+                                                </Popconfirm>
                                             ) : null}
                                         </div>
                                     )}

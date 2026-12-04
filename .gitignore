@@ -27,6 +27,7 @@ node_modules/
 workbench/web/dist/
 workbench/canvas-agent/dist/
 .pnpm-store/
+*.tsbuildinfo
 
 # Large release zips (uploaded as GitHub Release assets, not tracked in Git)
 release-artifacts/

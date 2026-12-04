@@ -41,6 +41,13 @@ export type CanvasDeletedProject = {
     deletedAt: string;
 };
 
+export type DeleteCanvasProjectsResult = {
+    ok: boolean;
+    deletedIds: string[];
+    failedIds: string[];
+    error?: string;
+};
+
 type CanvasStore = {
     hydrated: boolean;
     studioProjectId: string | null;
@@ -52,7 +59,7 @@ type CanvasStore = {
     importProject: (project: Partial<CanvasProject>) => string;
     openProject: (id: string) => CanvasProject | null;
     renameProject: (id: string, title: string) => void;
-    deleteProjects: (ids: string[]) => void;
+    deleteProjects: (ids: string[]) => Promise<DeleteCanvasProjectsResult>;
     replaceProjects: (projects: CanvasProject[], deletedProjects?: CanvasDeletedProject[]) => void;
     applyRemoteCanvas: (canvas: CanvasProject) => void;
     updateCanvasRevision: (id: string, revision: number) => void;
@@ -274,25 +281,58 @@ export const useCanvasStore = create<CanvasStore>()(
                     debouncedSaveCanvasToBridge(studioProjectId, updated);
                 }
             },
-            deleteProjects: (ids) => {
-                const studioProjectId = get().studioProjectId;
-                if (studioProjectId) {
-                    ids.forEach((id) => cancelCanvasSave(studioProjectId, id));
+            deleteProjects: async (ids) => {
+                const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
+                if (uniqueIds.length === 0) {
+                    return { ok: true, deletedIds: [], failedIds: [] };
                 }
-                set((state) => {
-                    const now = new Date().toISOString();
-                    const removing = new Set(ids);
-                    const projects = state.projects.filter((project) => !removing.has(project.id));
-                    const deletedProjects = [...state.deletedProjects.filter((item) => !removing.has(item.id)), ...ids.map((id) => ({ id, deletedAt: now }))];
-                    return { projects, deletedProjects };
-                });
+                const studioProjectId = get().studioProjectId;
+                const deletedIds: string[] = [];
+                const failedIds: string[] = [];
+                let firstError: string | undefined;
+
                 if (studioProjectId) {
-                    ids.forEach((id) => {
-                        void studioApi.deleteCanvas(studioProjectId, id).catch((err) => {
-                            console.warn("[studio-ext] Failed to delete canvas on Bridge:", err);
-                        });
+                    uniqueIds.forEach((id) => cancelCanvasSave(studioProjectId, id));
+                    const settled = await Promise.allSettled(
+                        uniqueIds.map(async (id) => {
+                            await studioApi.deleteCanvas(studioProjectId, id);
+                            return id;
+                        }),
+                    );
+                    settled.forEach((outcome, index) => {
+                        const id = uniqueIds[index];
+                        if (outcome.status === "fulfilled") {
+                            deletedIds.push(id);
+                        } else {
+                            failedIds.push(id);
+                            if (!firstError) {
+                                firstError = outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason || "删除画布失败");
+                            }
+                        }
+                    });
+                } else {
+                    deletedIds.push(...uniqueIds);
+                }
+
+                if (deletedIds.length > 0) {
+                    set((state) => {
+                        const now = new Date().toISOString();
+                        const removing = new Set(deletedIds);
+                        const projects = state.projects.filter((project) => !removing.has(project.id));
+                        const deletedProjects = [
+                            ...state.deletedProjects.filter((item) => !removing.has(item.id)),
+                            ...deletedIds.map((id) => ({ id, deletedAt: now })),
+                        ];
+                        return { projects, deletedProjects };
                     });
                 }
+
+                return {
+                    ok: failedIds.length === 0,
+                    deletedIds,
+                    failedIds,
+                    ...(firstError ? { error: firstError } : {}),
+                };
             },
             replaceProjects: (projects, deletedProjects = []) => set({ projects, deletedProjects }),
             applyRemoteCanvas: (canvas) => {

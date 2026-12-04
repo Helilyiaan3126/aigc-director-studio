@@ -2,27 +2,39 @@
 
 十分钟指维护者的操作时间。首次下载、GPU 推理、保存镜像和跨区分发另计。主机和备用机各留一份验收记录，填上日期、区域、镜像版本、系统盘已用量、图片和视频文件名。
 
+## 首期云端上线清单（6 套主力工作流）
+
+默认 `base` 组一次齐备首期全部 6 套主力工作流所需的 13 个权重（优先 0 字节挂载 `/.autodl` 共享盘，缺件自动走 `hf-mirror.com` / `huggingface.co` 断点续传或 `EXTRA_MODELS_BASE_URL`）：
+
+- **480P 极速试片**：`cobijada_480p`（Cobijada 8 步三 LoRA Ref2VA，`864×480` / `480×864` / `640×640`，可选顺手 2K）
+- **768P 视频主力**：`local_cobijada_768p`（Cobijada 8 步三 LoRA Ref2VA，`1344×768` / `768×1344`）
+- **首帧锁死**：`fl2va_8step`（FL2VA 8 步 I2VA，`1344×768` / `768×1344`）
+- **2K 超分**：`relayvsr_2k`（RelayVSR x2 INT8 + Flash VAE x2 + Lanczos 2K 保音轨）
+- **H3 Image 文生图 / 编辑**：`h3_image_t2i`、`h3_image_edit`（云端 `minimax_h3_image_pruned_int8_convrot` + `qwen3vl_32b_minimax_h3_int8_convrot`，与视频共用 32B 编码器）
+
+> **关于 HF Token 与私有插件**：朋友本地只连你的 AutoDL 6006 网址，**不需要也不应分发任何 HF Token**。13 个基础权重里 12 个都在公开免登录 HF 仓，仅 `H3_speed_slider_1.1.safetensors` 和私有插件包（`--with-private-nodes` 选装 `comfyui-ki-nodes`、`ComfyUI-YCNodes-MiniMax-H3`、`ComfyUI-H3-upgrade-kit`）若未命中 `/.autodl/`，才由维护者在部署当次命令行临时注入 `PRIVATE_ASSETS_HF_REPO` 与 `HF_TOKEN` 拉取，装入私有镜像后即可清除凭证，绝不进入公开仓库。
+
 ## 选实例与固化（约 3 分钟）
 
-- [ ] 选普通按量容器、官方 PyTorch + CUDA 基础镜像，核对 30 GB 系统盘和独立挂载的 50 GB 起数据盘。主备优先选两个区，例如西北 B 区和北京 B 区。4080(S) 32 GB 的预算参考为 1.68 元/小时，下单时核对实际报价和余量。[磁盘布局](https://api.autodl.com/docs/env/)
-- [ ] 区分产品。AutoDL.Art 的**应用实例**基础系统盘按 0.10 元/日计费，连续关机释放周期为 60 天。下文的默认盘关机零静态费、15 天保活安排适用于普通容器，先在订单确认磁盘费用为零。脚本会拒绝向与系统盘共用设备的数据目录写权重。[Art 应用实例](https://autodl.art/docs/app/) · [普通容器保留规则](https://www.autodl.com/docs/instance_data/)
-- [ ] 把 `bake_autodl_base_image.sh` 上传到主机的 `/root`，在带 GPU 的终端执行 `bash /root/bake_autodl_base_image.sh`。默认装 FL2VA 八步视频和 H3 Image INT8。按需要追加 `--with-krea2`、`--with-moss` 或 `--with-all`。锁定 ComfyUI 时追加 `--comfy-commit <完整提交SHA>`。
-- [ ] 权重优先取共享库。某区缺件时，通过实例启动环境注入 `EXTRA_MODELS_BASE_URL`，其值为维护者控制的 HTTPS 下载根地址。目录依脚本清单保留 `diffusion_models/`、`text_encoders/`、`loras/` 和 `vae/`，支持直接 GET，返回真实文件及 Content-Length。也可预先把同目录结构放入 `/root/autodl-tmp/models/`。MOSS 的五个文件都需自备。确认可用容量，尤其是整区缺公共大权重时，50 GB 可能装不下。来源地址和凭据只在运行时注入。
-- [ ] 核对脚本报告的“已就位”“待补”和节点列表。运行 `df -h / /root/autodl-tmp`，系统盘已用应小于 25 GB。运行 `bash /root/bake_autodl_base_image.sh --verify`，退出码应为 0。该命令只读本机 6006 的节点和模型枚举。
+- [ ] **实例选型**：优先使用 **AutoDL.Art 应用实例**（如 `ComfyUI中文整合版`，确定挂载 `/.autodl` 共享模型池；基础系统盘按 0.10 元/日计费，连续关机释放周期为 60 天）；若选 **AutoDL 普通按量容器**（官方 PyTorch + CUDA 镜像，默认盘关机零静态费、15 天保活），需核对 30 GB 系统盘、独立挂载的数据盘 `/root/autodl-tmp`，并先确认 `/.autodl` 在该区是否存在，不存在时提前扩容数据盘供 HF 断点续传落盘。[Art 应用实例](https://autodl.art/docs/app/) · [普通容器保留规则](https://www.autodl.com/docs/instance_data/)
+- [ ] 把 `bake_autodl_base_image.sh` 上传到主机的 `/root`，在带 GPU 的终端执行 `bash /root/bake_autodl_base_image.sh`（如需预装私有自定义节点，加 `--with-private-nodes` 并临时传入 `PRIVATE_ASSETS_HF_REPO` 与 `HF_TOKEN`；如需另配 Krea2/MOSS，追加 `--with-krea2` / `--with-moss` / `--with-all`）。
+- [ ] 如需加速或自建源兜底，可在单次命令行注入 `HF_ENDPOINT`、`HF_TOKEN` 或 `EXTRA_MODELS_BASE_URL`（仅运行时注入，勿写入仓库文件）。普通容器未命中 `/.autodl` 时需确保数据盘空余空间充足（`base` 13 个权重约 99 GB）。
+- [ ] 核对脚本输出的“已就位”列表和节点列表。运行 `df -h / /root/autodl-tmp`，确保系统盘未被权重撑爆。运行 `bash /root/bake_autodl_base_image.sh --verify`，退出码应为 0（检查全部 13 个 `base` 权重与全部视频/超分/生图节点）。
 
-## 主机跑一图一视频（约 3 分钟操作）
+## 主机跑一图一视频一超分（约 3 分钟操作）
 
-- [ ] 在 6006 的 ComfyUI 导入 H3 Image 文生图工作流。主模型选 `minimax_h3_image_pruned_int8_convrot.safetensors`，文本编码器选 `qwen3vl_32b_minimax_h3_int8_convrot.safetensors`，VAE 选 `minimax_h3_image_vae_fp16.safetensors`。某些模板预选 W4A8 和 NVFP4，提交前切到上述实际文件。生成一张图并打开，确认内容和尺寸。
-- [ ] 提交 FL2VA 八步图生视频，上传首帧，选短片段。观察 `/root/autodl-tmp/comfy-6006.log`，启动有 `policy=bypass`，含 Sage 补丁的图在提交后应出现 `H3 SageAttention bypass` 和节点编号。播放成片，核对首帧、动作、时长和音轨。将两份成品备份到实例之外。
-- [ ] 如果本次启用了 Krea2 或 MOSS，用对应基础文生图模板各跑一张。模型枚举只证明服务看得到文件。
+- [ ] 本地配置 `.env.local` 的 `REMOTE_COMFY_PRIMARY_URL`（通过 `node scripts/studio.mjs set-remote --primary <6006地址>`），启动本地工作台并在前端运行：
+  1. `h3_image_t2i` 文生图 + `h3_image_edit` 多图编辑（确认回传 PNG 清晰且无“找不到模型”报错）；
+  2. `cobijada_480p`（480P 极速试片）与 `local_cobijada_768p`（768P 主力）及 `fl2va_8step`；观察 `/root/autodl-tmp/comfy-6006.log`，确认有 `H3 SageAttention bypass` 日志且成片含音轨；
+  3. 触发一次 `relayvsr_2k`（2K 超分），核对 2560×1440 MP4 成品及音轨直通。
 
 ## 私有镜像与备用机冷启（约 3 分钟操作）
 
 - [ ] 保存主实例系统盘到「我的 → 镜像」，选择私有可见，记录版本。系统盘包含 ComfyUI、节点、软链、启动器和所选模型清单。平台只打包系统盘，`/root/autodl-tmp` 上的权重和输出需单独保管。
-- [ ] 在另一区核对该私有镜像可用，必要时先用平台的镜像跨区分发功能。用这份镜像建备用机，保留空数据盘。给主、备实例分别设置开机命令 `/root/start_comfyui_6006.sh >> /root/autodl-tmp/comfy-6006.log 2>&1`。如需补拉，给启动环境注入同一下载根地址。启动器每次开机重查共享盘和数据盘、补齐缺件，再直连监听 `0.0.0.0:6006`。可追加 `--fast-disk`，脚本按本机 ComfyUI 帮助决定是否传入。
-- [ ] 备用机完成一次实际关机再有卡开机。确认无需登录执行命令，运行 `bash /root/.autodl-comfy/bake.sh --verify`，复跑同一图和视频并打开成品。记录冷启耗时和缺件数。若该实例入口没有开机命令，需先配置平台支持的开机任务并复测；手动运行启动器只能验证补链和服务启动。
+- [ ] 在另一区核对该私有镜像可用，必要时用平台镜像跨区分发功能建备用机。给主、备实例配置开机命令 `/root/start_comfyui_6006.sh >> /root/autodl-tmp/comfy-6006.log 2>&1`。启动器每次开机重查 `/.autodl` 与数据盘、补齐缺件，再直连监听 `0.0.0.0:6006`。
+- [ ] 备用机完成一次实际关机再有卡开机，运行 `bash /root/.autodl-comfy/bake.sh --verify`，确认退出码为 0。
 
 ## 日常切换（约 1 分钟）
 
-- [ ] 普通容器默认盘且无扩容、额外存储费时，关机静态费为零。两台分别记最后开机日期，每 14 天无卡开机一次，确认开机成功再关机，避免连续关机满 15 天自动释放。无卡模式参考价 0.1 元/小时，只做保活，生成验收使用有卡模式。[无卡模式](https://api.autodl.com/docs/save_money/) · [释放规则](https://www.autodl.com/docs/instance_data/)
-- [ ] 每次重新开机、迁移或切备用机后，从控制台复制当前 6006 公网地址并测试。地址可能变化，由维护者微信私发给朋友 Agent，更新其 `.env.local` 中的 `REMOTE_COMFY_PRIMARY_URL` 或 `REMOTE_COMFY_BACKUP_URL`，重启调用端后再发一条任务。
+- [ ] 记好两台实例最后开机日期：普通容器连续关机 15 天前安排一次无卡保活开机；AutoDL.Art 应用实例连续关机释放周期为 60 天。每次验收或切换完务必确认实例已关机停表。
+- [ ] 每次重新开机、迁移或切备用机后，从控制台复制当前 6006 公网地址并测试，通过私信发给朋友运行 `node scripts/studio.mjs set-remote --primary <地址>` 更新其 `.env.local` 并重启本地工作台。

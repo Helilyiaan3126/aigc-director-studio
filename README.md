@@ -2,7 +2,7 @@
 
 轻量本地无限画布工作台 + MiniMax H3 远端纯 HTTP 调度引擎 + 官方机械忠实版 H3 提示词技能。
 
-本地只跑界面与轻量调度（零模型权重、零 SSH、零云平台账号），生图与生视频算力统一通过纯 HTTP 发往维护者固化好的云端 ComfyUI 主/备实例。支持 Windows 10/11 与 macOS。
+本地只跑界面与轻量调度（零模型权重、零 SSH、零云平台账号）：本机装有 **Codex** 时生图默认自动走 **Codex 内置生图（免占云端显卡）**，生视频与 2K 超分（及无 Codex 时的备用 H3 Image 生图）统一通过纯 HTTP 发往维护者固化好的云端 ComfyUI 主/备实例。支持 Windows 10/11 与 macOS。
 
 ---
 
@@ -23,8 +23,8 @@
 ```text
 朋友电脑（Win / Mac，零权重、零 SSH）
 ├── 程序仓（本仓库，几 MB，可随时无损 git pull 更新）
-│   ├── workbench/     无限画布前端 (:17372) + Bridge (:17373) + 7 工具 stdio MCP
-│   ├── engine/        H3 调度引擎 (:8199) + 16 套清洗后的生图/生视频 profiles
+│   ├── workbench/     无限画布前端 (:17372) + Bridge (:17373，含 Codex 内置生图) + 7 工具 stdio MCP
+│   ├── engine/        H3 调度引擎 (:8199) + 首期 6 套主力云端工作流（全量 17 套）
 │   ├── skills/h3/     唯一外发技能（MiniMax H3 官方机械忠实版 + 工作台联动）
 │   ├── scripts/       Win+Mac 跨平台启停/安装/无损更新、MCP 注册与无 MCP CLI
 │   └── .env.local     本地私密配置（仅存微信私发的主/备云端 URL，Git 忽略）

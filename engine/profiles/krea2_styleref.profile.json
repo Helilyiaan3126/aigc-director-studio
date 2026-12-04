@@ -116,5 +116,6 @@
     "promptNotes": [
       "用 <Picture 1> 指代画风参考图，用 <Picture 2> 指代可选的人物或内容参考图。"
     ]
-  }
+  },
+  "enabled": false
 }

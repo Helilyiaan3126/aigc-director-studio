@@ -69,6 +69,13 @@ async function probe(url,headers={}) {
   try {return (await fetch(url,{headers,redirect:'error',signal:AbortSignal.timeout(2500)})).ok;}
   catch {return false;}
 }
+async function probeJson(url,headers={}) {
+  try {
+    const res=await fetch(url,{headers,redirect:'error',signal:AbortSignal.timeout(2500)});
+    if(!res.ok) return {ok:false,data:null};
+    return {ok:true,data:await res.json().catch(()=>null)};
+  } catch {return {ok:false,data:null};}
+}
 async function status() {
   const checks=endpoints.map((url,i)=>[services[i],url,{}]);
   for(const slot of ['PRIMARY','BACKUP']) {
@@ -77,8 +84,16 @@ async function status() {
     const token=env.REMOTE_COMFY_TOKEN;
     checks.push([slot,url && url.replace(/\/$/,'')+'/history?max_items=1',token?{[key]:key.toLowerCase()==='authorization'?'Bearer '+token:token}:{}]);
   }
-  const results=await Promise.all(checks.map(async ([label,url,headers])=>[label,url?await probe(url,headers):null]));
+  const results=await Promise.all(checks.map(async ([label,url,headers])=>{
+    if(!url) return [label,null,null];
+    if(label==='bridge') {const r=await probeJson(url,headers);return [label,r.ok,r.data];}
+    return [label,await probe(url,headers),null];
+  }));
   for(const [label,ok] of results) console.log(label, ok===null?'未配置':ok?'在线':'无响应');
+  const bridgeHealth=results[1]?.[2];
+  if(bridgeHealth && typeof bridgeHealth.codexImageAvailable==='boolean') {
+    console.log('codex_image', bridgeHealth.codexImageAvailable?'可用（默认优先 · 免云端显卡）':'未检测到（回退云端 H3 Image）');
+  }
   if(command==='health' && results.some(([,ok])=>ok===false)) process.exitCode=1;
 }
 function git(...args) {

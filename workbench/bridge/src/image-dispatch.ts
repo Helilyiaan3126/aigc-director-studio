@@ -1,6 +1,13 @@
 import { createHash, randomBytes, randomInt } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import {
+    buildCodexImageProfile,
+    dispatchCodexImage,
+    getCodexImageJob,
+    isCodexImageJobId,
+    isCodexImageProfileId,
+} from "./codex-image.ts";
 import type { EngineClient } from "./engine-client.ts";
 import { atomicWriteBytes, HttpError, resolveSafeInside } from "./fs-utils.ts";
 import { getProjectDir, readStudioConfig } from "./projects.ts";
@@ -29,7 +36,12 @@ export async function resolveCachedImage(studioRoot: string, filename: string) {
     return resolveSafeInside(actualRoot, path.relative(actualRoot, actual));
 }
 
-export async function dispatchImage(studioRoot: string, engine: EngineClient, body: ImageDispatch) {
+export async function dispatchImage(
+    studioRoot: string,
+    engine: EngineClient,
+    body: ImageDispatch,
+    options?: { codexEnv?: NodeJS.ProcessEnv },
+) {
     if (typeof body?.profileId !== "string" || !body.profileId.trim() || typeof body.prompt !== "string" || !body.prompt.trim()) {
         throw new HttpError(400, "请选择生图工作流并填写提示词");
     }
@@ -41,7 +53,10 @@ export async function dispatchImage(studioRoot: string, engine: EngineClient, bo
     const projectDir = projectId === null ? null : await getProjectDir(studioRoot, projectId);
     const outputDir = projectDir ? path.join(projectDir, projectImagesPath) : cachedImagesDir(studioRoot);
     const blobsDir = projectDir ? path.join(projectDir, ".workbench", "frozen-blobs") : path.join(outputDir, "frozen-blobs");
-    const profile = (await engine.getProfiles()).find((item) => item.id === profileId && item.kind === "image");
+    const codexProfile = isCodexImageProfileId(profileId);
+    const profile = codexProfile
+        ? buildCodexImageProfile()
+        : (await engine.getProfiles()).find((item) => item.id === profileId && item.kind === "image");
     if (!profile) throw new HttpError(400, "本地生图工作流不存在");
     const slots = profile.slots.filter((slot) => slot.mediaType === "image");
     if (references.length > slots.length) throw new HttpError(400, "参考图数量超过工作流槽位");
@@ -70,6 +85,21 @@ export async function dispatchImage(studioRoot: string, engine: EngineClient, bo
         refs[slots[index].key] = blobPath;
     }
 
+    if (codexProfile) {
+        return {
+            ok: true,
+            ...(await dispatchCodexImage({
+                studioRoot,
+                projectId,
+                outputDir,
+                prompt,
+                params,
+                refPaths: Object.values(refs),
+                env: options?.codexEnv,
+            })),
+        };
+    }
+
     await fs.mkdir(outputDir, { recursive: true });
     const spec: Record<string, unknown> = {
         project_id: projectId ?? "_workbench",
@@ -82,7 +112,7 @@ export async function dispatchImage(studioRoot: string, engine: EngineClient, bo
         aspect: typeof params.aspect === "string" ? params.aspect : "1:1",
         refs,
     };
-    for (const key of ["width", "height", "steps", "denoise", "style_lora", "lora_strength"]) {
+    for (const key of ["width", "height", "steps", "denoise", "style_lora", "lora_strength", "unet_model", "fourview_strength"]) {
         const value = params[key];
         if (typeof value === "number" || typeof value === "string") spec[key] = value;
     }
@@ -90,9 +120,16 @@ export async function dispatchImage(studioRoot: string, engine: EngineClient, bo
 }
 
 export async function getImageJob(studioRoot: string, engine: EngineClient, jobId: string, projectId: string | null) {
+    if (isCodexImageJobId(jobId)) {
+        return getCodexImageJob(jobId);
+    }
     const job = await engine.getJob(jobId);
-    if (job.status === "failed") {
-        return { jobId, status: "failed", error: job.error || "引擎生图失败", rawLog: job.raw_log || job.log || job.error };
+    if (job.status === "failed" || job.status === "submission_uncertain") {
+        const fallbackMsg =
+            job.status === "submission_uncertain"
+                ? "提交结果待确认，请在远端核对任务记录，以免重复计费"
+                : "引擎生图失败";
+        return { jobId, status: job.status, error: job.error || fallbackMsg, rawLog: job.raw_log || job.log || job.error || fallbackMsg };
     }
     const progress = job.progress;
     const elapsedSec = job.elapsed_sec ?? job.results?.[0]?.elapsed_sec ?? progress?.elapsed_sec ?? progress?.elapsedSec;

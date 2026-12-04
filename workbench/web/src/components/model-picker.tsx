@@ -5,7 +5,14 @@ import { useTranslation } from "react-i18next";
 import i18n from "@/i18n";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
-import { extractEngineProfileId, getEngineImageProfiles, isEngineImageModel, toEngineImageModelId } from "@/studio-ext/schema-helpers";
+import {
+    CODEX_IMAGE_PROFILE_ID,
+    extractEngineProfileId,
+    getEngineImageProfiles,
+    isCodexImageModel,
+    isEngineImageModel,
+    toEngineImageModelId,
+} from "@/studio-ext/schema-helpers";
 import { useEngineProfilesStore } from "@/studio-ext/stores/use-engine-profiles-store";
 import { useStudioStore } from "@/studio-ext/stores/use-studio-store";
 import { modelOptionLabel, modelOptionName, selectableModelsByCapability, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
@@ -35,6 +42,8 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
     const loading = useEngineProfilesStore((state) => showEngine && state.loading);
     const engineUrl = useStudioStore((state) => showEngine ? state.engineUrl : "");
     const imageProfiles = profiles ? getEngineImageProfiles(profiles) : [];
+    const codexProfiles = imageProfiles.filter((profile) => profile.id === CODEX_IMAGE_PROFILE_ID);
+    const comfyProfiles = imageProfiles.filter((profile) => profile.id !== CODEX_IMAGE_PROFILE_ID);
     const currentProfile = imageProfiles.find((profile) => toEngineImageModelId(profile.id) === current);
     const currentIsEngine = showEngine && isEngineImageModel(current);
     const currentLabel = currentIsEngine ? currentProfile?.label || extractEngineProfileId(current) : current ? modelOptionLabel(config, current) : pickerPlaceholder;
@@ -95,13 +104,26 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
                 {showEngine ? (
                     <>
                         <SelectGroup>
-                            <SelectLabel>本地生图工作流 (ComfyUI)</SelectLabel>
-                            {imageProfiles.map((profile) => <SelectItem key={profile.id} value={toEngineImageModelId(profile.id)}>{profile.label || profile.id}</SelectItem>)}
-                            {currentIsEngine && !currentProfile ? <SelectItem value={current} disabled>{currentLabel}（当前绑定）</SelectItem> : null}
-                            {!engineHealthy || !imageProfiles.length ? (
-                                <SelectItem value="__engine_status__" disabled>{loading ? "正在读取工作流…" : engineHealthy ? "暂无本地生图工作流" : `H3 引擎 (${engineUrl}) 未连接`}</SelectItem>
+                            <SelectLabel>Codex 内置生图（默认优先 · 免云端显卡）</SelectLabel>
+                            {codexProfiles.map((profile) => (
+                                <SelectItem key={profile.id} value={toEngineImageModelId(profile.id)}>
+                                    {profile.label || profile.id}
+                                </SelectItem>
+                            ))}
+                            {!codexProfiles.length ? (
+                                <SelectItem value="__codex_status__" disabled>
+                                    {loading ? "正在检测本机 Codex CLI…" : "未检测到本机 Codex CLI（可用下方云端 H3 Image）"}
+                                </SelectItem>
                             ) : null}
-                            <SelectItem value="__refresh_engine__" disabled={loading}>刷新本地工作流</SelectItem>
+                        </SelectGroup>
+                        <SelectGroup>
+                            <SelectLabel>云端 ComfyUI 生图工作流（备用）</SelectLabel>
+                            {comfyProfiles.map((profile) => <SelectItem key={profile.id} value={toEngineImageModelId(profile.id)}>{profile.label || profile.id}</SelectItem>)}
+                            {currentIsEngine && !currentProfile ? <SelectItem value={current} disabled>{currentLabel}（当前绑定）</SelectItem> : null}
+                            {!engineHealthy || !comfyProfiles.length ? (
+                                <SelectItem value="__engine_status__" disabled>{loading ? "正在读取工作流…" : engineHealthy ? "暂无云端生图工作流" : `H3 引擎 (${engineUrl}) 未连接`}</SelectItem>
+                            ) : null}
+                            <SelectItem value="__refresh_engine__" disabled={loading}>刷新生图工作流</SelectItem>
                         </SelectGroup>
                         <SelectGroup>
                             <SelectLabel>第三方云端渠道</SelectLabel>
@@ -131,7 +153,7 @@ function ModelLabel({ config, model }: { config: AiConfig; model: string }) {
 }
 
 function ModelIcon({ model }: { model: string }) {
-    const icon = resolveModelIcon(modelOptionName(model));
+    const icon = isCodexImageModel(model) ? "/icons/openai.svg" : resolveModelIcon(modelOptionName(model));
     return icon ? <img src={icon} alt="" className="size-4 shrink-0 dark:invert" /> : <Cpu className="size-4 shrink-0 opacity-70" />;
 }
 

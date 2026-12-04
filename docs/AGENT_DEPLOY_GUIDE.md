@@ -114,6 +114,24 @@ node scripts/workbench-cli.mjs resolve zhiqing-demo A01 "已按批注修改提�
 
 将 `skills/h3` 链接或复制到当前客户端的技能目录（或每次写/改 H3 分镜前直接读取 `skills/h3/SKILL.md`）。
 
+### 4.4 Codex 宿主专属：确认内置生图口子与默认路由（必检）
+只要朋友电脑上安装的是 **Codex**（或能在本机执行 `codex` CLI），工作台已预留「无限画布 / 生图台 → Bridge `codex_builtin_image` → 本机 Codex 内置 `image_generation`」直连通道。**安装时务必核对并遵守以下规则**：
+
+1. **检查本机 Codex 与生图特性是否就绪**：
+   ```bash
+   codex --version
+   codex features list | grep image_generation
+   ```
+   正常应看到 `image_generation` 为启用状态（`true`）；若用户尚未登录 Codex，请引导先完成一次 `codex login`。
+2. **确认工作台默认把生图路由到 Codex（绝不误烧云端显卡）**：
+   - Bridge 在 `codex` 可用时，会自动把 `codex_builtin_image`（**Codex 内置生图（默认 · 免云端显卡）**）排在 `/api/engine/profiles` 首位，并令前端无限画布 / 生图工作台初次加载时自动默认选中它。
+   - **操作铁律**：只要能调用 Codex 内置生图，静态生图、改图、角色/场景定妆图**一律走 Codex，不要发往云端 AutoDL 显卡**；只有当本机未装/未登录 Codex，或用户明确要求用 H3 Image 时，才切换云端 `h3_image_t2i` / `h3_image_edit`。
+   - 若外部 Codex 对话直接用内置 `image_generation` 生出图片，请落盘到 `STUDIO_ROOT/projects/<projectId>/assets/generated/` 后通过 `workbench_apply_canvas_ops`（附带 `studioAssetRelPath`）贴回无限画布。
+3. **可选微调项（`.env.local`）**：
+   - `CODEX_IMAGE_ENABLED=auto`（默认自动检测本机 `codex`；写 `false` 可强制关闭）
+   - `CODEX_BIN=`（当 `codex` 不在系统默认 `PATH` 时填入绝对路径）
+   - `CODEX_IMAGE_MODEL=`（留空沿用用户 `~/.codex/config.toml` 默认模型）
+
 ---
 
 ## 5. 启动、健康验收与停止
@@ -135,11 +153,12 @@ node scripts/workbench-cli.mjs resolve zhiqing-demo A01 "已按批注修改提�
 ```bash
 node scripts/studio.mjs health
 ```
-确认以下四项均正常：
-1. `engine (:8199)` 返回健康状态，且列出 16 套 profiles；
+确认以下五项均正常：
+1. `engine (:8199)` 返回健康状态，且列出首期云端主力 profiles（默认 6 套：480P/768P 视频、FL2VA 首帧、RelayVSR 2K 超分、H3 Image INT8 文生图/编辑）；
 2. `bridge (:17373)` 返回健康状态，且 `projects` 列表包含 `zhiqing-demo`；
 3. `web (:17372)` 可正常访问且 `/studio-api/health` 代理通畅；
-4. `remote_comfy` 主地址（及可选备地址）连通性状态清晰（只打印脱敏摘要，不回显口令）。
+4. `remote_comfy` 主地址（及可选备地址）连通性状态清晰（只打印脱敏摘要，不回显口令）；
+5. 若宿主为 Codex 或已装 `codex` CLI，终端需打印 `codex_image 可用（默认优先 · 免云端显卡）`，且确认 `/api/engine/profiles` 返回 `defaultImageProfileId: "codex_builtin_image"`。
 
 ### 停止服务
 - Windows：`.\scripts\stop.ps1`

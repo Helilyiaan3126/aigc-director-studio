@@ -8,7 +8,7 @@
         "dev:workbench": "vite --host 127.0.0.1 --port 17372",
         "build": "vite build",
         "typecheck": "tsc --noEmit",
-        "test": "bun test",
+        "test": "node --test tests/studio-ext/*.test.ts",
         "test:studio": "node --test tests/studio-ext/*.test.ts",
         "start": "vite preview --host 0.0.0.0 --port 3000",
         "format": "prettier --write .",

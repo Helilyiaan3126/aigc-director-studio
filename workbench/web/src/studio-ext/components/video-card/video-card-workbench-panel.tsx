@@ -15,6 +15,7 @@ import { useConfigStore, useEffectiveConfig, withLocalProxy, type AiConfig } fro
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 import { CandidateStrip } from "./candidate-strip";
+import { DraftAutoSaveController, type DraftSaveStatus } from "./draft-autosave";
 import { SchemaParamControls } from "./schema-param-controls";
 import { SchemaSlotGrid } from "./schema-slot-grid";
 import { extractCloudModelName, isCloudModelId, VideoCardModelPicker } from "./video-card-model-picker";
@@ -178,6 +179,11 @@ type VideoCardWorkbenchPanelProps = {
     card: VideoCard;
 };
 
+type WorkbenchSavePayload = {
+    projectId: string;
+    draft: DraftState;
+};
+
 export function VideoCardWorkbenchPanel({ projectId, card }: VideoCardWorkbenchPanelProps) {
     const { message } = App.useApp();
     const navigate = useNavigate();
@@ -196,83 +202,98 @@ export function VideoCardWorkbenchPanel({ projectId, card }: VideoCardWorkbenchP
     const openConfigDialog = useConfigStore((s) => s.openConfigDialog);
 
     const [draft, setDraft] = useState<DraftState>(() => draftFromCard(card));
-    const [saving, setSaving] = useState(false);
     const [dispatching, setDispatching] = useState(false);
 
     const cardIdRef = useRef(card.id);
     const revisionRef = useRef(card.revision);
-    const dirtyRef = useRef(false);
-    const saveTimerRef = useRef<number | null>(null);
     const draftRef = useRef(draft);
     draftRef.current = draft;
+    const updateCardRef = useRef(updateCard);
+    updateCardRef.current = updateCard;
+
+    const autoSaveRef = useRef<DraftAutoSaveController<WorkbenchSavePayload, VideoCard> | null>(null);
+    if (!autoSaveRef.current) {
+        autoSaveRef.current = new DraftAutoSaveController<WorkbenchSavePayload, VideoCard>({
+            debounceMs: 450,
+            save: async (targetCardId, payload) => {
+                const d = payload.draft;
+                return updateCardRef.current(payload.projectId, targetCardId, {
+                    title: d.title.trim() || "未命名视频卡",
+                    shotId: d.shotId.trim() || undefined,
+                    profileId: d.profileId,
+                    promptPrimary: d.promptPrimary,
+                    promptZhNote: d.promptZhNote,
+                    slots: d.slots,
+                    params: d.params,
+                });
+            },
+            onStateChange: (changedCardId, status) => {
+                if (changedCardId === cardIdRef.current) {
+                    setSaveStatus(status);
+                }
+            },
+            onSaved: (savedCardId, saved) => {
+                if (savedCardId === cardIdRef.current) {
+                    revisionRef.current = saved.revision;
+                }
+            },
+        });
+    }
+    const autoSave = autoSaveRef.current;
+
+    const [saveStatus, setSaveStatus] = useState<DraftSaveStatus>(() => autoSave.getStatus(card.id));
 
     useEffect(() => {
         if (card.id !== cardIdRef.current) {
-            if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+            const prevCardId = cardIdRef.current;
+            void autoSave.flushInBackground(prevCardId);
             cardIdRef.current = card.id;
             revisionRef.current = card.revision;
-            dirtyRef.current = false;
-            setDraft(draftFromCard(card));
+            const pendingDraft = autoSave.isDirty(card.id) ? autoSave.getLatestDraft(card.id)?.draft : null;
+            const nextDraft = pendingDraft ?? draftFromCard(card);
+            draftRef.current = nextDraft;
+            setDraft(nextDraft);
+            setSaveStatus(autoSave.getStatus(card.id));
             return;
         }
         if (card.revision !== revisionRef.current) {
             revisionRef.current = card.revision;
-            if (!dirtyRef.current) {
-                setDraft(draftFromCard(card));
+            if (!autoSave.hasPendingWork(card.id)) {
+                const nextDraft = draftFromCard(card);
+                draftRef.current = nextDraft;
+                setDraft(nextDraft);
             }
         }
-    }, [card]);
+    }, [autoSave, card]);
 
     useEffect(() => {
         return () => {
-            if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+            void autoSave.flushAllPending();
         };
-    }, []);
+    }, [autoSave]);
 
     const flushSave = useCallback(async (): Promise<VideoCard> => {
-        if (saveTimerRef.current) {
-            window.clearTimeout(saveTimerRef.current);
-            saveTimerRef.current = null;
-        }
-        if (!dirtyRef.current) return card;
-        const d = draftRef.current;
-        setSaving(true);
+        const saved = await autoSave.flush(card.id);
+        return saved ?? card;
+    }, [autoSave, card]);
+
+    const handleRetrySave = useCallback(async () => {
         try {
-            const saved = await updateCard(projectId, card.id, {
-                title: d.title.trim() || "未命名视频卡",
-                shotId: d.shotId.trim() || undefined,
-                profileId: d.profileId,
-                promptPrimary: d.promptPrimary,
-                promptZhNote: d.promptZhNote,
-                slots: d.slots,
-                params: d.params,
-            });
-            dirtyRef.current = false;
-            revisionRef.current = saved.revision;
-            return saved;
-        } finally {
-            setSaving(false);
+            await autoSave.retry(card.id);
+            message.success("草稿已保存");
+        } catch (err) {
+            message.error(err instanceof Error ? err.message : "保存失败，请检查 Studio Bridge 连接");
         }
-    }, [card, projectId, updateCard]);
+    }, [autoSave, card.id, message]);
 
     const patchDraft = useCallback(
         (patch: Partial<DraftState>, immediate = false) => {
-            setDraft((prev) => {
-                const next = { ...prev, ...patch };
-                draftRef.current = next;
-                return next;
-            });
-            dirtyRef.current = true;
-            if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-            if (immediate) {
-                void flushSave();
-            } else {
-                saveTimerRef.current = window.setTimeout(() => {
-                    void flushSave();
-                }, 450);
-            }
+            const next = { ...draftRef.current, ...patch };
+            draftRef.current = next;
+            setDraft(next);
+            autoSave.recordEdit(card.id, { projectId, draft: next }, { immediate });
         },
-        [flushSave],
+        [autoSave, card.id, projectId],
     );
 
     const activeSchema: ProfileSchema | undefined = useMemo(
@@ -338,7 +359,12 @@ export function VideoCardWorkbenchPanel({ projectId, card }: VideoCardWorkbenchP
     };
 
     const handleSendToCanvas = async () => {
-        await flushSave();
+        try {
+            await flushSave();
+        } catch (err) {
+            message.error(err instanceof Error ? err.message : "保存草稿失败，请先重试保存");
+            return;
+        }
         queueCardForCanvas(card.id);
         navigate("/canvas");
     };
@@ -370,24 +396,44 @@ export function VideoCardWorkbenchPanel({ projectId, card }: VideoCardWorkbenchP
                         placeholder="镜头号 S01"
                         value={draft.shotId}
                         onChange={(e) => patchDraft({ shotId: e.target.value })}
-                        onBlur={() => void flushSave()}
+                        onBlur={() => void autoSave.flushInBackground(card.id)}
                     />
                     <Input
                         className="min-w-[180px] max-w-sm flex-1 font-semibold"
                         placeholder="视频卡名称"
                         value={draft.title}
                         onChange={(e) => patchDraft({ title: e.target.value })}
-                        onBlur={() => void flushSave()}
+                        onBlur={() => void autoSave.flushInBackground(card.id)}
                     />
                     {card.missingSlotKeys?.length ? (
                         <Tag color="error" icon={<AlertTriangle className="inline size-3 mr-1" />}>
                             上游缺失 ({card.missingSlotKeys.length})
                         </Tag>
                     ) : null}
-                    {saving ? (
-                        <span className="text-xs text-stone-400">保存中...</span>
+                    {saveStatus.error ? (
+                        <span className="inline-flex items-center gap-1.5 text-xs text-red-600 dark:text-red-400">
+                            <Tooltip title={saveStatus.error}>
+                                <span className="inline-flex items-center gap-1 font-medium">
+                                    <AlertTriangle className="size-3.5 shrink-0" />
+                                    保存失败
+                                </span>
+                            </Tooltip>
+                            <Button
+                                size="small"
+                                type="link"
+                                danger
+                                className="!h-auto !px-1 !py-0 !text-xs"
+                                onClick={() => void handleRetrySave()}
+                            >
+                                重试
+                            </Button>
+                        </span>
+                    ) : saveStatus.saving ? (
+                        <span className="text-xs text-stone-500 dark:text-stone-400">保存中...</span>
+                    ) : saveStatus.dirty ? (
+                        <span className="text-xs text-amber-700 dark:text-amber-400">待保存</span>
                     ) : (
-                        <span className="text-xs text-stone-400">rev.{card.revision}</span>
+                        <span className="text-xs tabular-nums text-stone-500 dark:text-stone-400">rev.{card.revision}</span>
                     )}
                 </div>
 

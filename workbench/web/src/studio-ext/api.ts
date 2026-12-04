@@ -295,10 +295,23 @@ export const studioApi = {
         studioBridgeUrl(`/api/projects/${encodeURIComponent(projectId)}/events`),
 
     listEngineProfiles: (refresh = false) =>
-        requestJson<{ ok: boolean; engineHealthy: boolean; error?: string; profiles: ProfileSchema[] }>(`/api/engine/profiles${refresh ? "?refresh=1" : ""}`),
+        requestJson<{
+            ok: boolean;
+            engineHealthy: boolean;
+            codexImageAvailable?: boolean;
+            defaultImageProfileId?: string | null;
+            error?: string;
+            profiles: ProfileSchema[];
+        }>(`/api/engine/profiles${refresh ? "?refresh=1" : ""}`),
 
     reloadEngineProfiles: () =>
-        requestJson<{ ok: boolean; profiles: ProfileSchema[] }>("/api/engine/profiles/reload", { method: "POST" }),
+        requestJson<{
+            ok: boolean;
+            engineHealthy?: boolean;
+            codexImageAvailable?: boolean;
+            defaultImageProfileId?: string | null;
+            profiles: ProfileSchema[];
+        }>("/api/engine/profiles/reload", { method: "POST" }),
 
     listCards: (projectId: string) =>
         requestJson<{ cards: VideoCard[] }>(`/api/projects/${encodeURIComponent(projectId)}/cards`),
