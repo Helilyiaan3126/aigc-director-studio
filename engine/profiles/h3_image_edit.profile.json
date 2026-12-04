@@ -1,6 +1,6 @@
 {
   "id": "h3_image_edit",
-  "label": "MiniMax H3 图片编辑 (INT8)",
+  "label": "云端 H3 参考改图（备用）",
   "backend": "remote_http",
   "mode": "image_edit",
   "template": "h3_image_edit.api.json",
@@ -36,7 +36,7 @@
       2048
     ]
   },
-  "summary": "MiniMax H3 Image INT8 convrot 多参考图编辑",
+  "summary": "本机无 Codex 时走云端显卡改图，支持 1–5 张参考图",
   "slots": [
     {
       "key": "image1",

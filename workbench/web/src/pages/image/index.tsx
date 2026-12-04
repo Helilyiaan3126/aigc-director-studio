@@ -1,9 +1,10 @@
-import { ArrowLeft, ArrowRight, BookOpen, CheckSquare, ClipboardPaste, Download, FolderPlus, History, ImagePlus, LoaderCircle, PenLine, Plus, SlidersHorizontal, Sparkles, Trash2, Upload } from "lucide-react";
+import { ArrowLeft, ArrowRight, BookOpen, CheckSquare, ClipboardPaste, Download, FolderPlus, History, ImagePlus, LoaderCircle, PenLine, Plus, SlidersHorizontal, Sparkles, Trash2, Upload, Video } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { App, Button, Checkbox, Drawer, Empty, Image, Input, Modal, Select, Tag, Tooltip, Typography } from "antd";
+import { App, Button, Checkbox, Drawer, Dropdown, Empty, Image, Input, Modal, Select, Tag, Tooltip, Typography, type MenuProps } from "antd";
 import localforage from "localforage";
 import { saveAs } from "file-saver";
 import { useTranslation } from "react-i18next";
+import { useNavigate } from "react-router-dom";
 
 import { ImageSettingsPanel } from "@/components/image-settings-panel";
 import { ModelPicker } from "@/components/model-picker";
@@ -27,6 +28,8 @@ import { SchemaParamControls } from "@/studio-ext/components/video-card/schema-p
 import { useEngineProfilesStore } from "@/studio-ext/stores/use-engine-profiles-store";
 import { useProjectAssetsStore } from "@/studio-ext/stores/use-project-assets-store";
 import { useStudioStore } from "@/studio-ext/stores/use-studio-store";
+import { useVideoCardsStore } from "@/studio-ext/stores/use-video-cards-store";
+import type { VideoCard } from "@/studio-ext/types";
 
 type GeneratedImage = {
     id: string;
@@ -113,6 +116,15 @@ export default function ImagePage() {
     const activeEngineSchema = useEngineProfilesStore((state) => state.getProfile(profileId));
     const activeProjectId = useStudioStore((state) => state.activeProjectId);
     const bridgeOnline = useStudioStore((state) => state.bridgeOnline);
+    const navigate = useNavigate();
+    const cards = useVideoCardsStore((state) => state.cards);
+    const cardsProjectId = useVideoCardsStore((state) => state.projectId);
+    const loadCards = useVideoCardsStore((state) => state.loadCards);
+    const createCard = useVideoCardsStore((state) => state.createCard);
+    const updateCard = useVideoCardsStore((state) => state.updateCard);
+    const setSelectedCardId = useVideoCardsStore((state) => state.setSelectedCardId);
+    const uploadedRelPathByImageIdRef = useRef<Map<string, string>>(new Map());
+    const [handoffImageId, setHandoffImageId] = useState<string | null>(null);
     const [engineSettings, setEngineSettings] = useState<{ id?: string; params: Record<string, unknown> }>(() => ({
         id: activeEngineSchema?.id, params: defaultParamsForSchema(activeEngineSchema),
     }));
@@ -143,6 +155,12 @@ export default function ImagePage() {
     useEffect(() => {
         void refreshLogs();
     }, []);
+
+    useEffect(() => {
+        if (bridgeOnline && activeProjectId && cardsProjectId !== activeProjectId) {
+            void loadCards(activeProjectId);
+        }
+    }, [activeProjectId, bridgeOnline, cardsProjectId, loadCards]);
 
     const addReferences = async (files?: FileList | null) => {
         const imageFiles = Array.from(files || []).filter((file) => file.type.startsWith("image/"));
@@ -273,6 +291,25 @@ export default function ImagePage() {
         message.success(t("imageWorkbench.addedReference"));
     };
 
+    const ensureImageUploadedToProject = async (image: GeneratedImage, sourceUrlOverride?: string): Promise<string> => {
+        const cached = uploadedRelPathByImageIdRef.current.get(image.id);
+        if (cached) return cached;
+        if (!bridgeOnline || !activeProjectId) {
+            throw new Error("请先连接本地工作台并选择当前项目");
+        }
+        const sourceUrl = sourceUrlOverride || previewUrlFor(image.storageKey) || image.dataUrl;
+        const response = await fetch(sourceUrl);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const blob = await response.blob();
+        const subtype = blob.type.split("/")[1] || "png";
+        const extension = subtype === "jpeg" ? "jpg" : subtype;
+        const asset = await useProjectAssetsStore
+            .getState()
+            .uploadAsset(activeProjectId, "assets/generated", `image-${image.id}.${extension}`, blob);
+        uploadedRelPathByImageIdRef.current.set(image.id, asset.relPath);
+        return asset.relPath;
+    };
+
     const saveResultToAssets = async (image: GeneratedImage, index: number) => {
         const stored = await uploadImage(image.dataUrl);
         addAsset({
@@ -287,15 +324,61 @@ export default function ImagePage() {
         message.success(t("common.addedToAssets"));
         if (bridgeOnline && activeProjectId) {
             try {
-                const response = await fetch(stored.url);
-                if (!response.ok) throw new Error(`HTTP ${response.status}`);
-                const blob = await response.blob();
-                const subtype = blob.type.split("/")[1] || "png";
-                const extension = subtype === "jpeg" ? "jpg" : subtype;
-                await useProjectAssetsStore.getState().uploadAsset(activeProjectId, "assets/generated", `image-${image.id}.${extension}`, blob);
+                await ensureImageUploadedToProject(image, stored.url);
             } catch (error) {
                 message.warning(`项目素材保存失败：${error instanceof Error ? error.message : String(error)}`);
             }
+        }
+    };
+
+    type VideoHandoffTarget =
+        | { mode: "new" }
+        | { mode: "existing"; cardId: string; slot: "first_frame" | "last_frame" };
+
+    const sendResultToVideoCard = async (image: GeneratedImage, target: VideoHandoffTarget) => {
+        if (!bridgeOnline || !activeProjectId) {
+            message.warning("请先连接本地工作台并选择当前项目");
+            return;
+        }
+        setHandoffImageId(image.id);
+        try {
+            const relPath = await ensureImageUploadedToProject(image);
+            const allProfiles = useEngineProfilesStore.getState().profiles;
+            const fl2vaSchema = allProfiles.find((p) => p.id === "fl2va_8step") || allProfiles.find((p) => p.kind === "video");
+            const targetProfileId = fl2vaSchema?.id || "fl2va_8step";
+
+            if (target.mode === "new") {
+                const created = await createCard(activeProjectId, {
+                    title: prompt.trim().slice(0, 18) || "首帧视频卡",
+                    profileId: targetProfileId,
+                    promptPrimary: "",
+                    promptZhNote: prompt.trim(),
+                    slots: { first_frame: relPath },
+                    params: defaultParamsForSchema(fl2vaSchema),
+                });
+                setSelectedCardId(created.id);
+                message.success("已存图并新建首帧视频卡");
+                navigate(`/video?card=${encodeURIComponent(created.id)}`);
+                return;
+            }
+
+            const existing = cards.find((c) => c.id === target.cardId);
+            if (!existing) {
+                message.warning("目标视频卡已不存在");
+                return;
+            }
+            const nextProfileId = existing.profileId === "fl2va_8step" ? existing.profileId : targetProfileId;
+            await updateCard(activeProjectId, existing.id, {
+                profileId: nextProfileId,
+                slots: { ...(existing.slots || {}), [target.slot]: relPath },
+            });
+            setSelectedCardId(existing.id);
+            message.success(target.slot === "first_frame" ? "已填入该卡首帧" : "已填入该卡尾帧");
+            navigate(`/video?card=${encodeURIComponent(existing.id)}`);
+        } catch (error) {
+            message.error(`送入视频卡失败：${error instanceof Error ? error.message : String(error)}`);
+        } finally {
+            setHandoffImageId(null);
         }
     };
 
@@ -364,7 +447,7 @@ export default function ImagePage() {
         if (engineModel) {
             const missing = engineSlots.find((slot, index) => slot.required && !references[index]);
             if (!activeEngineSchema || missing || references.length > engineSlots.length) {
-                message.warning(!activeEngineSchema ? "请刷新本地生图工作流" : missing ? `请添加参考图：${missing.label}` : `当前工作流最多接收 ${engineSlots.length} 张参考图`);
+                message.warning(!activeEngineSchema ? "请刷新生图工作流" : missing ? `请添加参考图：${missing.label}` : `当前工作流最多接收 ${engineSlots.length} 张参考图`);
                 return null;
             }
         }
@@ -563,7 +646,17 @@ export default function ImagePage() {
                             <div className="grid gap-4 sm:grid-cols-2 2xl:grid-cols-3">
                                 {results.map((result, index) =>
                                     result.status === "success" && result.image ? (
-                                        <ResultImageCard key={result.id} image={result.image} index={index} onEdit={addResultToReferences} onDownload={downloadImage} onSaveAsset={saveResultToAssets} />
+                                        <ResultImageCard
+                                            key={result.id}
+                                            image={result.image}
+                                            index={index}
+                                            cards={cards}
+                                            handoffLoading={handoffImageId === result.image.id}
+                                            onSendToVideo={(target) => void sendResultToVideoCard(result.image!, target)}
+                                            onEdit={addResultToReferences}
+                                            onDownload={downloadImage}
+                                            onSaveAsset={saveResultToAssets}
+                                        />
                                     ) : result.status === "failed" ? (
                                         <FailedImageCard key={result.id} error={result.error || t("workbench.generationFailed")} onRetry={() => retryResult(index)} />
                                     ) : (
@@ -636,18 +729,54 @@ function GenerationSettings({ config, model, updateConfig, openConfigDialog, eng
 function ResultImageCard({
     image,
     index,
+    cards,
+    handoffLoading,
+    onSendToVideo,
     onEdit,
     onDownload,
     onSaveAsset,
 }: {
     image: GeneratedImage;
     index: number;
+    cards: VideoCard[];
+    handoffLoading: boolean;
+    onSendToVideo: (target: { mode: "new" } | { mode: "existing"; cardId: string; slot: "first_frame" | "last_frame" }) => void;
     onEdit: (image: GeneratedImage, index: number) => void;
     onDownload: (image: GeneratedImage, index: number) => void;
     onSaveAsset: (image: GeneratedImage, index: number) => void;
 }) {
     const { t } = useTranslation();
     useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
+    const recentCards = [...cards].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 5);
+    const videoMenuItems: MenuProps["items"] = [
+        {
+            key: "new",
+            label: "新建首帧视频卡",
+            onClick: () => onSendToVideo({ mode: "new" }),
+        },
+        ...(recentCards.length
+            ? [
+                  { type: "divider" as const },
+                  ...recentCards.map((card) => ({
+                      key: `card-${card.id}`,
+                      label: `填入「${card.shotId ? `${card.shotId} · ` : ""}${card.title}」`,
+                      children: [
+                          {
+                              key: `ff-${card.id}`,
+                              label: "设为首帧",
+                              onClick: () => onSendToVideo({ mode: "existing", cardId: card.id, slot: "first_frame" }),
+                          },
+                          {
+                              key: `lf-${card.id}`,
+                              label: "设为尾帧",
+                              onClick: () => onSendToVideo({ mode: "existing", cardId: card.id, slot: "last_frame" }),
+                          },
+                      ],
+                  })),
+              ]
+            : []),
+    ];
+
     return (
         <div className="overflow-hidden rounded-lg border border-stone-200 bg-background dark:border-stone-800">
             <Image src={previewUrlFor(image.storageKey) || image.dataUrl} preview={{ src: image.dataUrl }} alt={t("imageWorkbench.resultAlt", { count: index + 1 })} className="aspect-square object-cover" />
@@ -659,15 +788,22 @@ function ResultImageCard({
                     <span>{formatBytes(image.bytes)}</span>
                     <span>{formatDuration(image.durationMs)}</span>
                 </div>
-                <div className="grid min-w-0 grid-cols-3 gap-2">
-                    <Tooltip title={t("common.addToAssets")}>
-                        <Button className={RESULT_ACTION_BUTTON_CLASS} size="small" icon={<FolderPlus className="size-3.5" />} onClick={() => void onSaveAsset(image, index)}>
-                            {t("common.addToAssets")}
-                        </Button>
-                    </Tooltip>
+                <div className="grid min-w-0 grid-cols-2 gap-1.5">
+                    <Dropdown trigger={["click"]} menu={{ items: videoMenuItems }} disabled={handoffLoading}>
+                        <Tooltip title="存进项目并设为视频卡首帧或尾帧">
+                            <Button className={RESULT_ACTION_BUTTON_CLASS} size="small" type="primary" ghost icon={<Video className="size-3.5" />} loading={handoffLoading}>
+                                转视频
+                            </Button>
+                        </Tooltip>
+                    </Dropdown>
                     <Tooltip title={t("imageWorkbench.addReference")}>
                         <Button className={RESULT_ACTION_BUTTON_CLASS} size="small" icon={<PenLine className="size-3.5" />} onClick={() => void onEdit(image, index)}>
-                            {t("imageWorkbench.addReference")}
+                            作参考
+                        </Button>
+                    </Tooltip>
+                    <Tooltip title={t("common.addToAssets")}>
+                        <Button className={RESULT_ACTION_BUTTON_CLASS} size="small" icon={<FolderPlus className="size-3.5" />} onClick={() => void onSaveAsset(image, index)}>
+                            存资产
                         </Button>
                     </Tooltip>
                     <Tooltip title={t("common.download")}>

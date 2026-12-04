@@ -25,11 +25,41 @@ export function run(cmd,args,opts={}) {
   const r=spawnSync(cmd,args,{cwd:repo,env,stdio:'inherit',windowsHide:true,...opts});
   if(r.error || r.status!==0) throw Error(cmd+' 执行失败');
 }
-export function python() {
-  for(const args of (win?[['py','-3'],['python'],['python3']]:[['python3'],['python']])) {
-    if(spawnSync(args[0],[...args.slice(1),'-c','import sys;sys.exit(sys.version_info < (3,10))'],{stdio:'ignore'}).status===0) return args;
+export function inspectPython() {
+  const candidates = win ? [['py','-3'],['python'],['python3']] : [['python3'],['python']];
+  let oldVersion = null;
+  let oldExecutable = null;
+  for(const args of candidates) {
+    const r = spawnSync(args[0],[...args.slice(1),'-c','import sys; print(sys.version.split()[0]); print(sys.executable); sys.exit(sys.version_info < (3,10))'],{encoding:'utf8',windowsHide:true,stdio:['ignore','pipe','pipe']});
+    const lines = (r.stdout || '').trim().split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+    const version = lines[0] || null;
+    const executable = lines[1] || null;
+    if(r.status === 0 && version) return {ok:true, cmd:args, version, executable};
+    if(version && !oldVersion) { oldVersion = version; oldExecutable = executable; }
   }
-  throw Error('需要 Python >=3.10');
+  let storePath = null;
+  if(win) {
+    for(const bin of ['python','python3']) {
+      const w = spawnSync('where.exe',[bin],{encoding:'utf8',windowsHide:true,stdio:['ignore','pipe','pipe']});
+      if(w.status === 0 && w.stdout) {
+        const hit = w.stdout.split(/\r?\n/).map(s=>s.trim()).find(line=>/\\Microsoft\\WindowsApps\\python/i.test(line));
+        if(hit) { storePath = hit; break; }
+      }
+    }
+  }
+  return {ok:false, version:oldVersion, executable:oldExecutable || storePath, isStoreAlias:Boolean(storePath), storePath};
+}
+export function python() {
+  const info = inspectPython();
+  if(info.ok) return info.cmd;
+  throw Error(info.isStoreAlias ? '需要 Python >=3.10（当前命中了 Windows 应用商店假命令 WindowsApps\\python.exe）' : '需要 Python >=3.10');
+}
+export function maskRemoteHost(rawUrl) {
+  if(!rawUrl) return '';
+  try {
+    const host = new URL(rawUrl).hostname || '';
+    return host ? host.slice(0,1) + '***' : '';
+  } catch { return ''; }
 }
 export function archive(action,src,dest) {
   const [cmd,...args]=python();

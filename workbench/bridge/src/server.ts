@@ -66,6 +66,7 @@ import type {
     BridgeHealth,
     CanvasBridgeOp,
     CanvasDocument,
+    RemoteEndpointHealth,
     VideoCard,
 } from "./types.ts";
 
@@ -154,6 +155,76 @@ export function createBridgeServer(options: BridgeServerOptions) {
     const engineClient = createEngineClient(resolveEngineUrl);
     const eventBus = createEventBus();
 
+    const remoteProbeCache: Partial<
+        Record<"primary" | "backup", { url: string; reachable: boolean; checkedAt: string; ts: number }>
+    > = {};
+
+    const maskHost = (rawUrl: string): string => {
+        try {
+            const hostName = new URL(rawUrl).hostname || "";
+            return hostName ? `${hostName.slice(0, 1)}***` : "";
+        } catch {
+            return "";
+        }
+    };
+
+    const resolveRemoteComfyHealth = async (
+        probeRemote: boolean,
+        engineData: unknown,
+    ): Promise<{ primary: RemoteEndpointHealth; backup: RemoteEndpointHealth }> => {
+        const envSource = options.codexEnv ?? process.env;
+        const engineRemote =
+            engineData && typeof engineData === "object" && "remote_http" in engineData
+                ? (engineData as { remote_http?: Record<string, { configured?: boolean; host?: string }> }).remote_http
+                : undefined;
+        const authHeader = (envSource.REMOTE_COMFY_AUTH_HEADER || "Authorization").trim() || "Authorization";
+        const authToken = (envSource.REMOTE_COMFY_TOKEN || "").trim();
+        const headers: Record<string, string> = authToken
+            ? {
+                  [authHeader]:
+                      authHeader.toLowerCase() === "authorization" ? `Bearer ${authToken}` : authToken,
+              }
+            : {};
+
+        const resolveSlot = async (slot: "primary" | "backup"): Promise<RemoteEndpointHealth> => {
+            const rawUrl = (envSource[`REMOTE_COMFY_${slot.toUpperCase()}_URL`] || "").trim().replace(/\/+$/, "");
+            const engineSlot = engineRemote?.[slot];
+            const configured = Boolean(rawUrl || engineSlot?.configured);
+            if (!configured) {
+                return { configured: false, reachable: null };
+            }
+            const hostLabel = rawUrl ? maskHost(rawUrl) : (engineSlot?.host || "");
+            const now = Date.now();
+            const cached = remoteProbeCache[slot];
+            if (probeRemote && rawUrl) {
+                if (cached && cached.url === rawUrl && now - cached.ts < 5_000) {
+                    return { configured: true, host: hostLabel, reachable: cached.reachable, checkedAt: cached.checkedAt };
+                }
+                let reachable = false;
+                try {
+                    const res = await fetch(`${rawUrl}/history?max_items=1`, {
+                        headers,
+                        redirect: "error",
+                        signal: AbortSignal.timeout(2500),
+                    });
+                    reachable = res.ok;
+                } catch {
+                    reachable = false;
+                }
+                const checkedAt = new Date().toISOString();
+                remoteProbeCache[slot] = { url: rawUrl, reachable, checkedAt, ts: now };
+                return { configured: true, host: hostLabel, reachable, checkedAt };
+            }
+            if (cached && (!rawUrl || cached.url === rawUrl) && now - cached.ts < 300_000) {
+                return { configured: true, host: hostLabel, reachable: cached.reachable, checkedAt: cached.checkedAt };
+            }
+            return { configured: true, host: hostLabel, reachable: null };
+        };
+
+        const [primary, backup] = await Promise.all([resolveSlot("primary"), resolveSlot("backup")]);
+        return { primary, backup };
+    };
+
     const getBoundPort = (): number => {
         const addr = server.address();
         if (addr && typeof addr === "object") {
@@ -178,11 +249,13 @@ export function createBridgeServer(options: BridgeServerOptions) {
 
         // GET /api/health
         if (method === "GET" && pathname === "/api/health") {
+            const probeRemote = query.get("probeRemote") === "1";
             const [cfg, engineUrl, health] = await Promise.all([
                 readStudioConfig(studioRoot),
                 resolveEngineUrl(),
                 engineClient.checkHealth(),
             ]);
+            const remoteComfy = await resolveRemoteComfyHealth(probeRemote, health.data);
             const payload: BridgeHealth = {
                 ok: true,
                 service: "aigc-studio-bridge",
@@ -192,6 +265,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
                 engineUrl,
                 engineHealthy: health.healthy,
                 codexImageAvailable: detectCodexImageAvailability({ env: options.codexEnv }).available,
+                remoteComfy,
             };
             sendJson(res, 200, payload);
             return;

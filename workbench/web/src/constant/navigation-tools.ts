@@ -10,31 +10,31 @@ export const primaryNavigationTools = [
         icon: Maximize2,
     },
     {
-        slug: "shots",
-        icon: Clapperboard,
+        slug: "image",
+        icon: ImagePlus,
     },
-    {
-        slug: "assets",
-        icon: Images,
-    },
-    {
-        slug: "config",
-        icon: Settings2,
-    },
-] as const;
-
-export const secondaryNavigationTools = [
     {
         slug: "video",
         icon: Video,
     },
     {
-        slug: "image",
-        icon: ImagePlus,
+        slug: "assets",
+        icon: Images,
+    },
+] as const;
+
+export const secondaryNavigationTools = [
+    {
+        slug: "shots",
+        icon: Clapperboard,
     },
     {
         slug: "prompts",
         icon: FileText,
+    },
+    {
+        slug: "config",
+        icon: Settings2,
     },
 ] as const;
 

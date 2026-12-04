@@ -50,7 +50,7 @@ export function MobileNavDrawer({ open, activeToolSlug, onClose }: MobileNavDraw
     );
 
     return (
-        <Drawer title={t("topNav.navigation")} placement="left" size={280} open={open} onClose={onClose} className="md:hidden">
+        <Drawer title={t("topNav.navigation")} placement="left" size={280} open={open} onClose={onClose} className="lg:hidden">
             <div className="space-y-5">
                 {renderGroup(t("topNav.workspace"), primaryNavigationTools)}
                 <div className="border-t border-stone-200 dark:border-stone-800" />

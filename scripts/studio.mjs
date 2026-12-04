@@ -4,15 +4,16 @@ import os from 'node:os';
 import net from 'node:net';
 import {spawn,spawnSync,execFile} from 'node:child_process';
 import {setTimeout as delay} from 'node:timers/promises';
+import {Transform} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
 import {parseArgs} from 'node:util';
-import {repo,local,template,env,win,userRoot,run,python,archive} from './shared.mjs';
+import {repo,local,template,env,win,userRoot,run,python,inspectPython,maskRemoteHost,archive} from './shared.mjs';
 
 const [command,...args]=process.argv.slice(2);
 const options=Object.fromEntries(['demo-zip','zip','primary','backup','token'].map(k=>[k,{type:'string'}]));
 for(const k of ['skip-demo','force-stop','help']) options[k]={type:'boolean'};
 const {values:v}=parseArgs({args,options});
-const usage='studio.mjs setup [--demo-zip PATH | --skip-demo] | start | stop | status | health | update [--force-stop] | download-demo [--zip PATH] | set-remote --primary URL [--backup URL] [--token TOKEN]';
+const usage='studio.mjs doctor | setup [--demo-zip PATH | --skip-demo] | start | stop | status | health | update [--force-stop] | download-demo [--zip PATH] | set-remote --primary URL [--backup URL] [--token TOKEN]';
 const p=(...a)=>path.join(repo,...a);
 const runtime=p('.studio-runtime.json');
 const venv=p('engine','.venv',win?'Scripts':'bin',win?'python.exe':'python');
@@ -57,9 +58,38 @@ async function demo(root, supplied) {
       temp=fs.mkdtempSync(path.join(os.tmpdir(),'studio-demo-'));
       file=path.join(temp,name);
       const url='https://github.com/'+env.STUDIO_GITHUB_REPO+'/releases/download/'+encodeURIComponent(env.STUDIO_DEMO_RELEASE_TAG)+'/'+name;
-      const res=await fetch(url,{signal:AbortSignal.timeout(300000)});
-      if(!res.ok) throw Error('示范工程下载失败 HTTP '+res.status);
-      await pipeline(res.body,fs.createWriteStream(file));
+      console.log('开始下载示范工程 '+name+' ...');
+      try {
+        const res=await fetch(url,{signal:AbortSignal.timeout(300000)});
+        if(!res.ok) throw Error('HTTP '+res.status);
+        const totalBytes=Number(res.headers.get('content-length')||0);
+        let downloaded=0;
+        let lastPct=-1;
+        let lastLogAt=Date.now();
+        const tracker=new Transform({
+          transform(chunk,enc,cb){
+            downloaded+=chunk.length;
+            const now=Date.now();
+            if(totalBytes>0){
+              const pct=Math.min(100,Math.floor((downloaded/totalBytes)*100));
+              if((pct>=lastPct+5 || now-lastLogAt>=1500) && (pct!==lastPct || now-lastLogAt>=1500)){
+                lastPct=pct;
+                lastLogAt=now;
+                console.log('下载示范工程：'+pct+'% ('+(downloaded/1048576).toFixed(1)+' / '+(totalBytes/1048576).toFixed(1)+' MB)');
+              }
+            } else if(now-lastLogAt>=1500){
+              lastLogAt=now;
+              console.log('下载示范工程：已下载 '+(downloaded/1048576).toFixed(1)+' MB');
+            }
+            cb(null,chunk);
+          }
+        });
+        await pipeline(res.body,tracker,fs.createWriteStream(file));
+        if(totalBytes>0 && lastPct<100) console.log('下载示范工程：100% ('+(downloaded/1048576).toFixed(1)+' / '+(totalBytes/1048576).toFixed(1)+' MB)');
+      } catch(err) {
+        const detail=err instanceof Error?err.message:String(err);
+        throw Error('示范工程下载失败（'+detail+'）。国内网络如连接 GitHub 较慢，可先设置代理并附带 NODE_USE_ENV_PROXY=1 重试，或手动下载 '+name+' 后运行：node scripts/studio.mjs setup --demo-zip <文件路径>');
+      }
     }
     archive('install',file,projects);
     const cfg=path.join(root,'studio.json');
@@ -201,8 +231,98 @@ function setRemote() {
   fs.renameSync(temp,local);
   console.log('远端配置已保存，重启后生效');
 }
+function probeCmd(cmd,args) {
+  const r=win&&['pnpm','npm'].includes(cmd)?spawnSync('cmd.exe',['/d','/c',cmd,...args],{encoding:'utf8',windowsHide:true,stdio:['ignore','pipe','pipe']}):spawnSync(cmd,args,{encoding:'utf8',windowsHide:true,stdio:['ignore','pipe','pipe']});
+  return {ok:!r.error&&r.status===0, out:(r.stdout||'').trim()};
+}
+async function doctor() {
+  let hasBlockingError=false;
+  const line=(tag,name,detail)=>console.log(tag+' '+name+'：'+detail);
+
+  // 1. Git
+  const gitRes=probeCmd('git',['--version']);
+  if(gitRes.ok) line('[通过]','Git',gitRes.out);
+  else { hasBlockingError=true; line('[缺失]','Git','未检测到 Git。Windows: winget install -e --id Git.Git | macOS: brew install git'); }
+
+  // 2. Node.js
+  const [nMajor,nMinor]=process.versions.node.split('.').map(Number);
+  if(nMajor>22 || (nMajor===22 && nMinor>=18)) line('[通过]','Node.js',process.version+'（满足 >=22.18 推荐要求）');
+  else if(nMajor===22 && nMinor>=6) line('[提示]','Node.js',process.version+'（可用，但建议升级到 Node 22.18 LTS 以上）');
+  else { hasBlockingError=true; line('[缺失]','Node.js',process.version+' 版本过低，需要 >=22.6（推荐 22.18 LTS 以上）。Windows: winget install -e --id OpenJS.NodeJS.LTS | macOS: brew install node@22'); }
+
+  // 3. Python
+  const py=inspectPython();
+  if(py.ok) line('[通过]','Python','Python '+py.version);
+  else if(py.isStoreAlias) { hasBlockingError=true; line('[缺失]','Python','检测到 Windows 应用商店占位假命令 WindowsApps\\python.exe，不是可用 Python；请安装 Python 3.12：winget install -e --id Python.Python.3.12，并在系统设置「应用执行别名」中关闭 python.exe'); }
+  else { hasBlockingError=true; line('[缺失]','Python',(py.version?'当前为 '+py.version+'，':'未检测到可用版本，')+'需要 Python >= 3.10。Windows: winget install -e --id Python.Python.3.12 | macOS: brew install python@3.12'); }
+
+  // 4. pnpm / npm
+  const pnpmRes=probeCmd('pnpm',['--version']);
+  const npmRes=probeCmd('npm',['--version']);
+  if(pnpmRes.ok) line('[通过]','包管理器','pnpm '+pnpmRes.out);
+  else if(npmRes.ok) line('[提示]','包管理器','npm '+npmRes.out+'（未装 pnpm，安装依赖时将自动降级用 npm）');
+  else { hasBlockingError=true; line('[缺失]','包管理器','未检测到 pnpm 或 npm，请重装 Node.js 22 LTS'); }
+
+  // 5. STUDIO_ROOT & initialized deps
+  try {
+    const root=userRoot();
+    const readyParts=[
+      '引擎环境 '+(fs.existsSync(venv)?'已就绪':'未初始化'),
+      'Bridge 依赖 '+(fs.existsSync(p('workbench','bridge','node_modules'))?'已就绪':'未初始化'),
+      '前端依赖 '+(fs.existsSync(p('workbench','web','node_modules'))?'已就绪':'未初始化'),
+    ];
+    line('[通过]','数据隔离目录',root+'（'+readyParts.join(' / ')+'）');
+  } catch(err) {
+    hasBlockingError=true;
+    line('[缺失]','数据隔离目录',err instanceof Error?err.message:String(err));
+  }
+
+  // 6. Local ports
+  const running=fs.existsSync(runtime);
+  const portStates=await Promise.all(ports.map(async (port,i)=>{
+    if(running && await probe(endpoints[i])) return port+' 运行中（当前工作台）';
+    try { await free(port); return port+' 空闲可用'; }
+    catch { return port+' 被占用（可在 .env.local 调整端口）'; }
+  }));
+  line('[通过]','本地端口',portStates.join(' | '));
+
+  // 7. Codex CLI (optional, never blocking)
+  const codexDisabled=['false','0','no','off'].includes((env.CODEX_IMAGE_ENABLED||'').trim().toLowerCase());
+  if(codexDisabled) {
+    line('[提示]','Codex 生图','已在 .env.local 关闭（CODEX_IMAGE_ENABLED=false），生图将改走云端 H3 Image');
+  } else {
+    const customCodex=(env.CODEX_BIN||'').trim();
+    const hasCodex=(customCodex && fs.existsSync(customCodex)) || probeCmd(win?'where.exe':'which',['codex']).ok;
+    if(hasCodex) line('[通过]','Codex 生图','已检测到 Codex CLI，生图默认走本机免云端显卡');
+    else line('[提示]','Codex 生图','未安装（完全可选，不影响使用；生图将自动改走云端 H3 Image）');
+  }
+
+  // 8. Remote ComfyUI (.env.local)
+  const remoteSlots=[['PRIMARY','主槽'],['BACKUP','备槽']].map(([slot,name])=>[name,(env['REMOTE_COMFY_'+slot+'_URL']||'').trim()]);
+  const configuredSlots=remoteSlots.filter(([,u])=>Boolean(u));
+  if(!configuredSlots.length) {
+    line('[提示]','云端显卡地址','尚未配置（拿到维护者发来的 6006 地址后运行 node scripts/studio.mjs set-remote --primary "..." 写入）');
+  } else {
+    const key=env.REMOTE_COMFY_AUTH_HEADER||'Authorization';
+    const token=env.REMOTE_COMFY_TOKEN;
+    const headers=token?{[key]:key.toLowerCase()==='authorization'?'Bearer '+token:token}:{};
+    for(const [name,url] of configuredSlots) {
+      const mask=maskRemoteHost(url)||'***';
+      const ok=await probe(url.replace(/\/$/,'')+'/history?max_items=1',headers);
+      line(ok?'[通过]':'[提示]','云端显卡'+name,'已配置 ('+mask+') · '+(ok?'在线':'当前未连通（若云端显卡未开机属正常）'));
+    }
+  }
+
+  if(hasBlockingError) {
+    console.log('\n存在必需依赖缺失，请先按上方提示补齐后再运行 setup。');
+    process.exitCode=1;
+  } else {
+    console.log('\n体检通过，可继续运行 setup 安装依赖或 start 启动工作台。');
+  }
+}
 async function main(){
   if(!command||command==='--help'||v.help) return console.log(usage);
+  if(command==='doctor') return doctor();
   if(Number(process.versions.node.split('.')[0])<22) throw Error('需要 Node >=22');
   const root=userRoot();
   const readState=()=>JSON.parse(fs.readFileSync(runtime,'utf8'));

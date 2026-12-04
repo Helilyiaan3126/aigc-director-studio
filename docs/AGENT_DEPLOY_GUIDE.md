@@ -16,17 +16,33 @@
 
 ---
 
-## 1. 环境前置检查
+## 1. 环境前置体检（`doctor` 起手）与自动补齐
 
-执行以下命令核对本地工具版本：
+克隆或进入仓库目录后，先运行环境体检命令（或先检查基本工具版本）：
 
 ```bash
-git --version
-node -v        # 需要 Node.js >= 22.18（支持原生运行 .ts）
-python --version || python3 --version   # 需要 Python >= 3.10
+# 先拉取或进入仓库后再运行：
+node scripts/studio.mjs doctor
+# 如不确定 Node 是否已装：
+# Windows（绕过 PowerShell 执行策略限制）：powershell -ExecutionPolicy Bypass -File .\scripts\doctor.ps1
+# macOS / Linux：bash scripts/doctor.sh
 ```
 
-如缺失任一项，先引导用户安装对应官方安装包（Windows 可用 `winget`，macOS 可用 `brew`）后再继续。
+若检测到缺失必需环境，AI 助手**直接按下面对照表帮用户安装或引导装好**，再继续 `setup`：
+
+| 依赖项 | 最低与推荐版本 | Windows 安装命令（`winget`） | macOS 安装命令（`brew`） | 说明 |
+|---|---|---|---|---|
+| **Git** | >= 2.30 | `winget install -e --id Git.Git` | `brew install git` | 拉取仓库与无损更新必需 |
+| **Node.js** | >= 22.6（推荐 >= 22.18 LTS） | `winget install -e --id OpenJS.NodeJS.LTS` | `brew install node@22` | 22.18+ 支持免标志原生运行 `.ts` |
+| **Python** | >= 3.10（推荐 3.12） | `winget install -e --id Python.Python.3.12` | `brew install python@3.12` | 仅用于创建引擎虚拟环境与解压示范包 |
+| **pnpm** | 可选（推荐 >= 10） | `npm install -g pnpm` | `npm install -g pnpm` | 未装时 `setup` 自动降级走 `npm` |
+| **Codex CLI** | 可选 | `npm install -g @openai/codex` | `npm install -g @openai/codex` | **未装绝不报错**：工作台自动切换为云端 `H3 Image` 生图 |
+
+### 常见裸机排障 3 条（直接对照处理）
+
+1. **Windows PowerShell 禁止运行脚本（执行策略拦截）**：一旦 Node 装好，一律直接跑 `node scripts/studio.mjs <子命令>`，天然不受 PowerShell 执行策略拦截；尚未装 Node 前如需跑 `.ps1`，使用 `powershell -ExecutionPolicy Bypass -File .\scripts\doctor.ps1`。
+2. **Windows 微软商店假 Python（`WindowsApps\python.exe`）**：部分 Win10/11 默认把 `python` 指向应用商店跳转页，导致建 `.venv` 失败；`doctor` 会标红点破，按上表装真 Python 3.12，并在 Windows「系统设置 → 应用 → 高级应用设置 → 应用执行别名」里关掉 `python.exe` 和 `python3.exe` 即可。
+3. **示范工程下载超时或较慢（约 270MB）**：`setup` 会实时打印下载百分比；若国内直连 GitHub Releases 过慢，可开启代理后附带 `NODE_USE_ENV_PROXY=1` 重试，或先传 `--skip-demo` 跑通服务再补跑 `node scripts/studio.mjs download-demo --zip <本地压缩包路径>`。
 
 ---
 
@@ -35,22 +51,17 @@ python --version || python3 --version   # 需要 Python >= 3.10
 ```bash
 git clone https://github.com/Helilyiaan3126/aigc-director-studio.git
 cd aigc-director-studio
+node scripts/studio.mjs doctor
 ```
 
-执行一键首次安装（自动创建独立 `STUDIO_ROOT`、初始化 `.env.local`、建立 `engine/.venv`、安装工作台依赖，并从 Release 拉取示范工程到 `STUDIO_ROOT/projects/zhiqing-demo/`）：
+体检全绿（`Codex` 标提示属正常，不阻塞）后，执行一键首次安装（自动创建独立 `STUDIO_ROOT`、初始化 `.env.local`、建立 `engine/.venv`、安装工作台依赖，并带进度条拉取示范工程到 `STUDIO_ROOT/projects/zhiqing-demo/`）：
 
-- **Windows (PowerShell)**：
-  ```powershell
-  .\scripts\setup.ps1
-  ```
-- **macOS / Linux (Terminal)**：
-  ```bash
-  bash scripts/setup.sh
-  ```
-- **跨平台直接调用**：
+- **通用首选（Win / Mac 均可用，免 PowerShell 执行策略问题）**：
   ```bash
   node scripts/studio.mjs setup
   ```
+- **Windows (PowerShell)**：`powershell -ExecutionPolicy Bypass -File .\scripts\setup.ps1`
+- **macOS / Linux (Terminal)**：`bash scripts/setup.sh`
 
 如果用户本地已有离线示范压缩包 `zhiqing-demo-v1.0.0.zip`，可传 `--demo-zip <路径>` 离线解压；如果 `STUDIO_ROOT/projects/zhiqing-demo` 已存在，脚本会自动跳过，绝不覆盖。
 
@@ -154,7 +165,7 @@ node scripts/workbench-cli.mjs resolve zhiqing-demo A01 "已按批注修改提�
 node scripts/studio.mjs health
 ```
 确认以下五项均正常：
-1. `engine (:8199)` 返回健康状态，且列出首期云端主力 profiles（默认 6 套：480P/768P 视频、FL2VA 首帧、RelayVSR 2K 超分、H3 Image INT8 文生图/编辑）；
+1. `engine (:8199)` 返回健康状态，且列出首期云端主力 profiles（默认 6 套：480P/768P 多图参考视频、首尾帧生视频（尾帧可选）、2K 清晰度超分、云端 H3 文生图/改图）；
 2. `bridge (:17373)` 返回健康状态，且 `projects` 列表包含 `zhiqing-demo`；
 3. `web (:17372)` 可正常访问且 `/studio-api/health` 代理通畅；
 4. `remote_comfy` 主地址（及可选备地址）连通性状态清晰（只打印脱敏摘要，不回显口令）；

@@ -1,6 +1,6 @@
 {
   "id": "fl2va_8step",
-  "label": "首帧锁死分支 (FL2VA 8步 I2VA)",
+  "label": "首尾帧生视频 · 768P（尾帧可选）",
   "backend": "remote_http",
   "mode": "i2va",
   "template": "fl2va_8step.api.json",
@@ -11,7 +11,7 @@
   "fps": 24,
   "default_duration_sec": 8,
   "uses_speed_slider": false,
-  "max_refs": 1,
+  "max_refs": 2,
   "default_upscale_2k": false,
   "presets": {
     "16:9": [
@@ -23,15 +23,23 @@
       1344
     ]
   },
-  "summary": "minimax_h3_fl2va_pruned_int8 + fl2v_turbo_8step(1.0) + SigmaShift(12/3)",
+  "summary": "锁定开场首帧，可选再锁结尾尾帧，适合先出图再做可控镜头",
   "slots": [
     {
       "key": "first_frame",
-      "label": "首帧锁定图",
+      "label": "首帧图",
       "mediaType": "image",
       "required": true,
       "maxCount": 1,
-      "description": "锁定视频首帧画面（必填）"
+      "description": "必填：锁定视频开场第一帧"
+    },
+    {
+      "key": "last_frame",
+      "label": "尾帧图",
+      "mediaType": "image",
+      "required": false,
+      "maxCount": 1,
+      "description": "可选：锁定视频结尾帧，不填则仅锁首帧"
     }
   ],
   "params": [

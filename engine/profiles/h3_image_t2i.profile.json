@@ -1,6 +1,6 @@
 {
   "id": "h3_image_t2i",
-  "label": "MiniMax H3 文生图 (INT8)",
+  "label": "云端 H3 文生图（备用）",
   "backend": "remote_http",
   "mode": "t2i",
   "template": "h3_image_t2i.api.json",
@@ -32,7 +32,7 @@
       2048
     ]
   },
-  "summary": "MiniMax H3 Image INT8 convrot 文生图",
+  "summary": "本机无 Codex 时走云端显卡出图，适合人物、场景与首尾帧",
   "slots": [],
   "params": [
     {

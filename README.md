@@ -10,11 +10,11 @@
 
 不需要自己敲命令，直接把本仓库与维护者微信私发的云端地址交给你的 AI 助手（T3 Code / Codex / Cursor / TRAE / WorkBuddy 等）：
 
-1. **首次安装**：让你的 AI 助手读取并执行 [docs/AGENT_DEPLOY_GUIDE.md](docs/AGENT_DEPLOY_GUIDE.md)。
+1. **首次体检与安装**：让你的 AI 助手读取并执行 [docs/AGENT_DEPLOY_GUIDE.md](docs/AGENT_DEPLOY_GUIDE.md)（内含 `doctor` 一键体检与缺依赖安装命令）。
 2. **填入云端地址**：把维护者微信发你的主/备 6006 地址发给助手，写入本地 `.env.local`（不会进 Git）。
-3. **启动创作**：打开 `http://127.0.0.1:17372/embed`（或 `http://127.0.0.1:17372`），即可查看自带的《植青小屋》示范工程并开始拍片。
+3. **启动创作**：打开 `http://127.0.0.1:17372/embed`（或 `http://127.0.0.1:17372`），在首页状态大卡一眼确认服务与云端连通后，从「生图 → 转视频（首尾帧）→ 2K 超分」开始拍片。
 
-完整面向非程序员的使用说明见：[docs/HUMAN_QUICKSTART.md](docs/HUMAN_QUICKSTART.md)。
+新手朋友可直接双击打开离线交互教程：[docs/FRIEND_TUTORIAL.html](docs/FRIEND_TUTORIAL.html)（图文+一键复制话术）；纯文字简版见 [docs/HUMAN_QUICKSTART.md](docs/HUMAN_QUICKSTART.md)。
 
 ---
 
@@ -51,7 +51,8 @@
 
 | 面向谁 | 文档路径 | 说明 |
 |---|---|---|
-| 朋友（人类） | [docs/HUMAN_QUICKSTART.md](docs/HUMAN_QUICKSTART.md) | 极简 3 步部署与日常使用指南 |
+| 朋友（交互网页） | [docs/FRIEND_TUTORIAL.html](docs/FRIEND_TUTORIAL.html) | 双击即看，含状态图示、档位对比与一键复制话术 |
+| 朋友（Markdown） | [docs/HUMAN_QUICKSTART.md](docs/HUMAN_QUICKSTART.md) | 极简 3 步部署与日常使用指南 |
 | 朋友的 AI Agent | [docs/AGENT_DEPLOY_GUIDE.md](docs/AGENT_DEPLOY_GUIDE.md) | 机器可执行部署、MCP 接驳、微信凭据注入与无损更新 |
 | 写提示词与改画布 | [skills/h3/SKILL.md](skills/h3/SKILL.md) | 唯一外发 MiniMax H3 官方机械忠实版技能 |
 | 维护者（云端运维） | [docs/AUTODL_IMAGE_CHECKLIST.md](docs/AUTODL_IMAGE_CHECKLIST.md) | AutoDL 基础镜像 10 分钟一键固化与双实例验收单 |

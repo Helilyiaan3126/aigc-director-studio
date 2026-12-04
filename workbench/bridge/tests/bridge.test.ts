@@ -1515,4 +1515,82 @@ console.log(JSON.stringify({ type: "turn.completed" }));
             await fs.rm(tmpRoot, { recursive: true, force: true });
         }
     });
+
+    test("/api/health reports masked remoteComfy, probes only with ?probeRemote=1, and caches result", async () => {
+        const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "studio-health-remote-"));
+        const studioRoot = path.join(tmpRoot, "studio");
+        await fs.mkdir(path.join(studioRoot, "projects", "p1", ".workbench"), { recursive: true });
+        await fs.writeFile(
+            path.join(studioRoot, "studio.json"),
+            JSON.stringify({ studio_root: studioRoot, active_project: "p1" }),
+        );
+        await fs.writeFile(
+            path.join(studioRoot, "projects", "p1", ".workbench", "project.json"),
+            JSON.stringify({ id: "p1", title: "Health Test" }),
+        );
+
+        let remoteProbeCount = 0;
+        let seenAuthHeader = "";
+        const mockComfy = http.createServer((req, res) => {
+            if ((req.url || "").startsWith("/history")) {
+                remoteProbeCount += 1;
+                seenAuthHeader = String(req.headers.authorization || "");
+                res.writeHead(200, { "Content-Type": "application/json" });
+                res.end("{}");
+                return;
+            }
+            res.writeHead(404);
+            res.end();
+        });
+        await new Promise<void>((resolve) => mockComfy.listen(0, "127.0.0.1", resolve));
+        const comfyPort = (mockComfy.address() as { port: number }).port;
+        const primaryUrl = `http://127.0.0.1:${comfyPort}`;
+        const secretToken = "super-secret-remote-token-xyz";
+
+        const fakeEngine = await startFakeEngine(path.join(tmpRoot, "ext"));
+        const bridge = createBridgeServer({
+            studioRoot,
+            port: 0,
+            host: "127.0.0.1",
+            engineUrl: fakeEngine.url,
+            codexEnv: {
+                ...process.env,
+                CODEX_IMAGE_ENABLED: "false",
+                REMOTE_COMFY_PRIMARY_URL: primaryUrl,
+                REMOTE_COMFY_TOKEN: secretToken,
+            },
+        });
+        const info = await bridge.start();
+        try {
+            // 1. Default health check must NOT probe remote ComfyUI
+            const h1 = await apiJson<BridgeHealth>(info.url, "/api/health");
+            assert.equal(h1.status, 200);
+            assert.equal(remoteProbeCount, 0);
+            assert.equal(h1.data.remoteComfy?.primary.configured, true);
+            assert.equal(h1.data.remoteComfy?.primary.host, "1***");
+            assert.equal(h1.data.remoteComfy?.primary.reachable, null);
+            assert.equal(h1.data.remoteComfy?.backup.configured, false);
+            assert.equal(JSON.stringify(h1.data).includes(primaryUrl), false);
+            assert.equal(JSON.stringify(h1.data).includes(secretToken), false);
+
+            // 2. Explicit ?probeRemote=1 hits remote ComfyUI once with Bearer token
+            const h2 = await apiJson<BridgeHealth>(info.url, "/api/health?probeRemote=1");
+            assert.equal(h2.status, 200);
+            assert.equal(remoteProbeCount, 1);
+            assert.equal(seenAuthHeader, `Bearer ${secretToken}`);
+            assert.equal(h2.data.remoteComfy?.primary.reachable, true);
+            assert.ok(h2.data.remoteComfy?.primary.checkedAt);
+
+            // 3. Subsequent default health check serves cached result without probing remote again
+            const h3 = await apiJson<BridgeHealth>(info.url, "/api/health");
+            assert.equal(h3.status, 200);
+            assert.equal(remoteProbeCount, 1);
+            assert.equal(h3.data.remoteComfy?.primary.reachable, true);
+        } finally {
+            await bridge.stop();
+            await fakeEngine.close();
+            await new Promise<void>((resolve) => mockComfy.close(() => resolve()));
+            await fs.rm(tmpRoot, { recursive: true, force: true });
+        }
+    });
 });

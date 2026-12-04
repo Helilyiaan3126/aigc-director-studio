@@ -1,7 +1,7 @@
 import { create } from "zustand";
 
 import { studioApi } from "../api";
-import type { StudioProjectSummary } from "../types";
+import type { BridgeHealth, StudioProjectSummary } from "../types";
 import { useEngineProfilesStore } from "./use-engine-profiles-store";
 
 type StudioStore = {
@@ -10,12 +10,16 @@ type StudioStore = {
     bridgeOnline: boolean;
     engineHealthy: boolean;
     engineUrl: string;
+    codexImageAvailable: boolean;
+    remoteComfy: BridgeHealth["remoteComfy"] | null;
+    probingRemote: boolean;
     studioRoot: string;
     activeProjectId: string | null;
     projects: StudioProjectSummary[];
     error: string | null;
     init: () => Promise<void>;
     refresh: () => Promise<void>;
+    probeRemote: () => Promise<void>;
     switchProject: (projectId: string) => Promise<void>;
     createProject: (input: { projectId: string; title: string; summary?: string; aspect?: string }) => Promise<StudioProjectSummary>;
 };
@@ -29,6 +33,9 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     bridgeOnline: false,
     engineHealthy: false,
     engineUrl: "地址待获取",
+    codexImageAvailable: false,
+    remoteComfy: null,
+    probingRemote: false,
     studioRoot: "",
     activeProjectId: null,
     projects: [],
@@ -65,6 +72,8 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
                 bridgeOnline: Boolean(health.ok),
                 engineHealthy: Boolean(health.engineHealthy),
                 engineUrl: health.engineUrl || "地址待获取",
+                codexImageAvailable: Boolean(health.codexImageAvailable),
+                remoteComfy: health.remoteComfy ?? null,
                 studioRoot: list.studioRoot || health.studioRoot,
                 activeProjectId: list.activeProjectId ?? health.activeProject ?? null,
                 projects: list.projects,
@@ -93,8 +102,29 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
                 loading: false,
                 bridgeOnline: false,
                 engineHealthy: false,
+                codexImageAvailable: false,
+                remoteComfy: null,
                 error: err instanceof Error ? err.message : "Studio Bridge 未连接",
             });
+        }
+    },
+
+    probeRemote: async () => {
+        if (get().probingRemote) return;
+        set({ probingRemote: true });
+        try {
+            const health = await studioApi.getHealth({ probeRemote: true });
+            set({
+                bridgeOnline: Boolean(health.ok),
+                engineHealthy: Boolean(health.engineHealthy),
+                engineUrl: health.engineUrl || get().engineUrl,
+                codexImageAvailable: Boolean(health.codexImageAvailable),
+                remoteComfy: health.remoteComfy ?? null,
+            });
+        } catch {
+            // Keep existing status if probe fails
+        } finally {
+            set({ probingRemote: false });
         }
     },
 

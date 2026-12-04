@@ -87,7 +87,7 @@ export function AppTopNav() {
         <>
             {!hideHeader ? (
                 <header className="sticky top-0 z-20 h-16 shrink-0 border-b border-stone-200 bg-background/92 backdrop-blur-xl dark:border-stone-800">
-                    <div className="mx-auto flex h-full max-w-[1680px] items-stretch justify-between gap-4 px-5 lg:px-8">
+                    <div className="mx-auto flex h-full max-w-[1680px] items-stretch justify-between gap-3 px-4 lg:gap-4 lg:px-6 xl:px-8">
                         <div className="flex min-w-0 items-center">
                             <Link
                                 to="/"
@@ -105,7 +105,7 @@ export function AppTopNav() {
 
                             <button
                                 type="button"
-                                className="ml-3 inline-flex size-8 shrink-0 items-center justify-center rounded-md text-stone-600 transition hover:bg-stone-100 hover:text-stone-950 md:hidden dark:text-stone-300 dark:hover:bg-stone-800 dark:hover:text-white"
+                                className="ml-2.5 inline-flex size-8 shrink-0 items-center justify-center rounded-md text-stone-600 transition hover:bg-stone-100 hover:text-stone-950 lg:hidden dark:text-stone-300 dark:hover:bg-stone-800 dark:hover:text-white"
                                 onClick={() => setMobileNavOpen(true)}
                                 aria-label={t("topNav.openMenu")}
                                 title={t("topNav.menu")}
@@ -113,7 +113,7 @@ export function AppTopNav() {
                                 <Menu className="size-5" />
                             </button>
 
-                            <nav aria-label={t("topNav.navigation")} className="ml-6 hidden h-16 shrink-0 items-center gap-4 lg:ml-8 lg:gap-6 md:flex">
+                            <nav aria-label={t("topNav.navigation")} className="ml-5 hidden h-16 shrink-0 items-center gap-3.5 lg:flex xl:ml-8 xl:gap-5">
                                 {primaryNavigationTools.map((tool) => {
                                     const Icon = tool.icon;
                                     const active = tool.slug === activeToolSlug;

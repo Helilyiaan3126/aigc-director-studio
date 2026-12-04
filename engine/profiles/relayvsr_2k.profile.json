@@ -1,6 +1,6 @@
 {
   "id": "relayvsr_2k",
-  "label": "2K 超分分支 (RelayVSR x2 -> Lanczos 2K 保音轨)",
+  "label": "2K 清晰度超分（保留原声）",
   "backend": "remote_http",
   "mode": "upscale",
   "template": "relayvsr_1080p_to_2k.api.json",
@@ -23,7 +23,7 @@
       2560
     ]
   },
-  "summary": "RelayVSR x2 INT8 + Flash VAE x2 + Lanczos 2K (原音轨直通)",
+  "summary": "把满意成片放大到 2K，自动保留原视频声音",
   "slots": [
     {
       "key": "input_video",

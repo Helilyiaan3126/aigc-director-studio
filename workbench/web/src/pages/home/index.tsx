@@ -1,9 +1,10 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { Button } from "antd";
 import {
     ArrowRight,
     Clapperboard,
     FolderKanban,
+    ImagePlus,
     Images,
     Maximize2,
     MessageSquareText,
@@ -52,9 +53,26 @@ export default function IndexPage() {
     const studioLoading = useStudioStore((s) => s.loading);
     const bridgeOnline = useStudioStore((s) => s.bridgeOnline);
     const engineHealthy = useStudioStore((s) => s.engineHealthy);
+    const codexImageAvailable = useStudioStore((s) => s.codexImageAvailable);
+    const remoteComfy = useStudioStore((s) => s.remoteComfy);
+    const probingRemote = useStudioStore((s) => s.probingRemote);
+    const probeRemote = useStudioStore((s) => s.probeRemote);
     const activeProjectId = useStudioStore((s) => s.activeProjectId);
     const activeProject = useStudioStore(selectActiveProject);
     const refreshStudio = useStudioStore((s) => s.refresh);
+    const autoProbedRef = useRef(false);
+
+    useEffect(() => {
+        if (!initialized || !bridgeOnline || autoProbedRef.current) return;
+        const primary = remoteComfy?.primary;
+        const backup = remoteComfy?.backup;
+        const anyConfigured = Boolean(primary?.configured || backup?.configured);
+        const anyUnprobed = Boolean((primary?.configured && primary.reachable == null) || (backup?.configured && backup.reachable == null));
+        if (anyConfigured && anyUnprobed) {
+            autoProbedRef.current = true;
+            void probeRemote();
+        }
+    }, [bridgeOnline, initialized, probeRemote, remoteComfy]);
 
     const canvasesHydrated = useCanvasStore((s) => s.hydrated);
     const canvasStudioProjectId = useCanvasStore((s) => s.studioProjectId);
@@ -227,6 +245,13 @@ export default function IndexPage() {
                                     </Button>
                                     <Button
                                         size="middle"
+                                        icon={<ImagePlus className="size-4" />}
+                                        onClick={() => navigate("/image")}
+                                    >
+                                        {isZh ? "去生图" : "Images"}
+                                    </Button>
+                                    <Button
+                                        size="middle"
                                         icon={<Clapperboard className="size-4" />}
                                         onClick={() => navigate("/shots")}
                                     >
@@ -249,6 +274,16 @@ export default function IndexPage() {
                                 </div>
                             </div>
                         </header>
+
+                        <StudioStatusOverviewCard
+                            isZh={isZh}
+                            bridgeOnline={bridgeOnline}
+                            engineHealthy={engineHealthy}
+                            codexImageAvailable={codexImageAvailable}
+                            remoteComfy={remoteComfy}
+                            probingRemote={probingRemote}
+                            onProbeRemote={() => void probeRemote()}
+                        />
 
                         <section
                             aria-label="Studio metrics"
@@ -459,6 +494,155 @@ export default function IndexPage() {
                 )}
             </div>
         </main>
+    );
+}
+
+function StudioStatusOverviewCard({
+    isZh,
+    bridgeOnline,
+    engineHealthy,
+    codexImageAvailable,
+    remoteComfy,
+    probingRemote,
+    onProbeRemote,
+}: {
+    isZh: boolean;
+    bridgeOnline: boolean;
+    engineHealthy: boolean;
+    codexImageAvailable: boolean;
+    remoteComfy: ReturnType<typeof useStudioStore.getState>["remoteComfy"];
+    probingRemote: boolean;
+    onProbeRemote: () => void;
+}) {
+    const primary = remoteComfy?.primary;
+    const backup = remoteComfy?.backup;
+    const anyConfigured = Boolean(primary?.configured || backup?.configured);
+    const anyOnline = Boolean(primary?.reachable === true || backup?.reachable === true);
+    const anyOffline = Boolean(
+        anyConfigured && !anyOnline && (primary?.reachable === false || backup?.reachable === false),
+    );
+
+    const localDot = !bridgeOnline
+        ? "bg-stone-400 dark:bg-stone-500"
+        : engineHealthy
+          ? "bg-emerald-500"
+          : "bg-amber-500";
+    const localTitle = !bridgeOnline
+        ? (isZh ? "Bridge 离线" : "Bridge offline")
+        : engineHealthy
+          ? (isZh ? "已就绪" : "Ready")
+          : (isZh ? "引擎未启动" : "Engine offline");
+    const localDesc = !bridgeOnline
+        ? (isZh ? "请先启动本地工作台服务" : "Start local studio services first")
+        : (isZh ? "仅负责画布与任务调度，不占本地显存" : "Canvas & queue only; zero local VRAM");
+
+    const imageDot = !bridgeOnline
+        ? "bg-stone-400 dark:bg-stone-500"
+        : codexImageAvailable
+          ? "bg-emerald-500"
+          : "bg-sky-500";
+    const imageTitle = !bridgeOnline
+        ? (isZh ? "待连接" : "Waiting")
+        : codexImageAvailable
+          ? (isZh ? "Codex 本机直出" : "Codex local image")
+          : (isZh ? "云端 H3 备用" : "Cloud H3 fallback");
+    const imageDesc = !bridgeOnline
+        ? (isZh ? "连接本地工作台后自动检测" : "Detected once Bridge connects")
+        : codexImageAvailable
+          ? (isZh ? "生图免占云端显卡，适合先定角色与首尾帧" : "Free of cloud GPU; great for character & frame prep")
+          : (isZh ? "未检测到本机 Codex，生图自动走云端 H3" : "No local Codex found; uses cloud H3 Image");
+
+    const remoteDot = !bridgeOnline || !anyConfigured
+        ? "bg-stone-400 dark:bg-stone-500"
+        : anyOnline
+          ? "bg-emerald-500"
+          : anyOffline
+            ? "bg-amber-500"
+            : "bg-stone-400 dark:bg-stone-500";
+    const remoteTitle = !bridgeOnline
+        ? (isZh ? "待连接" : "Waiting")
+        : !anyConfigured
+          ? (isZh ? "尚未配置" : "Not configured")
+          : anyOnline
+            ? (isZh ? "已连通" : "Reachable")
+            : anyOffline
+              ? (isZh ? "当前未连通" : "Unreachable")
+              : (isZh ? "已配置（待测）" : "Configured");
+
+    const formatSlot = (label: string, slot: typeof primary) => {
+        if (!slot?.configured) return null;
+        const mask = slot.host ? ` (${slot.host})` : "";
+        const state = slot.reachable === true
+            ? (isZh ? "在线" : "online")
+            : slot.reachable === false
+              ? (isZh ? "未连通" : "offline")
+              : (isZh ? "待测" : "unchecked");
+        return `${label}${mask} ${state}`;
+    };
+    const slotText = [
+        formatSlot(isZh ? "主槽" : "Primary", primary),
+        formatSlot(isZh ? "备槽" : "Backup", backup),
+    ]
+        .filter(Boolean)
+        .join(" · ");
+    const remoteDesc = !bridgeOnline
+        ? (isZh ? "连接工作台后可测云端显卡" : "Connect Bridge to check cloud GPU")
+        : !anyConfigured
+          ? (isZh ? "拿到微信 6006 地址后写入 .env.local 即可出视频" : "Set remote ComfyUI URL in .env.local")
+          : anyOffline
+            ? `${slotText}${isZh ? "（若云端尚未开机属正常）" : " (normal if instance is stopped)"}`
+            : slotText;
+
+    return (
+        <section
+            aria-label={isZh ? "运行状态直览" : "Studio connection overview"}
+            className="mb-8 grid grid-cols-1 divide-y divide-stone-200 rounded-xl border border-stone-200 bg-card md:grid-cols-3 md:divide-x md:divide-y-0 dark:divide-stone-800 dark:border-stone-800"
+        >
+            <div className="px-4 py-3.5 sm:px-5">
+                <div className="text-xs font-medium text-stone-500 dark:text-stone-400">
+                    {isZh ? "本地服务" : "Local workbench"}
+                </div>
+                <div className="mt-1 flex items-center gap-2 text-sm font-semibold text-stone-950 dark:text-stone-50">
+                    <span className={cn("inline-block size-2 shrink-0 rounded-full", localDot)} />
+                    <span>{localTitle}</span>
+                </div>
+                <p className="mt-1 text-xs leading-5 text-stone-500 dark:text-stone-400">{localDesc}</p>
+            </div>
+
+            <div className="px-4 py-3.5 sm:px-5">
+                <div className="text-xs font-medium text-stone-500 dark:text-stone-400">
+                    {isZh ? "生图通路" : "Image pipeline"}
+                </div>
+                <div className="mt-1 flex items-center gap-2 text-sm font-semibold text-stone-950 dark:text-stone-50">
+                    <span className={cn("inline-block size-2 shrink-0 rounded-full", imageDot)} />
+                    <span>{imageTitle}</span>
+                </div>
+                <p className="mt-1 text-xs leading-5 text-stone-500 dark:text-stone-400">{imageDesc}</p>
+            </div>
+
+            <div className="flex items-start justify-between gap-3 px-4 py-3.5 sm:px-5">
+                <div className="min-w-0">
+                    <div className="text-xs font-medium text-stone-500 dark:text-stone-400">
+                        {isZh ? "云端显卡（出视频 / 超分）" : "Cloud GPU (Video / Upscale)"}
+                    </div>
+                    <div className="mt-1 flex items-center gap-2 text-sm font-semibold text-stone-950 dark:text-stone-50">
+                        <span className={cn("inline-block size-2 shrink-0 rounded-full", remoteDot)} />
+                        <span>{remoteTitle}</span>
+                    </div>
+                    <p className="mt-1 text-xs leading-5 text-stone-500 dark:text-stone-400">{remoteDesc}</p>
+                </div>
+                <Button
+                    size="small"
+                    className="shrink-0"
+                    icon={<RefreshCw className={cn("size-3", probingRemote && "animate-spin")} />}
+                    loading={probingRemote}
+                    disabled={!bridgeOnline}
+                    onClick={onProbeRemote}
+                >
+                    {isZh ? "测连通" : "Check"}
+                </Button>
+            </div>
+        </section>
     );
 }
 

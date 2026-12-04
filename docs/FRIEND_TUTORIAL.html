@@ -1,0 +1,814 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AIGC Director Studio 好友上手手册</title>
+<style>
+  :root {
+    --bg: #f6f4ef;
+    --card: #ffffff;
+    --card-soft: #faf9f6;
+    --ink: #1c1917;
+    --muted: #57534e;
+    --line: #e7e5e4;
+    --line-strong: #d6d3d1;
+    --emerald: #047857;
+    --emerald-bg: #ecfdf5;
+    --amber: #b45309;
+    --amber-bg: #fffbeb;
+    --sky: #0369a1;
+    --sky-bg: #f0f9ff;
+    --code-bg: #f5f5f4;
+    --shadow: 0 1px 2px rgba(28, 25, 23, 0.04), 0 8px 24px rgba(28, 25, 23, 0.04);
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, -apple-system, sans-serif;
+    font-size: 15px;
+    line-height: 1.75;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: var(--emerald); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  code {
+    font-family: ui-monospace, "Cascadia Mono", "SFMono-Regular", Consolas, monospace;
+    font-size: 0.88em;
+    background: var(--code-bg);
+    padding: 0.12em 0.42em;
+    border-radius: 5px;
+    border: 1px solid var(--line);
+    word-break: break-word;
+  }
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    background: rgba(246, 244, 239, 0.92);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--line);
+  }
+  .topbar-inner {
+    max-width: 1020px;
+    margin: 0 auto;
+    padding: 12px 20px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 18px;
+  }
+  .brand {
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    color: var(--ink);
+    white-space: nowrap;
+  }
+  .nav-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    font-size: 13.5px;
+  }
+  .nav-links a {
+    color: var(--muted);
+    font-weight: 500;
+    padding: 3px 6px;
+    border-radius: 6px;
+    white-space: nowrap;
+  }
+  .nav-links a:hover {
+    color: var(--ink);
+    background: rgba(28, 25, 23, 0.05);
+    text-decoration: none;
+  }
+  .wrap {
+    max-width: 1020px;
+    margin: 0 auto;
+    padding: 28px 20px 64px;
+  }
+  .hero {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    padding: 28px;
+    box-shadow: var(--shadow);
+  }
+  .eyebrow {
+    display: inline-block;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--emerald);
+    background: var(--emerald-bg);
+    border: 1px solid rgba(4, 120, 87, 0.18);
+    padding: 2px 10px;
+    border-radius: 999px;
+    margin-bottom: 10px;
+  }
+  h1 {
+    margin: 0 0 12px;
+    font-size: clamp(24px, 3.2vw, 31px);
+    line-height: 1.28;
+    letter-spacing: -0.02em;
+  }
+  h2 {
+    margin: 0 0 12px;
+    font-size: 20px;
+    line-height: 1.35;
+    letter-spacing: -0.015em;
+  }
+  h3 {
+    margin: 20px 0 8px;
+    font-size: 16px;
+    line-height: 1.45;
+  }
+  p { margin: 0 0 12px; color: var(--ink); }
+  .lead {
+    font-size: 15.5px;
+    color: var(--muted);
+    margin-bottom: 20px;
+  }
+  .overview-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+    margin-top: 16px;
+  }
+  .mini-card {
+    background: var(--card-soft);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 14px 16px;
+  }
+  .mini-card .kicker {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted);
+    margin-bottom: 4px;
+  }
+  .mini-card .title {
+    font-size: 15px;
+    font-weight: 700;
+    margin-bottom: 6px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .mini-card p {
+    margin: 0;
+    font-size: 13.5px;
+    line-height: 1.6;
+    color: var(--muted);
+  }
+  .dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 999px;
+    display: inline-block;
+    flex-shrink: 0;
+  }
+  .dot-green { background: var(--emerald); }
+  .dot-sky { background: var(--sky); }
+  .dot-amber { background: var(--amber); }
+  section.chapter {
+    margin-top: 24px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    padding: 26px 28px;
+    box-shadow: var(--shadow);
+    scroll-margin-top: 72px;
+  }
+  .chapter-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 12px;
+    margin-bottom: 18px;
+  }
+  .chapter-num {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--muted);
+    letter-spacing: 0.04em;
+  }
+  .copy-hint {
+    font-size: 13.5px;
+    color: var(--muted);
+    background: #f5f3ed;
+    border-left: 3px solid var(--emerald);
+    padding: 8px 12px;
+    border-radius: 0 8px 8px 0;
+    margin: 12px 0;
+  }
+  .copy-box {
+    margin: 14px 0 18px;
+    border: 1px solid var(--line-strong);
+    border-radius: 12px;
+    background: var(--card-soft);
+    overflow: hidden;
+  }
+  .copy-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 9px 14px;
+    background: #f0eee8;
+    border-bottom: 1px solid var(--line);
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .copy-btn {
+    appearance: none;
+    border: 1px solid var(--line-strong);
+    background: #ffffff;
+    color: var(--ink);
+    font-size: 12.5px;
+    font-weight: 600;
+    padding: 4px 11px;
+    border-radius: 7px;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s, color 0.15s;
+    flex-shrink: 0;
+  }
+  .copy-btn:hover { background: #f5f5f4; border-color: #a8a29e; }
+  .copy-btn.copied {
+    background: var(--emerald);
+    border-color: var(--emerald);
+    color: #ffffff;
+  }
+  .copy-body {
+    margin: 0;
+    padding: 13px 15px;
+    font-family: ui-monospace, "Cascadia Mono", "SFMono-Regular", Consolas, monospace;
+    font-size: 13px;
+    line-height: 1.65;
+    white-space: pre-wrap;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+    color: var(--ink);
+  }
+  .callout {
+    margin: 14px 0;
+    padding: 13px 16px;
+    border-radius: 10px;
+    border: 1px solid var(--line);
+    background: var(--card-soft);
+    font-size: 14px;
+  }
+  .callout.good { background: var(--emerald-bg); border-color: rgba(4, 120, 87, 0.22); }
+  .callout.warn { background: var(--amber-bg); border-color: rgba(180, 83, 9, 0.24); }
+  .callout strong { color: var(--ink); }
+  details {
+    margin-top: 14px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--card-soft);
+    padding: 10px 14px;
+  }
+  summary {
+    cursor: pointer;
+    font-weight: 600;
+    font-size: 14px;
+    color: var(--ink);
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  summary::-webkit-details-marker { display: none; }
+  summary::after {
+    content: "展开";
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--muted);
+    flex-shrink: 0;
+  }
+  details[open] summary::after { content: "收起"; }
+  .details-body {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--line);
+    font-size: 14px;
+  }
+  .table-wrap {
+    width: 100%;
+    overflow-x: auto;
+    margin: 14px 0;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13.5px;
+    background: var(--card);
+    min-width: 620px;
+  }
+  th, td {
+    text-align: left;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--line);
+    vertical-align: top;
+  }
+  th {
+    background: #f5f3ed;
+    font-weight: 700;
+    color: var(--ink);
+  }
+  tr:last-child td { border-bottom: none; }
+  .mock-frame {
+    margin: 16px 0;
+    border: 1px solid var(--line-strong);
+    border-radius: 12px;
+    background: #fcfbf9;
+    overflow: hidden;
+  }
+  .mock-nav {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 14px;
+    background: #ffffff;
+    border-bottom: 1px solid var(--line);
+    font-size: 13px;
+  }
+  .mock-nav-items {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    align-items: center;
+  }
+  .mock-pill {
+    padding: 3px 8px;
+    border-radius: 6px;
+    font-weight: 600;
+    background: #f5f5f4;
+    color: var(--ink);
+  }
+  .mock-pill.active {
+    background: #1c1917;
+    color: #ffffff;
+  }
+  .mock-status-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1px;
+    background: var(--line);
+  }
+  .mock-status-cell {
+    background: #ffffff;
+    padding: 13px 15px;
+    font-size: 13px;
+  }
+  .mock-status-label {
+    font-size: 11.5px;
+    color: var(--muted);
+    margin-bottom: 4px;
+  }
+  .mock-status-val {
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 4px;
+  }
+  .mock-status-sub {
+    font-size: 12px;
+    color: var(--muted);
+    line-height: 1.5;
+  }
+  .flow-steps {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+    margin: 16px 0;
+  }
+  .flow-step {
+    background: var(--card-soft);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 12px 13px;
+  }
+  .flow-step .step-tag {
+    display: inline-block;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--emerald);
+    margin-bottom: 4px;
+  }
+  .flow-step .step-title {
+    font-size: 14px;
+    font-weight: 700;
+    margin-bottom: 4px;
+  }
+  .flow-step p {
+    margin: 0;
+    font-size: 13px;
+    color: var(--muted);
+    line-height: 1.55;
+  }
+  .explain-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    margin: 14px 0;
+  }
+  .explain-card {
+    background: var(--card-soft);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 15px 16px;
+  }
+  .explain-card h3 {
+    margin: 0 0 8px;
+    font-size: 15.5px;
+  }
+  .explain-card p {
+    margin: 0;
+    font-size: 13.8px;
+    color: var(--muted);
+    line-height: 1.68;
+  }
+  .footer-note {
+    margin-top: 26px;
+    text-align: center;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  @media (max-width: 780px) {
+    .overview-grid, .mock-status-grid, .flow-steps, .explain-grid {
+      grid-template-columns: 1fr;
+    }
+    .hero, section.chapter { padding: 20px 16px; }
+    .topbar-inner { padding: 10px 14px; }
+  }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">AIGC Director Studio 上手手册</div>
+    <nav class="nav-links" aria-label="章节导航">
+      <a href="#overview">概况</a>
+      <a href="#setup">1. 让 AI 帮装</a>
+      <a href="#ui">2. 认全界面</a>
+      <a href="#workflow">3. 选档与耗时</a>
+      <a href="#prompts">4. 直接抄话术</a>
+      <a href="#upgrade">5. 升级与换网址</a>
+    </nav>
+  </div>
+</header>
+<main class="wrap">
+  <section id="overview" class="hero">
+    <span class="eyebrow">零本地大模型 · 不挑电脑配置 · 双击离线可看</span>
+    <h1>电脑只管画布和看片，烧显卡的活全交给云端</h1>
+    <p class="lead">你不需要懂代码，也不用自己配置显卡驱动或下载几十 GB 的模型文件。你电脑上只打开一个轻便的画布工作台，真正耗算力的视频生成跑在维护者为你开机准备好的云端显卡上。先花 30 秒看清下面三块分工，后面所有操作都是顺理成章。</p>
+
+    <div class="overview-grid">
+      <div class="mini-card">
+        <div class="kicker">分工 1 · 你自己的电脑</div>
+        <div class="title"><span class="dot dot-green"></span>只存作品与画布</div>
+        <p>你的项目、画风参考图、分镜卡片和回收的成片，全部安安静静存在你本机的 <code>AIGC-Studio</code> 作品文件夹里，不会占你电脑显存，升级软件也绝不删作品。</p>
+      </div>
+      <div class="mini-card">
+        <div class="kicker">分工 2 · 静态生图</div>
+        <div class="title"><span class="dot dot-sky"></span>优先本地 Codex，无则走云端</div>
+        <p>如果你电脑装了 Codex，做人物定妆照和首尾帧图片会直接走本地免算力通道；要是没装 Codex 也没关系，工作台会自动改走云端生图，一样正常画。</p>
+      </div>
+      <div class="mini-card">
+        <div class="kicker">分工 3 · 视频与超清放大</div>
+        <div class="title"><span class="dot dot-amber"></span>云端显卡后台出片</div>
+        <p>我发给你的云端显卡网址，本身在浏览器里点开能看到一套满是专业连线的可视化后台界面（ComfyUI）；但平时你完全不用点进那堆复杂连线，交给本地工作台后台排队并自动把成片拿回来就行。</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="setup" class="chapter">
+    <div class="chapter-head">
+      <h2>1. 把装机丢给你的 AI 助手（不用自己背命令）</h2>
+      <span class="chapter-num">FIRST-TIME SETUP</span>
+    </div>
+
+    <p>完全没接触过这类工具也没有关系。只要在你电脑上打开一个能操作本机文件、能执行命令的桌面 AI 助手，比如 <strong>T3 Code</strong>、<strong>Codex</strong>、<strong>Cursor</strong>、<strong>TRAE</strong> 或腾讯 <strong>WorkBuddy</strong>，它就能先替你体检电脑缺什么基础环境、自动补齐，再把示范工程拉下来接好画布。</p>
+
+    <div class="callout warn">
+      <strong>为什么普通聊天版豆包用不了：</strong>网页版或纯聊天版豆包只能打字聊天，碰不到你电脑硬盘上的画布软件，也连不上本地服务接口（MCP，即模型上下文协议，让 AI 助手能直接读写画布和卡片的桥梁）。请务必使用上面能跑在本机桌面上的 AI 助手客户端。
+    </div>
+
+    <div class="copy-hint">下面方框里的英文和命令是写给你的 AI 助手看的，你完全不用看懂，直接点右上角「一键复制」发给它就行。</div>
+
+    <h3>第一步：复制下面整段话发给 AI 助手，让它自己体检并装好</h3>
+    <p>发出这段话后，AI 助手会先用内置的 <code>doctor</code> 体检功能检查基础软件是否齐全；缺哪个软件它会自动帮你装好，然后把自带的《植青小屋》示范工程拉下来。</p>
+
+    <div class="copy-box">
+      <div class="copy-head">
+        <span>首次安装与环境自检指令（直接点右侧复制发给 AI）</span>
+        <button type="button" class="copy-btn" data-copy-target="prompt-install">一键复制</button>
+      </div>
+      <pre id="prompt-install" class="copy-body">请帮我部署这个开源工作台：https://github.com/Helilyiaan3126/aigc-director-studio
+克隆到本地后，严格按仓库里的 docs/AGENT_DEPLOY_GUIDE.md 执行：
+1. 先跑 node scripts/studio.mjs doctor 做环境体检；若检测到缺失 Git、Node.js (>=22.18) 或 Python (>=3.10)，请按指南里的命令先帮我补齐（没有 Codex CLI 属正常可选项，不用报错）；
+2. 体检通过后运行 setup 拉取《植青小屋》示范工程、加载 skills/h3 技能并接好工作台 MCP；
+3. 全部完成后告诉我结果。</pre>
+    </div>
+
+    <h3>第二步：把我微信发给你的云端显卡网址转给 AI 助手</h3>
+    <p>为了保护云端算力安全，公开仓库里没有放真实云端网址。收到我微信发你的网址（和可选口令）后，填进下面方框再发给 AI 助手，它会自动记好配置并帮你启动工作台。</p>
+
+    <div class="copy-box">
+      <div class="copy-head">
+        <span>写入云端网址并启动工作台（填好微信收到的网址后发给 AI）</span>
+        <button type="button" class="copy-btn" data-copy-target="prompt-remote">一键复制</button>
+      </div>
+      <pre id="prompt-remote" class="copy-body">这是朋友发我的云端显卡网址，请帮我用 set-remote 安全写入工作台的 .env.local（不要提交到 Git），然后启动工作台并跑一次 health 检查，最后把可以打开的本地界面地址发给我：
+
+主网址：https://【这里替换成微信收到的主网址】
+备用网址（没有可删掉这一行）：https://【可选】
+访问口令（没有可删掉这一行）：【可选】</pre>
+    </div>
+
+    <details>
+      <summary>如果安装中途 AI 助手提示遇到小状况，点开扫一眼心里有底</summary>
+      <div class="details-body">
+        <p><strong>1. Windows 提示「禁止运行脚本」：</strong>Windows 系统默认会拦住直接点开的脚本文件。让助手在装好 Node.js 之后一律直接跑 <code>node scripts/studio.mjs ...</code> 命令就能绕开限制，完全不用去改系统安全策略。</p>
+        <p><strong>2. Windows 应用商店假 Python 占坑：</strong>部分新电脑系统自带一个空壳跳转命令，装环境时会报错。体检命令 <code>doctor</code> 会自动抓出它，助手按指南帮你装一份真 Python 并关掉「应用执行别名」即可。</p>
+        <p><strong>3. 270MB 示范工程下载偏慢：</strong>下载时终端会实时显示百分比进度，不用干等以为死机。要是国内连网慢，可以让助手挂代理重试，或者问我要一份离线压缩包直接秒解压。</p>
+        <p><strong>4. 电脑里没装 Codex：</strong>这完全是可选项，不装丝毫不影响使用，生图时工作台会自动切换去用云端显卡画图。</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="ui" class="chapter">
+    <div class="chapter-head">
+      <h2>2. 打开工作台，30 秒认全界面</h2>
+      <span class="chapter-num">INTERFACE TOUR</span>
+    </div>
+
+    <p>启动成功后，AI 助手会给你两个本地网址。平时最顺手的用法是在 AI 助手右侧自带的小浏览器里打开 <strong>嵌入窄窗模式（<code>http://127.0.0.1:17372/embed</code>）</strong>，左边跟 AI 对话改分镜、右边实时看画布和成片；如果想在系统浏览器里大屏看全貌，就打开 <strong>总控台首页（<code>http://127.0.0.1:17372</code>）</strong>。</p>
+
+    <div class="mock-frame" aria-label="工作台顶栏与首页状态大卡示意图">
+      <div class="mock-nav">
+        <div class="mock-nav-items">
+          <strong>AIGC Director Studio</strong>
+          <span class="mock-pill">项目</span>
+          <span class="mock-pill">画布</span>
+          <span class="mock-pill active">生图</span>
+          <span class="mock-pill">视频</span>
+          <span class="mock-pill">资产</span>
+          <span class="mock-pill">更多 ▼</span>
+        </div>
+        <div style="color: var(--muted); font-size: 12px;">窗口变窄时自动收进左侧菜单按钮，不会挤乱</div>
+      </div>
+      <div class="mock-status-grid">
+        <div class="mock-status-cell">
+          <div class="mock-status-label">本地服务</div>
+          <div class="mock-status-val"><span class="dot dot-green"></span>已就绪</div>
+          <div class="mock-status-sub">只负责画布与任务调度，不占本地显存</div>
+        </div>
+        <div class="mock-status-cell">
+          <div class="mock-status-label">生图通路</div>
+          <div class="mock-status-val"><span class="dot dot-green"></span>Codex 本机直出</div>
+          <div class="mock-status-sub">免占云端显卡；无 Codex 时自动显示云端 H3 备用</div>
+        </div>
+        <div class="mock-status-cell">
+          <div class="mock-status-label">云端显卡（出视频 / 超分）</div>
+          <div class="mock-status-val"><span class="dot dot-amber"></span>当前未连通 · [测连通]</div>
+          <div class="mock-status-sub">主槽 (u***) 未连通；云端没开机时显示这样很正常，开机后点「测连通」变绿就能发片</div>
+        </div>
+      </div>
+    </div>
+
+    <p>顶栏最常点的五个入口固定摆在第一排：<strong>项目</strong>用来新建或切换工程；<strong>画布</strong>适合把参考图、分镜卡片和成片摆在一张桌面上预览与圈选批注；<strong>生图</strong>专门画人物定妆照、场景底图与镜头首尾帧；<strong>视频</strong>用来绑首尾帧、写运动要求并发往云端出片；<strong>资产</strong>存放当前项目的所有素材。「镜头平铺」「提示词库」「配置」全部收纳在右侧 <strong>更多</strong> 下拉里，窄窗口打开时顶部也不会挤成一团。</p>
+  </section>
+  <section id="workflow" class="chapter">
+    <div class="chapter-head">
+      <h2>3. 最稳出片路线：先定图，再做首尾帧视频（附耗时表）</h2>
+      <span class="chapter-num">WORKFLOW &amp; WAIT TIME</span>
+    </div>
+
+    <p>第一次做 AI 视频最常踩的坑，就是直接拿几行文字抽纯视频——人物每条都在变脸、构图飘忽不定，半小时云端显卡算力烧完也没一条能用。我们在实战里沉淀下来的最省心主路是：<strong>先在生图台把角色长相和关键帧图钉死，再送去视频卡让人物动起来。</strong></p>
+
+    <div class="flow-steps">
+      <div class="flow-step">
+        <span class="step-tag">第 1 步</span>
+        <div class="step-title">先定角色与首尾帧</div>
+        <p>去顶栏「生图」或让 AI 助手画出主角定妆照、场景底图，以及镜头开场第一帧图（想锁结尾再加画一张尾帧图）。</p>
+      </div>
+      <div class="flow-step">
+        <span class="step-tag">第 2 步</span>
+        <div class="step-title">点「转视频」绑进卡片</div>
+        <p>生图结果下方点一下「转视频」，系统自动存进项目并新建首帧视频卡，也可以把第二张图顺手填入同一张卡的尾帧。</p>
+      </div>
+      <div class="flow-step">
+        <span class="step-tag">第 3 步</span>
+        <div class="step-title">写清动作并等待出片</div>
+        <p>选用「首尾帧生视频 · 768P（尾帧可选）」，描述画面从头到尾怎么动、镜头往哪推、人物说哪句台词，点立即生成。</p>
+      </div>
+      <div class="flow-step">
+        <span class="step-tag">第 4 步</span>
+        <div class="step-title">满意后再放大到 2K</div>
+        <p>抽到表演和长相都满意的那一条成片，再对它点「2K 清晰度超分」放大交付，自动保留原本的声音，废片不浪费超分时间。</p>
+      </div>
+    </div>
+
+    <h3>我们主要维护的 4 个模式怎么选 &amp; 大概要等多久</h3>
+    <p>目前云端主力用的是 <strong>约 2 元/小时的云端 32G 显卡（4080S）</strong>，性价比很高但不是“秒出”的快餐接口。点完生成后看清下面这张预计耗时表，千万别因为等了两三分钟没动静就以为卡死了去反复乱点提交，以免重复排队烧钱：</p>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>模式名称</th>
+            <th>什么时候选它</th>
+            <th>给什么图</th>
+            <th>2 元/时云端显卡预计耗时</th>
+            <th>实战提醒</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>首尾帧生视频 · 768P（尾帧可选）</strong></td>
+            <td><strong>新手首选</strong>。已经画好精确开场图，想让镜头开头稳稳长这样</td>
+            <td>首帧图必填；想卡住结尾画面可再绑尾帧图</td>
+            <td><strong>15 秒实测约 25–30 分钟</strong>（单条机时费约 1 元）；<br>8 秒（默认）估算约 12–16 分钟</td>
+            <td>首帧控制最稳；如果首尾两张图姿势动作跨度太大，往往只锁首帧、不填尾帧更自然</td>
+          </tr>
+          <tr>
+            <td><strong>多图参考 · 480P 快速试片</strong></td>
+            <td>想同时参考多张角色/场景/画风图，先低成本看看运镜与动作节奏对不对</td>
+            <td>1 到 9 张参考图</td>
+            <td><strong>15 秒估算约 3–5 分钟</strong>；<br>8 秒估算约 2–3 分钟</td>
+            <td><strong>480P 只拿来看动作与节奏，千万别用来挑五官</strong>；动作对了立刻换 768P 重抽</td>
+          </tr>
+          <tr>
+            <td><strong>多图参考 · 768P 正式出片</strong></td>
+            <td>同镜头需要把不同角度人设图、场景图和画风图拼到一起直接出正片</td>
+            <td>1 到 9 张参考图</td>
+            <td><strong>15 秒实测约 30–32 分钟</strong>（单条机时费约 1 元）；<br>8 秒估算约 14–18 分钟</td>
+            <td>人物脸部尽量占一定画幅比例，别缩成太小的远景；提示词里禁止出现「慢动作」</td>
+          </tr>
+          <tr>
+            <td><strong>2K 清晰度超分（保留原声）</strong></td>
+            <td>已经抽到满意的一条成片，准备放大交片</td>
+            <td>待放大的成片视频</td>
+            <td><strong>非常快，约 1–2 分钟</strong></td>
+            <td>自动放大到 2K 并且直通保留原本的对白与环境声音</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout good">
+      <strong>4 条踩坑换来的避雷清单：</strong><br>
+      1. <strong>千万别写「静止不动 / 画面冻结 / 定格」：</strong>哪怕固定机位，画面里也要有呼吸、发丝微动或光影轻晃，写死不动容易把人物憋僵甚至崩坏。<br>
+      2. <strong>多图参考版（480P / 768P）禁写「慢动作」：</strong>这两个模式内置了速度控制模型，提示词一旦写「慢动作 / slow motion」会被引擎直接拦下。<br>
+      3. <strong>480P 不看脸、768P 再挑五官：</strong>480P 就像铅笔草图，只负责用几分钟验证动作对不对，人物脸模糊属于正常现象。<br>
+      4. <strong>对某一版成片局部不满意，去画布圈出来打批注：</strong>不要推倒重写整段提示词，在画布上右键框选不满意的那一小块打一句批注，让 AI 助手精准微调再重开。
+    </div>
+  </section>
+
+  <section id="prompts" class="chapter">
+    <div class="chapter-head">
+      <h2>4. 3 句直接复制给 AI 副导演的起手话术</h2>
+      <span class="chapter-num">AI COPILOT SCRIPTS</span>
+    </div>
+
+    <p>打开工作台以后，你不需要自己苦想长篇提示词写法。下面三段话术分别对应「新开项目先定图」「拿生好的图接首尾帧视频」「看片后精准局部返工」，改一下中括号里的剧情描述就能直接发给 AI 助手。</p>
+
+    <div class="copy-box">
+      <div class="copy-head">
+        <span>情景 1：新开一个项目，先画主角和第 1 镜开场图</span>
+        <button type="button" class="copy-btn" data-copy-target="prompt-scene-1">一键复制</button>
+      </div>
+      <pre id="prompt-scene-1" class="copy-body">帮我在工作台新建一个项目，画幅选【16:9 横屏 或 9:16 竖屏】，我想拍的画面是：【写一句你的故事画面，比如：雨夜巷口两个少年撑伞擦肩而过】。
+先别急着发云端生视频：请你先根据这个想法，帮我生成 1 张主角参考图和第 1 镜的开场首帧图（有本机 Codex 就优先本机出图），存进项目并摆上画布让我挑。</pre>
+    </div>
+
+    <div class="copy-box">
+      <div class="copy-head">
+        <span>情景 2：图已经挑好了，让助手建首尾帧视频卡</span>
+        <button type="button" class="copy-btn" data-copy-target="prompt-scene-2">一键复制</button>
+      </div>
+      <pre id="prompt-scene-2" class="copy-body">刚才挑好的图片已经在「生图」或「资产」里了，请你读取当前项目摘要并按 skills/h3/SKILL.md 规范：
+帮我用首尾帧模式（fl2va_8step）建一张 8 秒视频卡（镜头号 SHOT-01），绑定我刚定下的首帧图【如果想加尾帧再补充：并绑定某某图作为尾帧】，写清镜头运动、人物动作、神态和环境声音，保存好后让我检查点击生成。</pre>
+    </div>
+
+    <div class="copy-box">
+      <div class="copy-head">
+        <span>情景 3：看完样片在画布框选打完批注，让助手局部修改</span>
+        <button type="button" class="copy-btn" data-copy-target="prompt-scene-3">一键复制</button>
+      </div>
+      <pre id="prompt-scene-3" class="copy-body">我在工作台画布上刚新增了修改批注，请你查看我框选的位置和修改意见，对照 skills/h3/SKILL.md 帮我改好对应的视频卡提示词或重画那张参考图，改完把批注标记成待验收通知我来看。</pre>
+    </div>
+  </section>
+  <section id="upgrade" class="chapter">
+    <div class="chapter-head">
+      <h2>5. 以后升级软件 &amp; 下次开机换了云端网址怎么办</h2>
+      <span class="chapter-num">UPDATES &amp; NEW LINKS</span>
+    </div>
+
+    <p>很多新手朋友一听到「更新软件」或者「换网址」，会担心自己画了半天的工程被洗掉，或者以为又要从头折腾装机。其实这两件事背后的道理都很简单，记住下面两张卡片就够了。</p>
+
+    <div class="explain-grid">
+      <div class="explain-card">
+        <h3>1. 升级软件就像手机更新微信</h3>
+        <p>你的所有项目、参考图、画布连线和生成的视频，全部单独保存在你电脑的 <code>AIGC-Studio</code> 作品文件夹里，和程序本身完全分开存放。以后我修了 bug 或加了新功能通知你「升级新版」时，<strong>就像手机应用商店更新微信——只会换掉外壳程序，绝不会删掉你的聊天记录和相册</strong>。你唯一要注意的是：确定当前没有视频还在排队出片，再让 AI 助手点一下更新就行。</p>
+      </div>
+      <div class="explain-card">
+        <h3>2. 云端开机换网址就像换了个房间号</h3>
+        <p>云端显卡是按小时租用的（约 2 元/小时），大家不用的时候我会把它关机省钱。等你下次要拍片、我重新按下开机键时，云端平台会顺手分配一个全新的临时公网网址发到你微信上——<strong>就像同一台好用的电脑临时搬到了一个新的门牌号</strong>。你既不用重装本地软件，也不用重做任何工程，只要把新网址贴到下面话术里发给你的 AI 助手，它花两秒钟替你改一下门牌号就能继续拍片。</p>
+      </div>
+    </div>
+
+    <details>
+      <summary>以后真遇到「通知更新」或「微信发了新网址」时，点开这里复制一句话给 AI 就行</summary>
+      <div class="details-body">
+        <div class="copy-box">
+          <div class="copy-head">
+            <span>情况 A：通知你升级新版软件时（不会覆盖任何作品）</span>
+            <button type="button" class="copy-btn" data-copy-target="prompt-update">一键复制</button>
+          </div>
+          <pre id="prompt-update" class="copy-body">请帮我执行一次软件升级（只更新程序，不要动我的 AIGC-Studio 作品文件夹和 .env.local 云端配置）：
+1. 先检查 http://127.0.0.1:8199/api/jobs 确认现在没有正在出片的任务；如果有正在运行的任务就先等它跑完再停；
+2. 确认空闲后运行 node scripts/studio.mjs update 拉取最新版；
+3. 更新完重新启动工作台，把本地打开网址发给我。</pre>
+        </div>
+
+        <div class="copy-box">
+          <div class="copy-head">
+            <span>情况 B：云端显卡关机重开，微信发来新网址时（只换门牌号）</span>
+            <button type="button" class="copy-btn" data-copy-target="prompt-rebind">一键复制</button>
+          </div>
+          <pre id="prompt-rebind" class="copy-body">云端显卡刚重新开机换了新网址，请帮我用 node scripts/studio.mjs set-remote 把新网址更新进本地 .env.local，并重启本地工作台跑一次 health 确认已连上：
+
+主网址：https://【这里替换成新收到的主网址】
+备用网址（没有可删掉这一行）：https://【可选】
+访问口令（没有可删掉这一行）：【可选】</pre>
+        </div>
+      </div>
+    </details>
+  </section>
+
+  <p class="footer-note">AIGC Director Studio（好友版）· 纯离线单文件交互手册，可随时双击打开查阅</p>
+</main>
+
+<script>
+  (function () {
+    function fallbackCopy(text) {
+      var area = document.createElement('textarea');
+      area.value = text;
+      area.setAttribute('readonly', '');
+      area.style.position = 'fixed';
+      area.style.left = '-9999px';
+      document.body.appendChild(area);
+      area.select();
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+      document.body.removeChild(area);
+      return ok;
+    }
+
+    function markCopied(btn) {
+      var prev = btn.textContent;
+      btn.classList.add('copied');
+      btn.textContent = '已复制';
+      window.setTimeout(function () {
+        btn.classList.remove('copied');
+        btn.textContent = prev || '一键复制';
+      }, 2000);
+    }
+
+    document.addEventListener('click', function (event) {
+      var btn = event.target.closest('[data-copy-target]');
+      if (!btn) return;
+      var id = btn.getAttribute('data-copy-target');
+      var target = id ? document.getElementById(id) : null;
+      if (!target) return;
+      var text = target.textContent || '';
+      if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(text).then(function () {
+          markCopied(btn);
+        }).catch(function () {
+          if (fallbackCopy(text)) markCopied(btn);
+        });
+      } else if (fallbackCopy(text)) {
+        markCopied(btn);
+      }
+    });
+  })();
+</script>
+</body>
+</html>

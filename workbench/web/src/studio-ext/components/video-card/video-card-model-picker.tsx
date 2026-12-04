@@ -68,18 +68,22 @@ export function VideoCardModelPicker({ value, onChange, compact = false, classNa
     }, [allProfiles, cloudModels, profiles, value]);
 
     const options = useMemo(() => {
-        const engineOpts = profiles.map((p) => ({
-            value: p.id,
-            label: (
-                <div className="flex items-center justify-between gap-2">
-                    <span className="truncate">{p.label || p.id}</span>
-                    <Tag className="!m-0 shrink-0 !text-[10px]" color={p.backend === "cloud" ? "blue" : p.kind === "upscale" ? "purple" : "green"}>
-                        {p.kind === "upscale" ? "超分" : p.backend === "cloud" ? "H3云端" : "本地"}
-                    </Tag>
-                </div>
-            ),
-            searchText: `${p.id} ${p.label} ${p.summary}`,
-        }));
+        const engineOpts = profiles.map((p) => {
+            const isUpscale = p.kind === "upscale";
+            const isRemote = p.backend === "cloud" || (p.backend as string) === "remote_http";
+            return {
+                value: p.id,
+                label: (
+                    <div className="flex items-center justify-between gap-2">
+                        <span className="truncate">{p.label || p.id}</span>
+                        <Tag className="!m-0 shrink-0 !text-[10px]" color={isUpscale ? "purple" : isRemote ? "blue" : "green"}>
+                            {isUpscale ? "云端超分" : isRemote ? "云端显卡" : "本机"}
+                        </Tag>
+                    </div>
+                ),
+                searchText: `${p.id} ${p.label} ${p.summary}`,
+            };
+        });
 
         const cloudOpts = cloudModels.map((model) => ({
             value: toCloudProfileId(model),
@@ -107,8 +111,8 @@ export function VideoCardModelPicker({ value, onChange, compact = false, classNa
                     disabled: true,
                     label: (
                         <div className="flex items-center justify-between gap-2">
-                            <span className="truncate" title={`H3 引擎 (${engineUrl}) 未连接，暂无法读取本地工作流`}>
-                                H3 引擎 ({engineUrl}) 未连接，暂无法读取本地工作流
+                            <span className="truncate" title={`H3 引擎 (${engineUrl}) 未连接，暂无法读取工作流`}>
+                                H3 引擎 ({engineUrl}) 未连接，暂无法读取工作流
                             </span>
                             <Tag className="!m-0 shrink-0 !text-[10px]" color="warning">离线</Tag>
                         </div>

@@ -1,6 +1,6 @@
 {
   "id": "cobijada_480p",
-  "label": "480P 极速试片 (Cobijada 8步三LoRA Ref2VA)",
+  "label": "多图参考 · 480P 快速试片",
   "backend": "remote_http",
   "mode": "ref2va",
   "template": "cobijada_480p.api.json",
@@ -27,7 +27,7 @@
       640
     ]
   },
-  "summary": "480P 极速试片：Cobijada Hybrid INT8 + ref2v_turbo(1.0) + Motion_Repair_V2(0.6) + speed_slider_1.1(1.5)",
+  "summary": "低分辨率快速试动作与节奏（只看调度，挑五官请换 768P）",
   "slots": [
     {
       "key": "image1",

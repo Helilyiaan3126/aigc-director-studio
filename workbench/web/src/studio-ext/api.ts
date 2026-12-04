@@ -89,7 +89,8 @@ export function getEngineImageJob(jobId: string, projectId?: string | null, sign
 }
 
 export const studioApi = {
-    getHealth: () => requestJson<BridgeHealth>("/api/health"),
+    getHealth: (opts?: { probeRemote?: boolean }) =>
+        requestJson<BridgeHealth>(opts?.probeRemote ? "/api/health?probeRemote=1" : "/api/health"),
 
     listProjects: () => requestJson<{ activeProjectId: string | null; studioRoot: string; projects: StudioProjectSummary[] }>("/api/projects"),
 

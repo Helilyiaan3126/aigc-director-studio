@@ -238,9 +238,12 @@ class ProfileSchemaTests(unittest.TestCase):
         self.assertIn("upscale_2k", {pm["key"] for pm in cloud["params"]})
 
         fl2va = by_id["fl2va_8step"]
-        self.assertEqual(len(fl2va["slots"]), 1)
+        self.assertEqual(fl2va["max_refs"], 2)
+        self.assertEqual(len(fl2va["slots"]), 2)
         self.assertEqual(fl2va["slots"][0]["key"], "first_frame")
         self.assertTrue(fl2va["slots"][0]["required"])
+        self.assertEqual(fl2va["slots"][1]["key"], "last_frame")
+        self.assertFalse(fl2va["slots"][1]["required"])
 
         upscale = by_id["relayvsr_2k"]
         self.assertEqual(upscale["kind"], "upscale")
@@ -718,6 +721,32 @@ class ProfileSchemaTests(unittest.TestCase):
         self.assertEqual(graph["16"]["inputs"]["model"], ["12", 0])
         with self.assertRaisesRegex(compiler.CompileError, profile):
             self._compile_profile(profile)
+
+    def test_fl2va_8step_optional_last_frame(self) -> None:
+        first = str(self._make_dummy_png("fl2va_first.png"))
+        last = str(self._make_dummy_png("fl2va_last.png"))
+
+        # 1. First frame only
+        shot_ff = self._compile_profile("fl2va_8step", refs={"first_frame": first})
+        graph_ff = shot_ff["graph"]
+        self.assertEqual(len(shot_ff["input_files"]), 1)
+        self.assertEqual(graph_ff["20"]["inputs"]["first_frame"], ["40", 0])
+        self.assertNotIn("last_frame", graph_ff["20"]["inputs"])
+        self.assertNotIn("41", graph_ff)
+        self.assertEqual(graph_ff["40"]["inputs"]["image"], shot_ff["input_files"][0]["stage_name"])
+
+        # 2. First frame + optional last frame
+        shot_fl = self._compile_profile("fl2va_8step", refs={"first_frame": first, "last_frame": last})
+        graph_fl = shot_fl["graph"]
+        self.assertEqual(len(shot_fl["input_files"]), 2)
+        self.assertEqual(graph_fl["20"]["inputs"]["first_frame"], ["40", 0])
+        self.assertEqual(graph_fl["20"]["inputs"]["last_frame"], ["41", 0])
+        self.assertEqual(graph_fl["40"]["inputs"]["image"], shot_fl["input_files"][0]["stage_name"])
+        self.assertEqual(graph_fl["41"]["inputs"]["image"], shot_fl["input_files"][1]["stage_name"])
+
+        # 3. Last frame without first frame fails
+        with self.assertRaisesRegex(compiler.CompileError, "必须提供首帧图"):
+            self._compile_profile("fl2va_8step", refs={"last_frame": last})
 
     def test_batch_run_gate_409_before_approve_and_202_after(self) -> None:
         (self.tmp_profiles / "custom_t2v.api.json").write_text(

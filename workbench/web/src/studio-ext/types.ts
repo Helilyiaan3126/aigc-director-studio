@@ -177,6 +177,13 @@ export type ShotBoardItem = {
     card: VideoCard;
 };
 
+export type RemoteEndpointHealth = {
+    configured: boolean;
+    host?: string;
+    reachable?: boolean | null;
+    checkedAt?: string;
+};
+
 export type BridgeHealth = {
     ok: boolean;
     service: string;
@@ -186,6 +193,10 @@ export type BridgeHealth = {
     engineUrl: string;
     engineHealthy: boolean;
     codexImageAvailable?: boolean;
+    remoteComfy?: {
+        primary: RemoteEndpointHealth;
+        backup: RemoteEndpointHealth;
+    };
 };
 
 export type CanvasBridgeOp =

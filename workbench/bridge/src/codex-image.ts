@@ -75,10 +75,10 @@ export function buildCodexImageProfile(): ProfileSchema {
         },
         summary: "直接调用本机 Codex CLI 内置 image_generation 生图/改图，不占用云端 AutoDL 显卡。",
         slots: [
-            { key: "ref1", label: "参考图 1（可选）", mediaType: "image", required: false, maxCount: 1 },
-            { key: "ref2", label: "参考图 2（可选）", mediaType: "image", required: false, maxCount: 1 },
-            { key: "ref3", label: "参考图 3（可选）", mediaType: "image", required: false, maxCount: 1 },
-            { key: "ref4", label: "参考图 4（可选）", mediaType: "image", required: false, maxCount: 1 },
+            { key: "ref1", label: "参考图 1", mediaType: "image", required: false, maxCount: 1 },
+            { key: "ref2", label: "参考图 2", mediaType: "image", required: false, maxCount: 1 },
+            { key: "ref3", label: "参考图 3", mediaType: "image", required: false, maxCount: 1 },
+            { key: "ref4", label: "参考图 4", mediaType: "image", required: false, maxCount: 1 },
         ],
         params: [
             {

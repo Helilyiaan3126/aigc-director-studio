@@ -368,7 +368,7 @@ def _normalize_refs(refs: Any) -> list[tuple[str, str]]:
     if isinstance(refs, list):
         return [(f"image{i + 1}", str(p)) for i, p in enumerate(refs) if p]
     if isinstance(refs, dict):
-        ordered_keys = ["first_frame", *(f"image{i}" for i in range(1, 10))]
+        ordered_keys = ["first_frame", "last_frame", *(f"image{i}" for i in range(1, 10))]
         items: list[tuple[str, str]] = []
         seen = set()
         for k in ordered_keys:
@@ -609,27 +609,47 @@ def compile_shot(spec: dict[str, Any], profiles_dir: Path | None = None) -> dict
             node20_inputs["ref_image_size"] = str(spec.get("ref_image_size") or "match")
 
         elif mode == "i2va":
-            if not norm_refs:
+            ref_map = dict(norm_refs)
+            ff_slot = "first_frame" if "first_frame" in ref_map else ("image1" if "image1" in ref_map else None)
+            lf_slot = (
+                "last_frame"
+                if "last_frame" in ref_map
+                else ("image2" if ff_slot == "image1" and "image2" in ref_map else None)
+            )
+            if not ff_slot:
                 errors.append(f"{profile_id} 模式必须提供首帧图 (refs.first_frame 或 refs.image1)")
-            else:
-                slot, raw_p = norm_refs[0]
+            if lf_slot and max_refs < 2:
+                errors.append(f"{profile_id} 不支持尾帧槽位")
+
+            frame_bindings = []
+            if ff_slot:
+                frame_bindings.append(("首帧", ff_slot, ref_map[ff_slot], "40", "ff", "first_frame"))
+            if lf_slot and max_refs >= 2:
+                frame_bindings.append(("尾帧", lf_slot, ref_map[lf_slot], "41", "lf", "last_frame"))
+
+            for frame_label, slot, raw_p, node_id, tag, input_key in frame_bindings:
                 p = Path(raw_p)
                 if not p.is_file():
-                    errors.append(f"首帧图 {slot} 不存在: {raw_p}")
+                    errors.append(f"{frame_label}图 {slot} 不存在: {raw_p}")
                 elif p.suffix.lower() not in VALID_IMAGE_EXTS:
-                    errors.append(f"首帧图格式不支持 ({p.suffix}): {raw_p}")
+                    errors.append(f"{frame_label}图格式不支持 ({p.suffix}): {raw_p}")
                 else:
                     file_hash = _sha256_short(p)
-                    stage_name = f"h3_stage/{_sanitize_token(project_id)}_{_sanitize_token(shot_id)}_ff_{file_hash}{p.suffix.lower()}"
-                    graph["40"]["inputs"]["image"] = stage_name
+                    stage_name = f"h3_stage/{_sanitize_token(project_id)}_{_sanitize_token(shot_id)}_{tag}_{file_hash}{p.suffix.lower()}"
+                    graph[node_id] = {"class_type": "LoadImage", "inputs": {"image": stage_name}}
+                    graph["20"]["inputs"][input_key] = [node_id, 0]
                     input_files.append({
-                        "slot": f"首帧 ({slot})",
-                        "node_id": "40",
+                        "slot": f"{frame_label} ({slot})",
+                        "node_id": node_id,
                         "source_path": str(p.resolve()),
                         "stage_name": stage_name,
                         "sha256": file_hash,
                         "size_bytes": p.stat().st_size,
                     })
+
+            if not lf_slot:
+                graph["20"]["inputs"].pop("last_frame", None)
+                graph.pop("41", None)
             graph["20"]["inputs"]["prompt"] = prompt_exec
             graph["20"]["inputs"]["width"] = width
             graph["20"]["inputs"]["height"] = height
