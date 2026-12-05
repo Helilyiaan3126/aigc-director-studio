@@ -3,8 +3,8 @@ import type { Dirent } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { listCanvases } from "./canvases.ts";
-import { EngineClientError } from "./engine-client.ts";
-import type { EngineClient, EngineJobRecord } from "./engine-client.ts";
+import { EngineClientError, extractProgress } from "./engine-client.ts";
+import type { EngineClient } from "./engine-client.ts";
 import {
     atomicWriteBytes,
     atomicWriteJson,
@@ -129,6 +129,7 @@ export async function createCard(
     projectDir: string,
     projectId: string,
     payload: Partial<VideoCard> = {},
+    defaultProfileId = "cloud_u32_768p",
 ): Promise<{ card: VideoCard }> {
     let id: string;
     if (typeof payload.id === "string" && payload.id.trim()) {
@@ -161,7 +162,7 @@ export async function createCard(
         profileId:
             typeof payload.profileId === "string" && payload.profileId.trim()
                 ? payload.profileId.trim()
-                : "cloud_u32_768p",
+                : defaultProfileId,
         promptPrimary: typeof payload.promptPrimary === "string" ? payload.promptPrimary : "",
         promptZhNote: typeof payload.promptZhNote === "string" ? payload.promptZhNote : "",
         slots: rawSlots,
@@ -405,6 +406,7 @@ function buildShotSpec(
         profile: frozenRun.profileId,
         output_dir: outputDir,
         prompt_zh: frozenRun.promptPrimary,
+        ...(typeof params.compute_target === "string" && params.compute_target.trim() ? { compute_target: params.compute_target.trim() } : {}),
         prompt_exec: frozenRun.promptPrimary,
         seed: frozenRun.seed,
         aspect: typeof params.aspect === "string" && params.aspect ? params.aspect : "16:9",
@@ -416,6 +418,7 @@ function buildShotSpec(
     if (params.frames !== undefined) spec.frames = params.frames;
     if (params.width !== undefined) spec.width = params.width;
     if (params.height !== undefined) spec.height = params.height;
+    if (params.ref_size !== undefined) spec.ref_size = params.ref_size;
     if (params.ref_image_size !== undefined) spec.ref_image_size = params.ref_image_size;
     if (params.upscale_2k !== undefined) spec.upscale_2k = params.upscale_2k;
     if (params.motion_repair_strength !== undefined) spec.motion_repair_strength = params.motion_repair_strength;
@@ -490,31 +493,6 @@ export async function dispatchCard(
     const saved = await saveCardAndPopulate(projectDir, updatedCard);
     const savedCandidate = saved.candidates.find((c) => c.id === candId) || candidate;
     return { card: saved, candidate: savedCandidate };
-}
-
-function extractProgress(job: EngineJobRecord): Candidate["progress"] | undefined {
-    const p = job.progress;
-    const stage = p?.stage || (job.current_shot ? `生成中: ${job.current_shot}` : undefined);
-    const currentStep = p?.currentStep ?? p?.current_step ?? job.completed_shots;
-    const totalSteps = p?.totalSteps ?? p?.total_steps ?? job.total_shots;
-    const elapsedSec =
-        p?.elapsedSec ?? p?.elapsed_sec ?? job.elapsed_sec ?? job.results?.[0]?.elapsed_sec;
-
-    if (
-        stage === undefined &&
-        currentStep === undefined &&
-        totalSteps === undefined &&
-        elapsedSec === undefined
-    ) {
-        return undefined;
-    }
-
-    return {
-        ...(stage !== undefined ? { stage } : {}),
-        ...(typeof currentStep === "number" ? { currentStep } : {}),
-        ...(typeof totalSteps === "number" ? { totalSteps } : {}),
-        ...(typeof elapsedSec === "number" ? { elapsedSec } : {}),
-    };
 }
 
 async function resolveEngineOutputToProjectRelPath(
@@ -772,6 +750,7 @@ export async function upscaleCandidate(
     candidateId: string,
     engineClient: EngineClient,
     aspect?: string,
+    computeTarget?: string,
 ): Promise<{ card: VideoCard; candidate: Candidate }> {
     const card = await readCardOrThrow(projectDir, cardId);
     const idx = card.candidates.findIndex((c) => c.id === candidateId);
@@ -813,6 +792,7 @@ export async function upscaleCandidate(
             output_dir: path.join(projectDir, "outputs", "workbench"),
             aspect: resolvedAspect,
             backend: "remote_http",
+            ...(typeof computeTarget === "string" && computeTarget.trim() ? { compute_target: computeTarget.trim() } : {}),
         });
         upscale = {
             status: "running",
@@ -862,7 +842,7 @@ export async function syncUpscaleJob(
     }
 
     const job = await engineClient.getJob(cand.upscale.engineJobId);
-    const nextUpscale = { ...cand.upscale };
+    const nextUpscale = { ...cand.upscale, progress: extractProgress(job) ?? cand.upscale.progress };
 
     if (job.status === "done") {
         const rawVideoPath = job.results?.[0]?.video_path || job.video_path;

@@ -12,6 +12,9 @@ t3.json
 .workbench-runtime.json
 .workbench-logs/
 .studio-logs/
+.audit/
+.branch-launchers/
+.vite-cache/
 .scratch/
 logs/
 engine/data/

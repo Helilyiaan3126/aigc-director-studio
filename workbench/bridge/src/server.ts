@@ -52,6 +52,7 @@ import {
 import { createEngineClient, defaultEngineUrl, EngineClientError } from "./engine-client.ts";
 import { createEventBus } from "./events.ts";
 import { dispatchImage, getImageJob, resolveCachedImage, type ImageDispatch } from "./image-dispatch.ts";
+import { createBranchLauncher, type BranchLauncher } from "./branch-launcher.ts";
 import { HttpError, resolveSafeInside } from "./fs-utils.ts";
 import { createSystemUpdater, type SystemUpdater } from "./system-update.ts";
 import {
@@ -83,6 +84,7 @@ export type BridgeServerOptions = {
     codexEnv?: NodeJS.ProcessEnv;
     repoRoot?: string;
     systemUpdater?: SystemUpdater;
+    branchLauncher?: BranchLauncher;
 };
 
 function setCorsHeaders(res: ServerResponse): void {
@@ -157,6 +159,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
     };
 
     const engineClient = createEngineClient(resolveEngineUrl);
+    const branchLauncher = options.branchLauncher ?? createBranchLauncher({ repoRoot: options.repoRoot });
     const eventBus = createEventBus();
     const systemUpdater =
         options.systemUpdater ??
@@ -270,18 +273,44 @@ export function createBridgeServer(options: BridgeServerOptions) {
         return fallbackAutodl;
     };
 
-    const proxyEngineCloud = async (
+    function normalizeEdition(value: unknown) {
+        const edition = typeof value === "string" ? value.trim().toLowerCase() : "";
+        return edition === "friend" || edition === "pro" ? edition : undefined;
+    }
+
+    const configuredEdition = () => normalizeEdition(options.codexEnv?.STUDIO_EDITION ?? process.env.STUDIO_EDITION);
+    const engineEdition = (data: unknown) => normalizeEdition(data && typeof data === "object" && "edition" in data && data.edition) ?? "friend";
+
+    async function assertProEdition() {
+        if ((configuredEdition() ?? engineEdition((await engineClient.checkHealth()).data)) !== "pro") {
+            throw new HttpError(403, "该操作需要专业版");
+        }
+    }
+
+    async function assertProWriteAllowed(req: IncomingMessage) {
+        const origin = req.headers.origin;
+        if (origin !== undefined) {
+            const url = URL.parse(origin);
+            if (!url || !["http:", "https:"].includes(url.protocol) || !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)) {
+                throw new HttpError(403, "禁止非本机来源修改配置");
+            }
+        }
+        await assertProEdition();
+    }
+
+    const proxyEngineJson = async (
         res: ServerResponse,
         targetPath: string,
-        method: "GET" | "POST",
+        method: "GET" | "POST" | "PUT" | "DELETE",
+        body?: unknown,
     ): Promise<void> => {
         const engineUrl = (await resolveEngineUrl()).trim().replace(/\/+$/, "");
         let reply: Response;
         try {
             reply = await fetch(`${engineUrl}${targetPath}`, {
                 method,
-                headers: method === "POST" ? { "Content-Type": "application/json" } : undefined,
-                body: method === "POST" ? "{}" : undefined,
+                headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
+                body: JSON.stringify(body),
                 signal: AbortSignal.timeout(15000),
             });
         } catch {
@@ -330,6 +359,9 @@ export function createBridgeServer(options: BridgeServerOptions) {
                 studioRoot,
                 activeProject: cfg.active_project ?? null,
                 engineUrl,
+                edition: configuredEdition() ?? engineEdition(health.data),
+                ...(health.data && typeof health.data === "object" && "targets" in health.data && Array.isArray(health.data.targets)
+                    ? { computeTargets: health.data.targets } : {}),
                 engineHealthy: health.healthy,
                 codexImageAvailable: detectCodexImageAvailability({ env: options.codexEnv }).available,
                 remoteComfy,
@@ -342,16 +374,49 @@ export function createBridgeServer(options: BridgeServerOptions) {
         // GET /api/cloud/status & POST /api/cloud/wake & POST /api/cloud/sleep
         if (method === "GET" && pathname === "/api/cloud/status") {
             const refresh = query.get("refresh") === "1" || query.get("refresh") === "true";
-            await proxyEngineCloud(res, refresh ? "/api/cloud/status?refresh=1" : "/api/cloud/status", "GET");
+            await proxyEngineJson(res, refresh ? "/api/cloud/status?refresh=1" : "/api/cloud/status", "GET");
             return;
         }
-        if (method === "POST" && pathname === "/api/cloud/wake") {
-            await proxyEngineCloud(res, "/api/cloud/wake", "POST");
+        if (method === "POST" && (pathname === "/api/cloud/wake" || pathname === "/api/cloud/sleep")) {
+            await proxyEngineJson(res, pathname, method, await readJsonBody(req));
             return;
         }
-        if (method === "POST" && pathname === "/api/cloud/sleep") {
-            await proxyEngineCloud(res, "/api/cloud/sleep", "POST");
+        if (method === "GET" && pathname === "/api/engine/targets") {
+            await proxyEngineJson(res, query.get("probe") === "1" ? "/api/targets?probe=1" : "/api/targets", method);
             return;
+        }
+        const workflowRoute = /^\/api\/engine(\/workflows(?:\/([^/]+)(\/preflight)?)?)$/.exec(pathname);
+        if (workflowRoute) {
+            const [, targetPath, id, preflight] = workflowRoute;
+            const write = (method === "POST" && !id) || ((method === "PUT" || method === "DELETE") && id && !preflight);
+            const check = method === "POST" && (preflight || id === "preflight-all");
+            if (write || check || (method === "GET" && !preflight)) {
+                if (write) await assertProWriteAllowed(req);
+                const body = method === "POST" || method === "PUT" ? await readJsonBody(req) : undefined;
+                await proxyEngineJson(res, "/api" + targetPath, method as "GET" | "POST" | "PUT" | "DELETE", body);
+                return;
+            }
+        }
+
+        const branches = pathname.match(/^\/api\/system\/branches(?:\/([^/]+)(?:\/(start|stop|shortcut))?)?$/);
+        if (branches) {
+            if (method === "GET") await assertProEdition();
+            else await assertProWriteAllowed(req);
+
+            const slug = branches[1] && decodeSeg(branches[1]);
+            const action = branches[2];
+            if (!slug && method === "GET") return sendJson(res, 200, await branchLauncher.list());
+            if (!slug && method === "POST") return sendJson(res, 201, await branchLauncher.create(await readJsonBody(req)));
+            if (slug && method === "POST") {
+                if (action === "start") return sendJson(res, 200, await branchLauncher.start(slug, await readJsonBody(req)));
+                if (action === "stop") return sendJson(res, 200, await branchLauncher.stop(slug, await readJsonBody(req)));
+                if (action === "shortcut") return sendJson(res, 200, await branchLauncher.shortcut(slug));
+            }
+            if (slug && !action && method === "DELETE") {
+                return sendJson(res, 200, await branchLauncher.remove(slug, {
+                    force: query.get("force") === "1", deleteBranch: query.get("deleteBranch") === "1",
+                }));
+            }
         }
 
         // GET /api/system/update-status & POST /api/system/update
@@ -770,7 +835,18 @@ export function createBridgeServer(options: BridgeServerOptions) {
                 }
                 if (method === "POST" && sub.length === 1) {
                     const body = await readJsonBody<Partial<VideoCard>>(req);
-                    const result = await createCard(projectDir, projectId, body);
+                    let defaultProfileId = "cloud_u32_768p";
+                    if (typeof body.profileId !== "string" || !body.profileId.trim()) {
+                        try {
+                            const videos = (await engineClient.getProfiles()).filter(p => p.kind === "video");
+                            defaultProfileId = videos.find(p => p.id === "tela_w4a8_pika_480p")?.id
+                                ?? videos.find(p => p.id === "cloud_u32_768p")?.id
+                                ?? videos[0]?.id ?? defaultProfileId;
+                        } catch {
+                            // 离线时仍可创建视频卡。
+                        }
+                    }
+                    const result = await createCard(projectDir, projectId, body, defaultProfileId);
                     eventBus.publish(projectId, "card.updated", {
                         projectId,
                         cardId: result.card.id,
@@ -902,7 +978,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
                             return;
                         }
                         if (action === "upscale") {
-                            const body = await readJsonBody<{ aspect?: string }>(req);
+                            const body = await readJsonBody<{ aspect?: string; computeTarget?: string; compute_target?: string }>(req);
                             sendJson(
                                 res,
                                 200,
@@ -913,6 +989,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
                                     candidateId,
                                     engineClient,
                                     body.aspect,
+                                    body.computeTarget ?? body.compute_target,
                                 ),
                             );
                             return;

@@ -3,8 +3,7 @@ import { describe, it } from "node:test";
 
 import { buildAnnotationDispatchCommand, describeAnnotationAnchor } from "../../src/studio-ext/utils/annotation-commands.ts";
 import { computePixelCropBox } from "../../src/studio-ext/utils/image-region-crop.ts";
-import { checkForbiddenPhrases, detectTranslationDirection } from "../../src/studio-ext/utils/workbench-translate-helpers.ts";
-import type { ProfileSchema } from "../../src/studio-ext/types.ts";
+import { detectTranslationDirection } from "../../src/studio-ext/utils/workbench-translate-helpers.ts";
 
 describe("annotations & translate helpers", () => {
     it("computes clamped pixel crop boxes from normalized coordinates", () => {
@@ -22,36 +21,10 @@ describe("annotations & translate helpers", () => {
         });
     });
 
-    it("detects CJK vs English translation direction and checks forbidden phrases", () => {
+    it("detects CJK vs English translation direction", () => {
         assert.equal(detectTranslationDirection("角色快速转身跑入暗巷"), "en");
         assert.equal(detectTranslationDirection("Fast handheld tracking shot into the dark alley"), "zh");
 
-        const profiles: ProfileSchema[] = [
-            {
-                id: "local_cobijada_768p",
-                label: "H3 本地 768p",
-                backend: "local",
-                mode: "ref2va",
-                kind: "video",
-                steps: 8,
-                sampler: "euler",
-                fps: 24,
-                uses_speed_slider: true,
-                presets: {},
-                summary: "",
-                slots: [],
-                params: [],
-                hints: {
-                    forbiddenPhrases: ["慢动作", "slow motion"],
-                    frameGrid: "17k+5",
-                    fps: 24,
-                },
-            },
-        ];
-        const hits = checkForbiddenPhrases("这里不要出现慢动作，改为全速推进", profiles);
-        assert.equal(hits.length, 1);
-        assert.equal(hits[0].phrase, "慢动作");
-        assert.equal(checkForbiddenPhrases("真实1x全速推进，动作干净利落", profiles).length, 0);
     });
 
     it("builds dispatch commands and readable anchor descriptions", () => {

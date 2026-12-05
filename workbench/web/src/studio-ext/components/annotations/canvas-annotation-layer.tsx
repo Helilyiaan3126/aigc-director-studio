@@ -1,6 +1,5 @@
-import { useState } from "react";
-import { App, Button, Input } from "antd";
-import { Check, Copy, RotateCcw, Trash2, X } from "lucide-react";
+import { AnnotationActions } from "./annotation-actions";
+import { X } from "lucide-react";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -8,8 +7,7 @@ import type { CanvasNodeData } from "@/types/canvas";
 import { studioApi } from "../../api";
 import { useAnnotationsStore } from "../../stores/use-annotations-store";
 import type { WorkbenchAnnotation } from "../../types";
-import { buildAnnotationDispatchCommand, describeAnnotationAnchor } from "../../utils/annotation-commands";
-import { copyTextToClipboard } from "../../utils/clipboard";
+import { isAnnotationDone, describeAnnotationAnchor } from "../../utils/annotation-commands";
 
 type CanvasAnnotationLayerProps = {
     projectId: string | null;
@@ -18,45 +16,30 @@ type CanvasAnnotationLayerProps = {
     scale: number;
 };
 
-const STATUS_COLORS: Record<WorkbenchAnnotation["status"], { bg: string; label: string }> = {
-    pending: { bg: "#ef4444", label: "待处理" },
-    in_progress: { bg: "#f59e0b", label: "处理中" },
-    awaiting_review: { bg: "#3b82f6", label: "待验收" },
-    rejected: { bg: "#e11d48", label: "打回追评" },
-    resolved: { bg: "#22c55e", label: "已通过" },
-};
-
 export function CanvasAnnotationLayer({
     projectId,
     canvasId,
     nodes,
     scale,
 }: CanvasAnnotationLayerProps) {
-    const { message } = App.useApp();
     const theme = canvasThemes[useThemeStore((s) => s.theme)];
     const annotations = useAnnotationsStore((s) => s.annotations);
     const showResolved = useAnnotationsStore((s) => s.showResolved);
     const focusedAnnotationId = useAnnotationsStore((s) => s.focusedAnnotationId);
     const setFocusedAnnotationId = useAnnotationsStore((s) => s.setFocusedAnnotationId);
     const highlightedNodeIds = useAnnotationsStore((s) => s.highlightedNodeIds);
-    const updateAnnotation = useAnnotationsStore((s) => s.updateAnnotation);
-    const deleteAnnotation = useAnnotationsStore((s) => s.deleteAnnotation);
-
-    const [rejectingId, setRejectingId] = useState<string | null>(null);
-    const [rejectMessage, setRejectMessage] = useState("");
-    const [busyId, setBusyId] = useState<string | null>(null);
-
     const nodeMap = new Map(nodes.map((node) => [node.id, node]));
     const highlightSet = new Set(highlightedNodeIds);
 
     const visibleAnnotations = annotations.filter((ann) => {
         if (ann.canvasId !== canvasId) return false;
-        if (!showResolved && ann.status === "resolved") return false;
+        if (!showResolved && isAnnotationDone(ann.status)) return false;
         return true;
     });
 
     const inverseScale = 1 / Math.max(0.2, scale);
 
+    const pinsAtPosition = new Map<string, number>();
     const resolvePinCoords = (ann: WorkbenchAnnotation): { x: number; y: number } | null => {
         const anchor = ann.anchor;
         if (anchor.kind === "canvas_point") {
@@ -65,35 +48,29 @@ export function CanvasAnnotationLayer({
         if ("nodeId" in anchor && anchor.nodeId) {
             const node = nodeMap.get(anchor.nodeId);
             if (!node) return null;
-            if (anchor.kind === "image_region") {
-                return {
-                    x: node.position.x + anchor.rect.rx * node.width,
-                    y: node.position.y + anchor.rect.ry * node.height,
-                };
-            }
-            return {
-                x: node.position.x + node.width - 10,
-                y: node.position.y - 10,
-            };
+            const x = anchor.kind === "image_region" ? anchor.rect.rx * node.width : node.width - 10;
+            const y = anchor.kind === "image_region" ? anchor.rect.ry * node.height : -10;
+            const positionKey = `${node.id}:${x}:${y}`;
+            const index = pinsAtPosition.get(positionKey) ?? 0;
+            pinsAtPosition.set(positionKey, index + 1);
+            return { x: node.position.x + x, y: node.position.y + y + index * 26 * inverseScale };
         }
         return null;
     };
 
     return (
         <>
-            {/* Soft highlight glow around Agent-modified nodes */}
             {nodes
                 .filter((node) => highlightSet.has(node.id))
                 .map((node) => (
                     <div
                         key={`agent-glow-${node.id}`}
-                        className="pointer-events-none absolute z-[35] rounded-3xl border-2 border-blue-500 animate-pulse"
+                        className="pointer-events-none absolute z-[35] rounded-3xl border-2 border-blue-500/80"
                         style={{
                             left: node.position.x - 6,
                             top: node.position.y - 6,
                             width: node.width + 12,
                             height: node.height + 12,
-                            boxShadow: "0 0 0 4px rgba(59,130,246,0.22)",
                         }}
                     />
                 ))}
@@ -122,7 +99,7 @@ export function CanvasAnnotationLayer({
             {visibleAnnotations.map((ann) => {
                 const coords = resolvePinCoords(ann);
                 if (!coords) return null;
-                const badge = STATUS_COLORS[ann.status];
+                const badge = isAnnotationDone(ann.status) ? { bg: "#22c55e", label: "已完成" } : { bg: "#ef4444", label: "未处理" };
                 const isOpen = focusedAnnotationId === ann.id;
                 const hasCrops = Boolean(projectId && (ann.crops?.overviewRelPath || ann.crops?.cropRelPath));
 
@@ -224,110 +201,7 @@ export function CanvasAnnotationLayer({
                                     </div>
                                 ) : null}
 
-                                {rejectingId === ann.id ? (
-                                    <div className="mt-2 space-y-1.5">
-                                        <Input.TextArea
-                                            autoFocus
-                                            rows={2}
-                                            value={rejectMessage}
-                                            onChange={(e) => setRejectMessage(e.target.value)}
-                                            placeholder="说明哪里还不够好，打回给 Agent 追改"
-                                        />
-                                        <div className="flex justify-end gap-1.5">
-                                            <Button size="small" onClick={() => setRejectingId(null)}>
-                                                取消
-                                            </Button>
-                                            <Button
-                                                size="small"
-                                                type="primary"
-                                                danger
-                                                loading={busyId === ann.id}
-                                                disabled={!rejectMessage.trim() || !projectId}
-                                                onClick={async () => {
-                                                    if (!projectId) return;
-                                                    setBusyId(ann.id);
-                                                    try {
-                                                        await updateAnnotation(projectId, ann.id, {
-                                                            status: "rejected",
-                                                            reply: { author: "user", message: rejectMessage.trim() },
-                                                        });
-                                                        setRejectingId(null);
-                                                        setRejectMessage("");
-                                                        message.success(`已打回批注 #${ann.id}`);
-                                                    } finally {
-                                                        setBusyId(null);
-                                                    }
-                                                }}
-                                            >
-                                                确认打回
-                                            </Button>
-                                        </div>
-                                    </div>
-                                ) : (
-                                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1.5">
-                                        <div className="flex items-center gap-1">
-                                            <Button
-                                                size="small"
-                                                icon={<Copy className="size-3" />}
-                                                onClick={async () => {
-                                                    await copyTextToClipboard(buildAnnotationDispatchCommand([ann.id]));
-                                                    message.success(`已复制批注 #${ann.id} 派单口令`);
-                                                }}
-                                            >
-                                                口令
-                                            </Button>
-                                            {ann.status !== "resolved" && projectId ? (
-                                                <Button
-                                                    size="small"
-                                                    type="primary"
-                                                    icon={<Check className="size-3" />}
-                                                    loading={busyId === ann.id}
-                                                    onClick={async () => {
-                                                        setBusyId(ann.id);
-                                                        try {
-                                                            await updateAnnotation(projectId, ann.id, { status: "resolved" });
-                                                            message.success(`批注 #${ann.id} 已验收通过`);
-                                                        } finally {
-                                                            setBusyId(null);
-                                                        }
-                                                    }}
-                                                >
-                                                    通过
-                                                </Button>
-                                            ) : null}
-                                            {ann.status === "awaiting_review" || ann.status === "resolved" ? (
-                                                <Button
-                                                    size="small"
-                                                    icon={<RotateCcw className="size-3" />}
-                                                    onClick={() => {
-                                                        setRejectingId(ann.id);
-                                                        setRejectMessage("");
-                                                    }}
-                                                >
-                                                    打回
-                                                </Button>
-                                            ) : null}
-                                        </div>
-                                        {projectId ? (
-                                            <Button
-                                                size="small"
-                                                type="text"
-                                                danger
-                                                icon={<Trash2 className="size-3" />}
-                                                loading={busyId === ann.id}
-                                                onClick={async () => {
-                                                    setBusyId(ann.id);
-                                                    try {
-                                                        await deleteAnnotation(projectId, ann.id);
-                                                        message.success(`已删除批注 #${ann.id}`);
-                                                    } finally {
-                                                        setBusyId(null);
-                                                    }
-                                                }}
-                                            />
-                                        ) : null}
-                                    </div>
-                                )}
+                                {projectId && <AnnotationActions projectId={projectId} annotation={ann} />}
                             </div>
                         ) : null}
                     </div>

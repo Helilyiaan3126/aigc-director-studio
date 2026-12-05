@@ -7,7 +7,7 @@ import { nanoid } from "nanoid";
 import { readFileAsDataUrl } from "@/lib/image-utils";
 import { createVideoGenerationTask, waitForVideoGenerationTask } from "@/services/api/video";
 import { frozenBlobUrl, projectFileUrl } from "@/studio-ext/api";
-import { defaultParamsForSchema, getEngineVideoProfiles } from "@/studio-ext/schema-helpers";
+import { reconcileParamsForSchema, reconcileSlotsForSchema, getEngineVideoProfiles } from "@/studio-ext/schema-helpers";
 import { useEngineProfilesStore } from "@/studio-ext/stores/use-engine-profiles-store";
 import { useVideoCardsStore } from "@/studio-ext/stores/use-video-cards-store";
 import type { Candidate, ProfileSchema, VideoCard } from "@/studio-ext/types";
@@ -303,8 +303,10 @@ export function VideoCardWorkbenchPanel({ projectId, card }: VideoCardWorkbenchP
     const isCloud = isCloudModelId(draft.profileId, profiles);
 
     const handleModelChange = (nextProfileId: string, schema?: ProfileSchema) => {
-        const nextParams = schema ? { ...defaultParamsForSchema(schema), ...draft.params } : draft.params;
-        patchDraft({ profileId: nextProfileId, params: nextParams }, true);
+        const nextParams = reconcileParamsForSchema(draft.params, schema);
+        const { slots, removedKeys } = reconcileSlotsForSchema(draft.slots, schema);
+        patchDraft({ profileId: nextProfileId, params: nextParams, slots }, true);
+        if (removedKeys.length) message.info(`已清除不兼容的素材槽位：${removedKeys.join("、")}`);
     };
 
     const executeDispatch = async (rerollFromCandidate?: Candidate) => {
@@ -500,7 +502,9 @@ export function VideoCardWorkbenchPanel({ projectId, card }: VideoCardWorkbenchP
                             ) : null}
                         </div>
                         <Input.TextArea
-                            rows={5}
+                            autoSize={{ minRows: 6 }}
+                            data-card-id={card?.id}
+                            data-annotation-field="promptPrimary"
                             value={draft.promptPrimary}
                             onChange={(e) => patchDraft({ promptPrimary: e.target.value })}
                             placeholder="填写直接送入引擎/模型的权威提示词..."
@@ -515,7 +519,9 @@ export function VideoCardWorkbenchPanel({ projectId, card }: VideoCardWorkbenchP
                             <span className="text-[11px] text-stone-400">仅用于审阅记录与冻结溯源</span>
                         </div>
                         <Input.TextArea
-                            rows={5}
+                            autoSize={{ minRows: 6 }}
+                            data-card-id={card?.id}
+                            data-annotation-field="promptZhNote"
                             value={draft.promptZhNote}
                             onChange={(e) => patchDraft({ promptZhNote: e.target.value })}
                             placeholder={isZhNativeProfile ? "可选：补充导演分镜意图、表演备注..." : "填写中文对照或导演审阅备注..."}
@@ -544,8 +550,6 @@ export function VideoCardWorkbenchPanel({ projectId, card }: VideoCardWorkbenchP
                     <SchemaParamControls
                         schema={activeSchema}
                         params={draft.params}
-                        promptPrimary={draft.promptPrimary}
-                        promptZhNote={draft.promptZhNote}
                         isCloudMode={isCloud}
                         onChange={(nextParams) => patchDraft({ params: nextParams }, true)}
                     />

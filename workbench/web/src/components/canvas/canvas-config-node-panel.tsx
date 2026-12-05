@@ -1,3 +1,5 @@
+import { resolveCanvasNodeRole } from "@/lib/canvas/node-role";
+import { GenerationProgressSurface } from "@/studio-ext/components/generation-progress-surface";
 import type { CSSProperties } from "react";
 import { Image as ImageIcon, LoaderCircle, MessageSquare, Music2, Play, Settings2, Square, Video } from "lucide-react";
 import { Button, Segmented } from "antd";
@@ -40,7 +42,7 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, onConfigC
     return (
         <div className="flex h-full w-full cursor-move flex-col px-3 pb-3 pt-7 text-sm" style={{ color: theme.node.text }} onWheel={(event) => event.stopPropagation()}>
             <div className="mb-2 flex items-center justify-between gap-3">
-                <div className="shrink-0 text-sm font-semibold">{t("canvas.configNode.title")}</div>
+                <div className="shrink-0 text-sm font-semibold">{resolveCanvasNodeRole(node).label}</div>
                 <div className="cursor-default" onMouseDown={(event) => event.stopPropagation()}>
                     <Segmented
                         size="small"
@@ -106,7 +108,7 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, onConfigC
                     <CanvasVideoSettingsPopover config={config} placement="topRight" buttonClassName="canvas-compact-control !h-10 !w-full !justify-start !rounded-lg !px-2" onConfigChange={(key, value) => onConfigChange(node.id, videoConfigPatch(key, value))} />
                 ) : mode === "image" ? (
                     isEngineImageModel(config.model)
-                        ? <EngineImageSettingsPopover model={config.model} params={node.metadata?.engineParams} prompt={node.metadata?.composerContent ?? node.metadata?.prompt ?? ""} onChange={(engineParams) => onConfigChange(node.id, { engineParams })} compact />
+                        ? <EngineImageSettingsPopover model={config.model} params={node.metadata?.engineParams} onChange={(engineParams) => onConfigChange(node.id, { engineParams })} compact />
                         : <CanvasImageSettingsPopover config={config} placement="topRight" autoAdjustOverflow={false} buttonClassName="canvas-compact-control !h-10 !w-full !justify-start !rounded-lg !px-2" onConfigChange={(key, value) => onConfigChange(node.id, key === "count" ? { count: Number(value) || 1 } : { [key]: value })} />
                 ) : mode === "audio" ? (
                     <CanvasAudioSettingsPopover config={config} placement="topRight" buttonClassName="canvas-compact-control !h-10 !w-full !justify-start !rounded-lg !px-2" onConfigChange={(key, value) => onConfigChange(node.id, audioConfigPatch(key, value))} />
@@ -115,6 +117,17 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, onConfigC
                 )}
             </div>
 
+            {(isRunning || node.metadata?.status === "loading" || node.metadata?.status === "error") && (
+                <div className="mb-2 cursor-default" onMouseDown={(event) => event.stopPropagation()}>
+                    <GenerationProgressSurface
+                        variant="inline"
+                        status={isRunning || node.metadata?.status === "loading" ? "running" : "failed"}
+                        progress={node.metadata?.progress}
+                        error={node.metadata?.errorDetails}
+                        onRetry={() => onGenerate(node.id)}
+                    />
+                </div>
+            )}
             <Button
                 type="primary"
                 className="mt-auto !h-9 !w-full !cursor-pointer !rounded-lg"

@@ -1,4 +1,4 @@
-import type { ProfileSchema } from "./types.ts";
+import type { JobProgress, ProfileSchema } from "./types.ts";
 
 export class EngineClientError extends Error {
     status: number;
@@ -35,18 +35,42 @@ export type EngineJobRecord = {
     error?: string | null;
     raw_log?: string;
     log?: string;
-    progress?: {
-        stage?: string;
+    progress?: JobProgress & {
         current_step?: number;
         total_steps?: number;
-        currentStep?: number;
-        totalSteps?: number;
+        node_type?: string;
+        queue_position?: number;
         elapsed_sec?: number;
-        elapsedSec?: number;
     };
     elapsed_sec?: number;
     [key: string]: unknown;
 };
+
+export function extractProgress(job: EngineJobRecord): JobProgress | undefined {
+    const p = job.progress;
+    const progress: JobProgress = {};
+    const fields = {
+        stage: p?.stage || (job.current_shot ? `生成中: ${job.current_shot}` : undefined),
+        label: p?.label,
+        message: p?.message,
+        nodeType: p?.nodeType ?? p?.node_type,
+    };
+    for (const key of ["stage", "label", "message", "nodeType"] as const) {
+        if (typeof fields[key] === "string") progress[key] = fields[key];
+    }
+    const numbers = {
+        percent: p?.percent,
+        currentStep: p?.currentStep ?? p?.current_step ?? (p?.percent === undefined ? job.completed_shots : undefined),
+        totalSteps: p?.totalSteps ?? p?.total_steps ?? (p?.percent === undefined ? job.total_shots : undefined),
+        queuePosition: p?.queuePosition ?? p?.queue_position,
+        elapsedSec: p?.elapsedSec ?? p?.elapsed_sec ?? job.elapsed_sec ?? job.results?.[0]?.elapsed_sec,
+    };
+    for (const key of ["percent", "currentStep", "totalSteps", "queuePosition", "elapsedSec"] as const) {
+        const value = numbers[key];
+        if (typeof value === "number" && Number.isFinite(value)) progress[key] = value;
+    }
+    return Object.keys(progress).length ? progress : undefined;
+}
 
 export type EngineClient = {
     getBaseUrl: () => Promise<string>;
@@ -63,6 +87,7 @@ export type EngineClient = {
         output_dir: string;
         aspect?: string;
         backend?: string;
+        compute_target?: string;
     }) => Promise<{ batchId: string; jobId: string; status: string }>;
 };
 
@@ -104,9 +129,17 @@ async function fetchJson<T>(
 function normalizeProfile(raw: Partial<Omit<ProfileSchema, "backend">> & { backend?: string }): ProfileSchema {
     const fps = typeof raw.fps === "number" ? raw.fps : 24;
     return {
+        supports_keyframe_guides: raw.supports_keyframe_guides,
+        enabled: raw.enabled,
+        pro_enabled: raw.pro_enabled,
+        default_target: raw.default_target,
+        order: raw.order,
+        version: raw.version,
+        tags: raw.tags,
+        notes: raw.notes,
         id: String(raw.id || ""),
         label: String(raw.label || raw.id || ""),
-        backend: raw.backend === "cloud" || raw.backend === "remote_http" ? "cloud" : "local",
+        backend: raw.backend === "tela" ? "tela" : raw.backend === "cloud" || raw.backend === "remote_http" ? "cloud" : "local",
         mode: String(raw.mode || "ref2va"),
         kind: raw.kind === "image" || raw.kind === "upscale" ? raw.kind : "video",
         steps: typeof raw.steps === "number" ? raw.steps : 8,

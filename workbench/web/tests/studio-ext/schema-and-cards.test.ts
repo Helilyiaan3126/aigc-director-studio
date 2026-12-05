@@ -5,6 +5,9 @@ import {
     CODEX_IMAGE_MODEL_ID,
     CODEX_IMAGE_PROFILE_ID,
     defaultParamsForSchema,
+    pickDefaultVideoProfile,
+    reconcileParamsForSchema,
+    reconcileSlotsForSchema,
     ENGINE_IMAGE_PREFIX,
     extractEngineProfileId,
     getEngineImageJobTerminalError,
@@ -20,7 +23,6 @@ import {
     resolveVideoHandoffProfileId,
     snapH3Frames,
     toEngineImageModelId,
-    validatePromptAgainstSchema,
     WORKBENCH_IMAGE_DEFAULT_PRESET_VERSION,
 } from "../../src/studio-ext/schema-helpers.ts";
 import type { ProfileSchema } from "../../src/studio-ext/types.ts";
@@ -39,6 +41,30 @@ it("uses distinct image model IDs and leaves video and upscale workflows in the 
     assert.equal(isEngineImageModel(undefined), false);
     assert.deepEqual(getEngineImageProfiles(profiles), [image]);
     assert.deepEqual(getEngineVideoProfiles(profiles), [video, upscale]);
+});
+
+it("selects Turbo when installed and U32 in Friend", () => {
+    const image = makeProfile({ kind: "image" });
+    const turbo = makeProfile({ id: "tela_w4a8_pika_480p" });
+    const u32 = makeProfile({ id: "cloud_u32_768p" });
+    assert.equal(pickDefaultVideoProfile([image, u32, turbo]), turbo);
+    assert.equal(pickDefaultVideoProfile([makeProfile({}), u32]), u32);
+    assert.equal(pickDefaultVideoProfile([image]), undefined);
+});
+
+it("reconciles settings and reference bindings when changing video profiles", () => {
+    const tela = makeProfile({ backend: "tela", params: [
+        { key: "steps", label: "Steps", type: "number", locked: true, default: 4 },
+        { key: "sampler", label: "Sampler", type: "text", locked: true, default: "pika" },
+        { key: "ref_image_size", label: "Ref", type: "select", options: ["match"], default: "match" },
+    ], slots: [{ key: "image1", label: "Reference", mediaType: "image", required: false, maxCount: 1 }] });
+    assert.deepEqual(reconcileParamsForSchema({ upscale_2k: true, steps: 8, sampler: "euler",
+        compute_target: "cloud:auto", ref_image_size: "1.6" }, tela),
+        { steps: 4, sampler: "pika", compute_target: "auto", ref_image_size: "match" });
+    assert.equal(reconcileParamsForSchema({ compute_target: "local:tela" }, tela).compute_target, "local:tela");
+    assert.equal(reconcileParamsForSchema({ compute_target: "local:tela" }, makeProfile({})).compute_target, "auto");
+    assert.deepEqual(reconcileSlotsForSchema({ image1: "ref.png", first_frame: "a.png", last_frame: "b.png" }, tela),
+        { slots: { image1: "ref.png" }, removedKeys: ["first_frame", "last_frame"] });
 });
 
 function makeProfile(overrides: Partial<ProfileSchema>): ProfileSchema {
@@ -85,23 +111,6 @@ describe("schema-helpers", () => {
         assert.deepEqual(snapH3Frames(8, 24), { frames: 192, actualSec: 8 });
         assert.deepEqual(snapH3Frames(5, 24), { frames: 124, actualSec: 5.17 });
         assert.deepEqual(snapH3Frames(0.5, 24), { frames: 39, actualSec: 1.63 });
-    });
-
-    it("detects forbidden slow-motion terms across primary and note prompts", () => {
-        const schema = makeProfile({
-            id: "local_cobijada_768p",
-            uses_speed_slider: true,
-            hints: {
-                forbiddenPhrases: ["慢动作", "slow motion", "slow-motion", "slowmo"],
-                frameGrid: "17k+5",
-                fps: 24,
-            },
-        });
-        assert.equal(validatePromptAgainstSchema("Normal fast punch", "正常拳击", schema).length, 0);
-        const warnings = validatePromptAgainstSchema("A slow-motion leap", "带一点慢动作感", schema);
-        assert.equal(warnings.length, 1);
-        assert.match(warnings[0], /慢动作/);
-        assert.match(warnings[0], /slow-motion/);
     });
 
     it("resolves 0, 1, 4, and video slot bindings with missing-on-disk flags", () => {

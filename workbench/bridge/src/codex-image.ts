@@ -1,3 +1,4 @@
+import { createInterface } from "node:readline";
 import { spawn, spawnSync } from "node:child_process";
 import type { Dirent } from "node:fs";
 import fsSync from "node:fs";
@@ -29,6 +30,53 @@ export type ExtractedCodexImage =
     | { kind: "path"; path: string }
     | { kind: "bytes"; bytes: Buffer; ext: string };
 
+const stages = {
+    starting: ["正在启动 Codex 生图", 8],
+    connected: ["已连接 Codex 会话", 18],
+    planning: ["正在构思画面与构图", 30],
+    generating: ["Codex 正在绘制图像...", 55],
+    saving: ["正在回收并保存成片", 92],
+    done: ["已完成", 100],
+} as const;
+
+function codexProgress(stage: keyof typeof stages, percent: number = stages[stage][1]) {
+    const [label] = stages[stage];
+    return { stage, label, message: label, percent };
+}
+
+type CodexProgress = ReturnType<typeof codexProgress>;
+
+function progressFromLine(line: string, previous: CodexProgress): CodexProgress {
+    let event: unknown;
+    try {
+        event = JSON.parse(line);
+    } catch {
+        return previous;
+    }
+    if (!event || typeof event !== "object" || !("type" in event) || typeof event.type !== "string") return previous;
+    const item = "item" in event && event.item && typeof event.item === "object" ? event.item : undefined;
+    const kind = item && "type" in item ? item.type : undefined;
+    const status = item && "status" in item ? item.status : "status" in event ? event.status : undefined;
+    const tokens = event.type.split(".");
+    const imageItem = kind === "image_generation" || kind === "image_generation_call";
+    let next = previous;
+    if (((event.type === "item.completed" || event.type === "response.output_item.done") && imageItem) || (tokens.includes("image_generation_call") && tokens.includes("completed"))) {
+        next = codexProgress("saving");
+    } else if (tokens.includes("partial_image") || kind === "partial_image" || status === "partial_image") {
+        next = codexProgress("generating", previous.percent >= 70 ? 82 : 70);
+    } else if (
+        imageItem || event.type === "item.started" || status === "generating" || status === "in_progress" ||
+        tokens.some(token => ["image_generation_call", "generating", "in_progress"].includes(token))
+    ) {
+        next = codexProgress("generating");
+    } else if (event.type === "turn.started") {
+        next = codexProgress("planning");
+    } else if (event.type === "thread.started") {
+        next = codexProgress("connected");
+    }
+    return next.percent >= previous.percent ? next : previous;
+}
+
 type CodexImageJobRecord = {
     jobId: string;
     projectId: string | null;
@@ -36,6 +84,7 @@ type CodexImageJobRecord = {
     workDir: string;
     createdAtMs: number;
     status: "running" | "done" | "failed";
+    progress: CodexProgress;
     elapsedSec?: number;
     outputRelPaths?: string[];
     imageUrls?: string[];
@@ -336,7 +385,7 @@ function splitCodexJsonlImages(stdout: string): {
             item &&
             typeof item === "object" &&
             !Array.isArray(item) &&
-            (item as Record<string, unknown>).type === "image_generation"
+            ["image_generation", "image_generation_call"].includes(String((item as Record<string, unknown>).type))
         ) {
             collectImageCandidatesFromValue(item, primary, seenPrimaryPaths);
         } else {
@@ -608,6 +657,7 @@ export async function dispatchCodexImage(input: {
         outputDir: input.outputDir,
         workDir,
         createdAtMs: Date.now(),
+        progress: codexProgress("starting"),
         status: "running",
     };
     jobs.set(jobId, job);
@@ -644,7 +694,7 @@ export async function dispatchCodexImage(input: {
     });
 
     void (async () => {
-        const stdoutChunks: Buffer[] = [];
+        const stdoutLines: string[] = [];
         const stderrChunks: Buffer[] = [];
         let timedOut = false;
 
@@ -656,8 +706,9 @@ export async function dispatchCodexImage(input: {
                     child.kill();
                 }, timeoutMs);
 
-                child.stdout.on("data", (chunk) => {
-                    stdoutChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+                createInterface({ input: child.stdout, crlfDelay: Infinity }).on("line", (line: string) => {
+                    stdoutLines.push(line);
+                    job.progress = progressFromLine(line, job.progress);
                 });
                 child.stderr.on("data", (chunk) => {
                     stderrChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
@@ -677,7 +728,7 @@ export async function dispatchCodexImage(input: {
                 child.stdin.end(stdinPrompt, "utf8");
             });
 
-            const stdoutText = Buffer.concat(stdoutChunks).toString("utf8");
+            const stdoutText = stdoutLines.join("\n");
             const stderrText = Buffer.concat(stderrChunks).toString("utf8");
             const generated = await resolveGeneratedBytes(stdoutText, workDir, {
                 env,
@@ -700,6 +751,7 @@ export async function dispatchCodexImage(input: {
                 return;
             }
 
+            job.progress = codexProgress("saving");
             const filename = `${jobId}.${generated.ext}`;
             const target = path.join(input.outputDir, filename);
             await atomicWriteBytes(target, generated.bytes);
@@ -709,7 +761,7 @@ export async function dispatchCodexImage(input: {
                 : `/api/engine/cached-image?file=${encodeURIComponent(filename)}`;
 
             job.status = "done";
-            job.elapsedSec = Number(((Date.now() - job.createdAtMs) / 1000).toFixed(2));
+            job.progress = codexProgress("done");
             job.outputRelPaths = [relPath];
             job.imageUrls = [imageUrl];
         } catch (err) {
@@ -718,6 +770,7 @@ export async function dispatchCodexImage(input: {
             job.error = `调用本机 Codex 生图失败: ${msg}`;
             job.rawLog = [msg, Buffer.concat(stderrChunks).toString("utf8").trim()].filter(Boolean).join("\n\n");
         } finally {
+            job.elapsedSec = Number(((Date.now() - job.createdAtMs) / 1000).toFixed(2));
             await fs.rm(workDir, { recursive: true, force: true }).catch(() => {});
         }
     })();
@@ -736,11 +789,13 @@ export async function getCodexImageJob(jobId: string) {
         throw new HttpError(404, `Codex 生图任务不存在: ${jobId}`);
     }
     const elapsedSec = job.elapsedSec ?? Number(((Date.now() - job.createdAtMs) / 1000).toFixed(2));
+    const progress = { ...job.progress, elapsedSec };
     if (job.status === "failed") {
         return {
             jobId: job.jobId,
             status: "failed",
             elapsedSec,
+            progress,
             error: job.error || "Codex 内置生图失败",
             rawLog: job.rawLog || job.error || "Codex 内置生图失败",
         };
@@ -750,6 +805,7 @@ export async function getCodexImageJob(jobId: string) {
             jobId: job.jobId,
             status: "done",
             elapsedSec,
+            progress,
             outputRelPaths: job.outputRelPaths,
             imageUrls: job.imageUrls,
         };
@@ -758,5 +814,6 @@ export async function getCodexImageJob(jobId: string) {
         jobId: job.jobId,
         status: "running",
         elapsedSec,
+        progress,
     };
 }

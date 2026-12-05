@@ -1,3 +1,5 @@
+import { pollJobProgress } from "@/studio-ext/job-progress";
+import { GenerationProgressSurface } from "@/studio-ext/components/generation-progress-surface";
 import {
     AlertTriangle,
     ArrowLeft,
@@ -39,7 +41,7 @@ import { deleteStoredMedia, resolveMediaUrl } from "@/services/file-storage";
 import { resolveImageUrl, ensureImagePreview, getImagePreviewRevision, previewUrlFor, subscribeImagePreviews, uploadImage } from "@/services/image-storage";
 import { createVideoGenerationTask, pollVideoGenerationTask, storeGeneratedVideo, type VideoGenerationTask } from "@/services/api/video";
 import { VideoCardWorkbenchPanel } from "@/studio-ext/components/video-card/video-card-workbench-panel";
-import { defaultParamsForSchema, getEngineVideoProfiles, naturalCompareShotId } from "@/studio-ext/schema-helpers";
+import { defaultParamsForSchema, FALLBACK_VIDEO_PROFILE_ID, pickDefaultVideoProfile, naturalCompareShotId } from "@/studio-ext/schema-helpers";
 import { useEngineProfilesStore } from "@/studio-ext/stores/use-engine-profiles-store";
 import { useProjectAssetsStore } from "@/studio-ext/stores/use-project-assets-store";
 import { selectActiveProject, useStudioStore } from "@/studio-ext/stores/use-studio-store";
@@ -199,11 +201,10 @@ function StudioVideoWorkbench({ projectId }: { projectId: string }) {
     const handleCreateCard = async (initialPrompt = "", autoDispatch = false) => {
         setCreating(true);
         try {
-            const videoProfiles = getEngineVideoProfiles(profiles);
-            const defaultSchema = videoProfiles.find((p) => p.id === "cloud_u32_768p") || videoProfiles[0];
+            const defaultSchema = pickDefaultVideoProfile(profiles);
             const created = await createCard(projectId, {
                 title: initialPrompt.trim().slice(0, 18) || `视频卡 ${cards.length + 1}`,
-                profileId: defaultSchema?.id || "cloud_u32_768p",
+                profileId: defaultSchema?.id || FALLBACK_VIDEO_PROFILE_ID,
                 promptPrimary: initialPrompt.trim(),
                 promptZhNote: "",
                 slots: {},
@@ -338,7 +339,13 @@ function StudioVideoWorkbench({ projectId }: { projectId: string }) {
 
 function VideoCardSidebarItem({ card, active, onClick }: { card: VideoCard; active: boolean; onClick: () => void }) {
     const activeCandidates = card.candidates.filter((c) => !c.rejected).length;
-    const isRunning = card.candidates.some((c) => c.status === "queued" || c.status === "running");
+    const candidate = card.candidates.find(c => !c.rejected && (c.status === "queued" || c.status === "running")) || card.candidates.find(c => !c.rejected);
+    const pollId = !active && candidate?.dispatchMode === "local" && (candidate.status === "queued" || candidate.status === "running") ? candidate.id : undefined;
+    useEffect(() => {
+        if (!pollId) return;
+        return pollJobProgress(async () => { await useVideoCardsStore.getState().syncCandidate(card.projectId, card.id, pollId).catch(() => {}); });
+    }, [card.projectId, card.id, pollId]);
+    const isRunning = candidate?.status === "queued" || candidate?.status === "running";
 
     return (
         <button
@@ -377,6 +384,8 @@ function VideoCardSidebarItem({ card, active, onClick }: { card: VideoCard; acti
                     <span>{activeCandidates} 候选</span>
                 </div>
             </div>
+            {candidate && (candidate.status === "queued" || candidate.status === "running") && <GenerationProgressSurface key={candidate.id} variant="inline" status={candidate.status} progress={candidate.progress} />}
+            {candidate?.status === "failed" && <span className="block line-clamp-2 text-xs text-red-600 dark:text-red-300">{candidate.error || "生成失败"}</span>}
         </button>
     );
 }
@@ -424,7 +433,7 @@ function CloudFallbackVideoPage({
     const processedCommandRef = useRef(0);
     const agentTaskIdRef = useRef<string | undefined>(undefined);
 
-    const model = effectiveConfig.videoModel || effectiveConfig.model;
+    const model = effectiveConfig.videoModel;
     const canGenerate = Boolean(prompt.trim());
 
     useEffect(() => {

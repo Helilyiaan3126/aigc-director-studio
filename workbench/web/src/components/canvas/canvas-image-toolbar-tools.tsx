@@ -5,7 +5,6 @@ import type { CanvasNodeData } from "@/types/canvas";
 import i18n from "@/i18n";
 
 export type ImageNodeActionToolId = "copyPrompt" | "reversePrompt" | "replace" | "resize" | "maskEdit" | "crop" | "split" | "upscale" | "superResolve" | "angle" | "view";
-export type ImageQuickToolId = "info" | "delete" | "saveAsset" | "download" | ImageNodeActionToolId;
 
 export type ImageToolHandlers = {
     onUpload: (node: CanvasNodeData) => void;
@@ -23,7 +22,6 @@ export type ImageToolHandlers = {
 
 export type ImageToolDefinition = {
     id: ImageNodeActionToolId;
-    defaultVisible: boolean;
     label: string | ((node: CanvasNodeData) => string);
     title: string | ((node: CanvasNodeData) => string);
     icon: (node: CanvasNodeData) => ReactNode;
@@ -31,19 +29,9 @@ export type ImageToolDefinition = {
     run: (node: CanvasNodeData, handlers: ImageToolHandlers) => void;
 };
 
-export type ImageQuickToolsConfig = {
-    ids: ImageQuickToolId[];
-    showLabels: boolean;
-};
-
-export const IMAGE_QUICK_TOOLS_STORAGE_KEY = "canvas-image-quick-tools-v7";
-
-const defaultBaseToolIds: ImageQuickToolId[] = ["info", "delete", "saveAsset", "download"];
-
 export const imageToolDefinitions: ImageToolDefinition[] = [
     {
         id: "copyPrompt",
-        defaultVisible: true,
         label: () => i18n.t("canvas.imageTools.copyPrompt"),
         title: () => i18n.t("canvas.imageTools.copyPromptTitle"),
         icon: () => <Copy className="size-4" />,
@@ -51,7 +39,6 @@ export const imageToolDefinitions: ImageToolDefinition[] = [
     },
     {
         id: "reversePrompt",
-        defaultVisible: true,
         label: () => i18n.t("canvas.imageTools.reversePrompt"),
         title: () => i18n.t("canvas.imageTools.reversePromptTitle"),
         icon: () => <FileText className="size-4" />,
@@ -59,7 +46,6 @@ export const imageToolDefinitions: ImageToolDefinition[] = [
     },
     {
         id: "replace",
-        defaultVisible: true,
         label: () => i18n.t("canvas.imageTools.replace"),
         title: () => i18n.t("canvas.imageTools.replace"),
         icon: () => <Upload className="size-4" />,
@@ -67,8 +53,7 @@ export const imageToolDefinitions: ImageToolDefinition[] = [
     },
     {
         id: "resize",
-        defaultVisible: false,
-        label: (node) => i18n.t(node.metadata?.freeResize ? "canvas.imageTools.free" : "canvas.imageTools.locked"),
+        label: (node) => i18n.t(node.metadata?.freeResize ? "canvas.imageTools.locked" : "canvas.imageTools.free"),
         title: (node) => i18n.t(node.metadata?.freeResize ? "canvas.imageTools.lockTitle" : "canvas.imageTools.freeTitle"),
         icon: (node) => (node.metadata?.freeResize ? <LockOpen className="size-4" /> : <Lock className="size-4" />),
         active: (node) => Boolean(node.metadata?.freeResize),
@@ -76,7 +61,6 @@ export const imageToolDefinitions: ImageToolDefinition[] = [
     },
     {
         id: "maskEdit",
-        defaultVisible: true,
         label: () => i18n.t("canvas.imageTools.mask"),
         title: () => i18n.t("canvas.imageTools.maskTitle"),
         icon: () => <Brush className="size-4" />,
@@ -84,7 +68,6 @@ export const imageToolDefinitions: ImageToolDefinition[] = [
     },
     {
         id: "crop",
-        defaultVisible: true,
         label: () => i18n.t("canvas.imageTools.crop"),
         title: () => i18n.t("canvas.imageTools.cropTitle"),
         icon: () => <Scissors className="size-4" />,
@@ -92,7 +75,6 @@ export const imageToolDefinitions: ImageToolDefinition[] = [
     },
     {
         id: "split",
-        defaultVisible: true,
         label: () => i18n.t("canvas.imageTools.split"),
         title: () => i18n.t("canvas.imageTools.splitTitle"),
         icon: () => <Grid2x2 className="size-4" />,
@@ -100,7 +82,6 @@ export const imageToolDefinitions: ImageToolDefinition[] = [
     },
     {
         id: "upscale",
-        defaultVisible: true,
         label: () => i18n.t("canvas.imageTools.upscale"),
         title: () => i18n.t("canvas.imageTools.upscaleTitle"),
         icon: () => <ZoomIn className="size-4" />,
@@ -108,7 +89,6 @@ export const imageToolDefinitions: ImageToolDefinition[] = [
     },
     {
         id: "superResolve",
-        defaultVisible: false,
         label: () => i18n.t("canvas.imageTools.superResolve"),
         title: () => i18n.t("canvas.imageTools.superResolveTitle"),
         icon: () => <Sparkles className="size-4" />,
@@ -116,7 +96,6 @@ export const imageToolDefinitions: ImageToolDefinition[] = [
     },
     {
         id: "angle",
-        defaultVisible: false,
         label: () => i18n.t("canvas.imageTools.angle"),
         title: () => i18n.t("canvas.imageTools.angleTitle"),
         icon: () => <Camera className="size-4" />,
@@ -124,15 +103,12 @@ export const imageToolDefinitions: ImageToolDefinition[] = [
     },
     {
         id: "view",
-        defaultVisible: true,
         label: () => i18n.t("canvas.imageTools.view"),
         title: () => i18n.t("canvas.imageTools.viewTitle"),
         icon: () => <Maximize2 className="size-4" />,
         run: (node, handlers) => handlers.onViewImage(node),
     },
 ];
-
-export const defaultImageQuickToolIds: ImageQuickToolId[] = [...defaultBaseToolIds, ...imageToolDefinitions.filter((tool) => tool.defaultVisible).map((tool) => tool.id)];
 
 export function buildImageToolbarTools(node: CanvasNodeData, handlers: ImageToolHandlers) {
     return imageToolDefinitions.map((tool) => ({
@@ -143,22 +119,6 @@ export function buildImageToolbarTools(node: CanvasNodeData, handlers: ImageTool
         active: tool.active?.(node),
         onClick: () => tool.run(node, handlers),
     }));
-}
-
-export function normalizeImageQuickToolIds(value: unknown[]) {
-    const allIds: ImageQuickToolId[] = [...defaultBaseToolIds, ...imageToolDefinitions.map((tool) => tool.id)];
-    const ids = new Set(allIds);
-    return allIds.filter((id) => value.includes(id) && ids.has(id));
-}
-
-export function readImageQuickToolsConfig(value: unknown): ImageQuickToolsConfig {
-    if (Array.isArray(value)) return { ids: normalizeImageQuickToolIds(value), showLabels: false };
-    if (!value || typeof value !== "object") return { ids: defaultImageQuickToolIds, showLabels: false };
-    const data = value as Partial<ImageQuickToolsConfig>;
-    return {
-        ids: Array.isArray(data.ids) ? normalizeImageQuickToolIds(data.ids) : defaultImageQuickToolIds,
-        showLabels: data.showLabels === true,
-    };
 }
 
 function resolveToolText(value: string | ((node: CanvasNodeData) => string), node: CanvasNodeData) {

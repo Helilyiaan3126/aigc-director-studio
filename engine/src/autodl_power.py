@@ -1,13 +1,15 @@
 """On-demand AutoDL.Art Pro API power manager (auto-wake, dynamic 6006 URL discovery, error-hold & idle auto-shutdown)."""
 from __future__ import annotations
 
+import re
+from dataclasses import dataclass, field
 import http.client
 import json
 import threading
 import time
 import urllib.parse
 from datetime import datetime, timezone
-from typing import Any, Callable
+from typing import Any
 from urllib.parse import urlsplit
 
 
@@ -135,7 +137,7 @@ class AutodlProClient:
         status2, data2 = self._request("GET", qpath, None)
         if status2 == 200 and data2.get("code") == "Success":
             return data2
-        raise RuntimeError(f"AutoDL GET {path} 失败 (http={status2 or status}): {data2.get('msg') or data.get('msg') or data.get('code')}")
+        raise RuntimeError(f"AutoDL 状态查询失败 (HTTP {status2 or status})")
 
     def get_status(self, instance_uuid: str) -> str:
         resp = self._get_with_body_fallback("/api/v1/adl_dev/dev/instance/pro/status", instance_uuid)
@@ -152,7 +154,9 @@ class AutodlProClient:
             {"instance_uuid": instance_uuid, "payload": "gpu"},
         )
         if status != 200:
-            raise RuntimeError(f"AutoDL 开机请求失败 (HTTP {status}): {data.get('msg') or data.get('code')}")
+            if is_out_of_stock(data):
+                return data
+            raise RuntimeError(f"AutoDL 开机请求失败 (HTTP {status})")
         return data
 
     def power_off(self, instance_uuid: str) -> dict[str, Any]:
@@ -162,518 +166,344 @@ class AutodlProClient:
             {"instance_uuid": instance_uuid},
         )
         if status != 200 or data.get("code") != "Success":
-            raise RuntimeError(f"AutoDL 关机请求失败 (HTTP {status}): {data.get('msg') or data.get('code')}")
+            raise RuntimeError(f"AutoDL 关机请求失败 (HTTP {status})")
         return data
 
 
+@dataclass
+class _SlotState:
+    uuid: str
+    label: str
+    op_lock: Any = field(default_factory=threading.RLock)
+    phase: str = "idle"
+    instance_status: str = ""
+    url: str = ""
+    comfy_ready: bool = False
+    queue_busy: bool | None = None
+    error_hold: bool = False
+    last_error: str | None = None
+    message: str = ""
+    last_activity_mono: float | None = None
+    checked_mono: float | None = None
+    checked_at: str | None = None
+
+
+class NoCapacity(RuntimeError):
+    pass
+
+
+def slot_definitions(cfg):
+    slots = {}
+    for name, label in (("primary", "主实例"), ("backup", "备用实例")):
+        uid = cfg.get(f"AUTODL_{name.upper()}_INSTANCE_UUID")
+        if uid:
+            slots[name] = (uid, label)
+    extras = cfg.get("AUTODL_EXTRA_INSTANCES_JSON") or []
+    if isinstance(extras, str):
+        extras = json.loads(extras)
+    if not isinstance(extras, list):
+        raise ValueError("额外实例配置须为数组")
+    for item in extras:
+        name = item.get("slot") if isinstance(item, dict) else None
+        if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name):
+            raise ValueError("额外实例槽位名称无效")
+        if name in {"auto", "primary", "backup"} or name in slots or not item.get("uuid"):
+            raise ValueError("额外实例槽位重复或缺少实例 ID")
+        slots[name] = (item["uuid"], str(item.get("label") or name))
+    preferred = cfg.get("AUTODL_PREFERRED_SLOT", "primary")
+    return dict(sorted(slots.items(), key=lambda item: item[0] != preferred))
+
+
 class AutodlPowerManager:
-    """Thread-safe controller for on-demand wake, ComfyUI readiness, error-hold, and idle power-off."""
-
-    def __init__(
-        self,
-        *,
-        client_factory: Callable[[str, str], Any] | None = None,
-        probe_ready_fn: Callable[[str, dict[str, Any]], bool] | None = None,
-        probe_queue_busy_fn: Callable[[str, dict[str, Any]], bool | None] | None = None,
-        sleep_fn: Callable[[float], None] = time.sleep,
-        monotonic_fn: Callable[[], float] = time.monotonic,
-    ) -> None:
-        self._client_factory = client_factory or (lambda token, host: AutodlProClient(token, host=host))
-        self._probe_ready_fn = probe_ready_fn or probe_comfy_ready
-        self._probe_queue_busy_fn = probe_queue_busy_fn or probe_comfy_queue_busy
+    def __init__(self, *, client_factory=None, probe_ready_fn=None, probe_queue_busy_fn=None,
+                 sleep_fn=time.sleep, monotonic_fn=time.monotonic):
+        self._client_factory = client_factory or (lambda token, host: AutodlProClient(token, host))
+        self._ready = probe_ready_fn or probe_comfy_ready
+        self._queue = probe_queue_busy_fn or probe_comfy_queue_busy
         self._sleep = sleep_fn
-        self._monotonic = monotonic_fn
-
-        self._state_lock = threading.Lock()
-        self._op_lock = threading.Lock()
-
-        self._phase: str = "idle"
-        self._instance_status: str = ""
-        self._active_slot: str | None = None
-        self._active_uuid: str = ""
-        self._active_url: str = ""
-        self._comfy_ready: bool | None = None
-        self._error_hold: bool = False
-        self._last_error: str | None = None
-        self._message: str = ""
-        self._last_activity_mono: float | None = None
-        self._checked_mono: float | None = None
-        self._checked_at: str | None = None
+        self._clock = monotonic_fn
+        self._lock = threading.RLock()
+        self._states = {}
+        self._waking_requests = set()
+        self._active_slot = None
 
     @staticmethod
-    def configured_slots(cfg: dict[str, Any]) -> list[tuple[str, str]]:
-        out: list[tuple[str, str]] = []
-        for slot in ("primary", "backup"):
-            uid = str(cfg.get(f"AUTODL_{slot.upper()}_INSTANCE_UUID") or "").strip()
-            if uid:
-                out.append((slot, uid))
-        return out
+    def configured_slots(cfg):
+        return [(name, uid) for name, (uid, _) in slot_definitions(cfg).items()]
 
     @classmethod
-    def is_configured(cls, cfg: dict[str, Any]) -> bool:
-        return bool(str(cfg.get("AUTODL_TOKEN") or "").strip() and cls.configured_slots(cfg))
+    def is_configured(cls, cfg):
+        return bool(cfg.get("AUTODL_TOKEN") and cls.configured_slots(cfg))
 
     @staticmethod
-    def idle_minutes(cfg: dict[str, Any]) -> int:
+    def idle_minutes(cfg):
         try:
             return max(0, int(cfg.get("AUTODL_IDLE_SHUTDOWN_MINUTES", 20)))
-        except (TypeError, ValueError):
+        except (ValueError, TypeError):
             return 20
 
-    def _make_client(self, cfg: dict[str, Any]) -> Any:
-        token = str(cfg.get("AUTODL_TOKEN") or "").strip()
-        host = str(cfg.get("AUTODL_API_HOST") or "www.autodl.art").strip()
-        return self._client_factory(token, host)
+    def _pool(self, cfg, slot=None):
+        definitions = slot_definitions(cfg) if cfg.get("AUTODL_TOKEN") else {}
+        with self._lock:
+            pool = {}
+            for name, (uid, label) in definitions.items():
+                state = self._states.get(name)
+                if state is None or state.uuid != uid:
+                    state = self._states[name] = _SlotState(uid, label)
+                pool[name] = state
+        if slot is not None:
+            if slot not in pool:
+                raise ValueError("未配置指定的 AutoDL 槽位")
+            return {slot: pool[slot]}
+        return pool
 
-    def _snapshot_public_locked(self, cfg: dict[str, Any]) -> dict[str, Any]:
-        idle_min = self.idle_minutes(cfg)
-        slots = self.configured_slots(cfg)
-        fallback_uuid = slots[0][1] if slots else ""
-        shown_uuid = self._active_uuid or fallback_uuid
-        idle_remaining: int | None = None
-        if (
-            self._phase == "ready"
-            and idle_min > 0
-            and not self._error_hold
-            and self._last_activity_mono is not None
-        ):
-            elapsed = max(0.0, self._monotonic() - self._last_activity_mono)
-            idle_remaining = max(0, int(round(idle_min * 60 - elapsed)))
-        return {
-            "configured": True,
-            "phase": self._phase,
-            "instanceStatus": self._instance_status,
-            "activeSlot": self._active_slot or (slots[0][0] if slots else None),
-            "maskedInstance": mask_uuid(shown_uuid),
-            "maskedHost": mask_host(self._active_url),
-            "comfyReady": self._comfy_ready,
-            "idleShutdownMinutes": idle_min,
-            "idleRemainingSeconds": idle_remaining,
-            "errorHold": self._error_hold,
-            "message": self._message,
-            "lastError": self._last_error,
-            "checkedAt": self._checked_at,
-        }
+    def _client(self, cfg):
+        return self._client_factory(cfg["AUTODL_TOKEN"], cfg.get("AUTODL_API_HOST", "www.autodl.art"))
 
-    def get_public_status(self, cfg: dict[str, Any], *, refresh: bool = False) -> dict[str, Any]:
-        if not self.is_configured(cfg):
-            return {
-                "configured": False,
-                "phase": "unconfigured",
-                "idleShutdownMinutes": self.idle_minutes(cfg),
-                "errorHold": False,
-            }
+    def _stamp(self, state):
+        state.checked_mono = self._clock()
+        state.checked_at = _now_iso()
 
-        now_mono = self._monotonic()
-        with self._state_lock:
-            if self._phase in ("waking", "waiting_comfy", "stopping"):
-                return self._snapshot_public_locked(cfg)
-            if self._checked_mono is not None:
-                ttl = 5.0 if refresh else 30.0
-                if now_mono - self._checked_mono < ttl:
-                    return self._snapshot_public_locked(cfg)
+    def _refresh(self, cfg, state, ttl):
+        if state.checked_mono is not None and self._clock() - state.checked_mono < ttl:
+            return
+        client = self._client(cfg)
+        state.instance_status = client.get_status(state.uuid).lower()
+        running = state.instance_status == "running"
+        state.url = extract_service_url(client.get_snapshot(state.uuid)) if running else ""
+        state.comfy_ready = bool(state.url and self._ready(state.url, cfg))
+        state.queue_busy = self._queue(state.url, cfg) if state.comfy_ready else None
+        if running:
+            state.phase = "ready" if state.comfy_ready else "waiting_comfy"
+            state.message = "云端显卡已开机就绪" if state.comfy_ready else "正在等待 ComfyUI 启动"
+            if state.last_activity_mono is None:
+                state.last_activity_mono = self._clock()
+        elif state.instance_status in ("starting", "creating", "booting"):
+            state.phase = "waking"
+        else:
+            state.phase = "idle"
+            state.message = "未开机不计费；点生成视频会自动开机"
+            state.error_hold = False
+            state.last_activity_mono = None
+        self._stamp(state)
 
-        try:
-            client = self._make_client(cfg)
-            slots = self.configured_slots(cfg)
-            # Order check with currently known active slot first so a running backup stays visible
-            ordered = sorted(slots, key=lambda item: 0 if item[0] == self._active_slot else 1)
-            picked: tuple[str, str, str, dict[str, Any] | None] | None = None
-            first_probe: tuple[str, str, str] | None = None
-            for slot, uid in ordered:
-                st = str(client.get_status(uid) or "").strip()
-                if first_probe is None:
-                    first_probe = (slot, uid, st)
-                if st.lower() == "running":
-                    snap = client.get_snapshot(uid)
-                    picked = (slot, uid, st, snap)
-                    break
-
-            checked_at = _now_iso()
-            check_mono = self._monotonic()
-            if picked is not None:
-                slot, uid, st, snap = picked
-                url = extract_service_url(snap or {})
-                ready = bool(url and self._probe_ready_fn(url, cfg))
-                with self._state_lock:
-                    if self._phase in ("waking", "waiting_comfy", "stopping"):
-                        return self._snapshot_public_locked(cfg)
-                    self._active_slot = slot
-                    self._active_uuid = uid
-                    self._active_url = url
-                    self._instance_status = st
-                    self._comfy_ready = ready
-                    self._checked_mono = check_mono
-                    self._checked_at = checked_at
-                    if ready:
-                        self._phase = "ready"
-                        self._last_error = None
-                        self._message = "云端显卡已开机就绪"
-                        if self._last_activity_mono is None:
-                            self._last_activity_mono = check_mono
-                    else:
-                        self._phase = "waiting_comfy"
-                        self._message = "云端显卡已开机，正在等待 ComfyUI 6006 启动..."
-                    return self._snapshot_public_locked(cfg)
-
-            assert first_probe is not None
-            slot, uid, st = first_probe
-            with self._state_lock:
-                if self._phase in ("waking", "waiting_comfy", "stopping"):
-                    return self._snapshot_public_locked(cfg)
-                self._active_slot = slot
-                self._active_uuid = uid
-                self._active_url = ""
-                self._instance_status = st
-                self._comfy_ready = False
-                self._checked_mono = check_mono
-                self._checked_at = checked_at
-                if refresh:
-                    self._last_error = None
-                if st.lower() in ("starting", "booting", "creating"):
-                    self._phase = "waking"
-                    self._message = "云端显卡正在开机中，请稍候..."
-                elif self._last_error:
-                    self._phase = "error"
-                else:
-                    self._phase = "idle"
-                    self._error_hold = False
-                    self._last_activity_mono = None
-                    self._message = "未开机不计费；点生成视频会自动开机"
-                return self._snapshot_public_locked(cfg)
-        except Exception as exc:
-            with self._state_lock:
-                self._checked_mono = self._monotonic()
-                self._checked_at = _now_iso()
-                self._last_error = str(exc)
-                if self._phase not in ("waking", "waiting_comfy", "stopping"):
-                    self._phase = "error"
-                    self._message = str(exc)
-                return self._snapshot_public_locked(cfg)
-
-    def _wait_slot_ready(
-        self,
-        slot: str,
-        uid: str,
-        client: Any,
-        cfg: dict[str, Any],
-        *,
-        wait_comfy: bool,
-        wake_timeout_s: int,
-        comfy_timeout_s: int,
-        progress_cb: Callable[[str], None] | None,
-    ) -> str:
-        wake_deadline = self._monotonic() + wake_timeout_s
-        url = ""
-        last_status = ""
-        while self._monotonic() < wake_deadline:
-            last_status = str(client.get_status(uid) or "").strip()
-            if last_status.lower() == "running":
-                snap = client.get_snapshot(uid)
-                url = extract_service_url(snap)
-                if url:
-                    break
-            elif last_status.lower() in ("shutdown", "stopped", "stop") and url:
-                break
-            self._sleep(3.0)
-
-        if last_status.lower() != "running" or not url:
-            raise TimeoutError(f"云端显卡未在 {wake_timeout_s} 秒内就绪 (当前状态: {last_status or '未知'})")
-
-        with self._state_lock:
-            self._active_slot = slot
-            self._active_uuid = uid
-            self._active_url = url
-            self._instance_status = "running"
-            self._comfy_ready = False
-            self._phase = "waiting_comfy"
-            self._message = "云端显卡已开机，正在等待 ComfyUI 6006 启动就绪..."
-        if progress_cb:
-            progress_cb("云端显卡已开机，正在等待 ComfyUI 6006 启动就绪...")
-
-        if wait_comfy:
-            comfy_deadline = self._monotonic() + comfy_timeout_s
-            while self._monotonic() < comfy_deadline:
-                if self._probe_ready_fn(url, cfg):
-                    now_mono = self._monotonic()
-                    with self._state_lock:
-                        self._phase = "ready"
-                        self._comfy_ready = True
-                        self._error_hold = False
-                        self._last_error = None
-                        self._message = "云端显卡已开机就绪"
-                        self._last_activity_mono = now_mono
-                        self._checked_mono = now_mono
-                        self._checked_at = _now_iso()
-                    return url
-                self._sleep(3.0)
-            raise TimeoutError("云端显卡已开机，但等待 ComfyUI 6006 超时，请确认实例已配置开机命令 /root/start_comfyui_6006.sh")
-
-        return url
-
-    def ensure_ready(
-        self,
-        cfg: dict[str, Any],
-        *,
-        wait_comfy: bool = True,
-        wake_timeout_s: int = 240,
-        comfy_timeout_s: int = 180,
-        progress_cb: Callable[[str], None] | None = None,
-    ) -> tuple[str, str]:
-        with self._op_lock:
-            slots = self.configured_slots(cfg)
-            if not slots:
-                raise RuntimeError("尚未配置 AutoDL Token 或实例 ID")
-            client = self._make_client(cfg)
-
-            # Fast path when cached active URL still responds
-            if self._active_slot and self._active_uuid and self._active_url:
-                if self._probe_ready_fn(self._active_url, cfg):
-                    now_mono = self._monotonic()
-                    with self._state_lock:
-                        self._phase = "ready"
-                        self._comfy_ready = True
-                        self._last_error = None
-                        self._last_activity_mono = now_mono
-                        self._checked_mono = now_mono
-                        self._checked_at = _now_iso()
-                    return self._active_slot, self._active_url
-
-            # Check if any configured slot is already running or booting before triggering power_on
-            slot_states: list[tuple[str, str, str]] = []
-            for slot, uid in slots:
-                st = str(client.get_status(uid) or "").strip()
-                slot_states.append((slot, uid, st))
-                if st.lower() in ("running", "starting", "booting", "creating"):
-                    with self._state_lock:
-                        self._active_slot = slot
-                        self._active_uuid = uid
-                        self._instance_status = st
-                        self._phase = "waiting_comfy" if st.lower() == "running" else "waking"
-                        self._message = (
-                            "检测到云端显卡已开机，正在确认服务连通..."
-                            if st.lower() == "running"
-                            else "检测到云端显卡正在开机中，请稍候..."
-                        )
-                    if progress_cb:
-                        progress_cb(self._message)
-                    try:
-                        url = self._wait_slot_ready(
-                            slot,
-                            uid,
-                            client,
-                            cfg,
-                            wait_comfy=wait_comfy,
-                            wake_timeout_s=wake_timeout_s,
-                            comfy_timeout_s=comfy_timeout_s,
-                            progress_cb=progress_cb,
-                        )
-                        return slot, url
-                    except Exception as exc:
-                        with self._state_lock:
-                            self._phase = "error"
-                            self._last_error = str(exc)
-                            self._message = str(exc)
-                        raise
-
-            attempts: list[str] = []
-            for idx, (slot, uid, _) in enumerate(slot_states):
-                slot_label = "主实例" if slot == "primary" else "备用实例"
-                wake_msg = f"正在启动云端显卡（{slot_label}，预计 40–90 秒）..."
-                with self._state_lock:
-                    self._active_slot = slot
-                    self._active_uuid = uid
-                    self._active_url = ""
-                    self._instance_status = "starting"
-                    self._comfy_ready = False
-                    self._error_hold = False
-                    self._last_error = None
-                    self._phase = "waking"
-                    self._message = wake_msg
-                if progress_cb:
-                    progress_cb(wake_msg)
-
+    def get_public_status(self, cfg, *, refresh=False, cached_only=False):
+        pool = self._pool(cfg)
+        rows = []
+        minutes = self.idle_minutes(cfg)
+        for name, state in pool.items():
+            if not cached_only and state.op_lock.acquire(False):
                 try:
-                    resp = client.power_on(uid)
-                    if resp.get("code") == "Success":
-                        url = self._wait_slot_ready(
-                            slot,
-                            uid,
-                            client,
-                            cfg,
-                            wait_comfy=wait_comfy,
-                            wake_timeout_s=wake_timeout_s,
-                            comfy_timeout_s=comfy_timeout_s,
-                            progress_cb=progress_cb,
-                        )
-                        return slot, url
-                    err_detail = str(resp.get("msg") or resp.get("code") or "开机被拒绝")
-                    attempts.append(f"{slot_label}: {err_detail}")
-                    if is_out_of_stock(resp) and idx + 1 < len(slot_states):
+                    self._refresh(cfg, state, 5 if refresh else 30)
+                except Exception:
+                    state.phase = "error"
+                    state.last_error = "查询实例状态失败"
+                    self._stamp(state)
+                finally:
+                    state.op_lock.release()
+            remaining = None
+            if minutes and state.last_activity_mono is not None and not state.error_hold:
+                remaining = max(0, round(minutes * 60 - self._clock() + state.last_activity_mono))
+            rows.append(dict(slot=name, label=state.label, configured=True, phase=state.phase, instanceStatus=state.instance_status,
+                             maskedInstance=mask_uuid(state.uuid), maskedHost=mask_host(state.url),
+                             comfyReady=state.comfy_ready, queueBusy=state.queue_busy, idleRemainingSeconds=remaining,
+                             errorHold=state.error_hold, message=state.message, lastError=state.last_error,
+                             checkedAt=state.checked_at))
+        picked = next((r for r in rows if r["slot"] == self._active_slot), None)
+        if not picked or picked["phase"] not in ("ready", "waking", "waiting_comfy"):
+            picked = next((r for r in rows if r["comfyReady"]), picked or (rows[0] if rows else dict(
+                instanceStatus="", maskedHost="", maskedInstance="", comfyReady=False, idleRemainingSeconds=None,
+                message="", lastError=None, checkedAt=None)))
+        return dict(picked, activeSlot=picked.get("slot"), configured=bool(rows), phase=picked.get("phase", "unconfigured"),
+                    idleShutdownMinutes=minutes, errorHold=picked.get("errorHold", False), slots=rows,
+                    concurrencyMode=cfg.get("AUTODL_CONCURRENCY_MODE", "failover"),
+                    preferredSlot=cfg.get("AUTODL_PREFERRED_SLOT", "primary"))
+
+    def candidates(self, cfg, busy_slots=(), parallel=False):
+        client = self._client(cfg)
+        ready, stopped, busy = [], [], []
+        pool = self._pool(cfg)
+        for name, state in pool.items():
+            if parallel and name in busy_slots:
+                busy.append(name)
+                continue
+            status = client.get_status(state.uuid).lower()
+            if status in ("running", "starting", "booting", "creating"):
+                if not parallel:
+                    return [name] + [other for other in pool if other != name]
+                if status == "running":
+                    url = extract_service_url(client.get_snapshot(state.uuid))
+                    if url and self._queue(url, cfg):
+                        busy.append(name)
                         continue
-                    raise RuntimeError(f"云端显卡开机失败: {err_detail}")
+                ready.append(name)
+            else:
+                stopped.append(name)
+        return ready + stopped + busy
+
+    def ensure_ready(self, cfg, *, slot=None, allow_parallel_spillover=None, busy_slots=None,
+                     wait_comfy=True, wake_timeout_s=240, comfy_timeout_s=180, progress_cb=None):
+        pool = self._pool(cfg, slot)
+        if not pool:
+            raise RuntimeError("尚未配置 AutoDL 实例")
+        parallel = cfg.get("AUTODL_CONCURRENCY_MODE") == "parallel" if allow_parallel_spillover is None else allow_parallel_spillover
+        names = [slot] if slot else self.candidates(cfg, busy_slots or (), parallel)
+        client = self._client(cfg)
+        for name in names:
+            state = pool[name]
+            with state.op_lock:
+                self._active_slot = name
+                try:
+                    status = client.get_status(state.uuid).lower()
+                    if status not in ("running", "starting", "booting", "creating"):
+                        state.phase = "waking"
+                        state.message = "正在启动云端显卡"
+                        if progress_cb:
+                            progress_cb(state.message)
+                        resp = client.power_on(state.uuid)
+                        if resp.get("code") != "Success":
+                            if is_out_of_stock(resp):
+                                raise NoCapacity("云端实例库存不足")
+                            raise RuntimeError("云端实例开机失败")
+                    deadline = self._clock() + wake_timeout_s
+                    while self._clock() < deadline:
+                        state.instance_status = client.get_status(state.uuid).lower()
+                        if state.instance_status == "running":
+                            state.url = extract_service_url(client.get_snapshot(state.uuid))
+                            if state.url:
+                                break
+                        self._sleep(3)
+                    else:
+                        raise TimeoutError("等待云端显卡开机超时")
+                    state.phase = "waiting_comfy"
+                    state.message = "正在等待 ComfyUI 启动"
+                    if progress_cb:
+                        progress_cb(state.message)
+                    if wait_comfy:
+                        deadline = self._clock() + comfy_timeout_s
+                        while not self._ready(state.url, cfg):
+                            if self._clock() >= deadline:
+                                raise TimeoutError("等待 ComfyUI 超时")
+                            self._sleep(3)
+                        state.phase, state.comfy_ready = "ready", True
+                        state.message = "云端显卡已开机就绪"
+                    state.last_activity_mono = self._clock()
+                    state.last_error = None
+                    self._stamp(state)
+                    return name, state.url
+                except NoCapacity:
+                    state.phase, state.last_error = "error", "库存不足"
+                    self._stamp(state)
                 except Exception as exc:
-                    err_msg = str(exc)
-                    if idx + 1 < len(slot_states) and any(kw in err_msg for kw in ("库存", "stock", "capacity", "资源不足")):
-                        attempts.append(f"{slot_label}: {err_msg}")
-                        continue
-                    with self._state_lock:
-                        self._phase = "error"
-                        self._last_error = err_msg
-                        self._message = err_msg
-                        self._checked_mono = self._monotonic()
-                        self._checked_at = _now_iso()
-                    raise
+                    state.phase, state.last_error = "error", "云端显卡启动失败"
+                    self._stamp(state)
+                    if isinstance(exc, TimeoutError):
+                        raise
+                    raise RuntimeError(state.last_error) from None
+        raise NoCapacity("云端实例库存不足")
 
-            summary = "云端显卡均无法开机: " + "；".join(attempts)
-            with self._state_lock:
-                self._phase = "error"
-                self._last_error = summary
-                self._message = summary
-                self._checked_mono = self._monotonic()
-                self._checked_at = _now_iso()
-            raise RuntimeError(summary)
+    def start_wake_async(self, cfg, *, slot=None):
+        pool = self._pool(cfg, slot)
+        if not pool:
+            raise ValueError("尚未配置 AutoDL 实例")
 
-    def start_wake_async(self, cfg: dict[str, Any]) -> dict[str, Any]:
-        if not self.is_configured(cfg):
-            raise RuntimeError("尚未配置 AutoDL Token 或实例 ID")
-        with self._state_lock:
-            if self._phase in ("waking", "waiting_comfy", "ready"):
-                return self._snapshot_public_locked(cfg)
-            slots = self.configured_slots(cfg)
-            self._active_slot = slots[0][0]
-            self._active_uuid = slots[0][1]
-            self._phase = "waking"
-            self._last_error = None
-            self._error_hold = False
-            self._message = "正在启动云端显卡（预计 40–90 秒）..."
-            snapshot = self._snapshot_public_locked(cfg)
+        requested = slot or next(iter(pool))
+        with self._lock:
+            if requested in self._waking_requests:
+                return self.get_public_status(cfg, cached_only=True)
+            self._waking_requests.add(requested)
+            self._active_slot = requested
+            state = pool[requested]
+            if not state.comfy_ready:
+                state.phase = "waking"
+                state.message = "正在启动云端显卡"
+            snapshot = self.get_public_status(cfg, cached_only=True)
 
-        def worker() -> None:
+        def wake():
             try:
-                self.ensure_ready(cfg)
-            except Exception as exc:
-                with self._state_lock:
-                    self._phase = "error"
-                    self._last_error = str(exc)
-                    self._message = str(exc)
+                self.ensure_ready(cfg, slot=slot)
+            except Exception:
+                with self._lock:
+                    state.phase, state.last_error = "error", "云端显卡启动失败"
+            finally:
+                with self._lock:
+                    self._waking_requests.discard(requested)
 
-        threading.Thread(target=worker, name="autodl-wake-async", daemon=True).start()
+        threading.Thread(target=wake, daemon=True).start()
         return snapshot
 
-    def power_off_now(self, cfg: dict[str, Any], *, has_active_jobs_fn: Callable[[], bool]) -> dict[str, Any]:
-        if not self.is_configured(cfg):
-            raise RuntimeError("尚未配置 AutoDL Token 或实例 ID")
-        if has_active_jobs_fn():
-            raise ConflictError("当前还有视频或图片正在生成，不能立即关机，请等任务完成后再试。")
+    def restore_binding(self, cfg, slot, url):
+        state = self._pool(cfg, slot)[slot]
+        with state.op_lock:
+            self._active_slot = slot
+            state.url = url
+            state.last_activity_mono = self._clock()
 
-        with self._op_lock:
-            if has_active_jobs_fn():
-                raise ConflictError("当前还有视频或图片正在生成，不能立即关机，请等任务完成后再试。")
-            client = self._make_client(cfg)
-            slots = self.configured_slots(cfg)
-            running_targets: list[tuple[str, str, str]] = []
-            for slot, uid in slots:
-                st = str(client.get_status(uid) or "").strip()
-                if st.lower() == "running":
-                    snap = client.get_snapshot(uid)
-                    url = extract_service_url(snap)
-                    if url and self._probe_queue_busy_fn(url, cfg) is True:
-                        raise ConflictError("云端显卡上仍有正在排队的任务，为防打断出片已阻止关机，请稍后再试。")
-                    running_targets.append((slot, uid, url))
+    def on_job_started(self, slot=None):
+        self.on_job_finished(True, slot)
 
-            with self._state_lock:
-                self._phase = "stopping"
-                self._message = "正在关机停表..."
+    def on_job_finished(self, success, slot=None):
+        state = self._states.get(slot or self._active_slot)
+        if state:
+            with state.op_lock:
+                state.last_activity_mono = self._clock()
+                state.error_hold = not success
 
-            for _, uid, _ in running_targets:
-                client.power_off(uid)
-
-            now_mono = self._monotonic()
-            with self._state_lock:
-                self._phase = "idle"
-                self._instance_status = "shutdown"
-                self._active_url = ""
-                self._comfy_ready = False
-                self._error_hold = False
-                self._last_error = None
-                self._last_activity_mono = None
-                self._checked_mono = now_mono
-                self._checked_at = _now_iso()
-                self._message = "云端显卡已关机停表"
-                return self._snapshot_public_locked(cfg)
-
-    def on_job_started(self) -> None:
-        with self._state_lock:
-            self._error_hold = False
-            self._last_activity_mono = self._monotonic()
-
-    def on_job_finished(self, success: bool) -> None:
-        with self._state_lock:
-            self._last_activity_mono = self._monotonic()
-            self._error_hold = not success
-
-    def check_idle_shutdown(self, cfg: dict[str, Any], *, has_active_jobs_fn: Callable[[], bool]) -> bool:
-        idle_min = self.idle_minutes(cfg)
-        if not self.is_configured(cfg) or idle_min <= 0:
+    def _stop(self, client, cfg, state, name, active):
+        if active(name):
+            raise ConflictError("当前还有任务正在生成")
+        if client.get_status(state.uuid).lower() != "running":
             return False
+        url = extract_service_url(client.get_snapshot(state.uuid))
+        state.queue_busy = self._queue(url, cfg) if url else None
+        if state.queue_busy is not False:
+            raise ConflictError("云端仍有排队任务或无法确认队列状态")
+        if active(name):
+            raise ConflictError("当前还有任务正在生成")
+        client.power_off(state.uuid)
+        state.phase, state.instance_status = "idle", "shutdown"
+        state.url, state.comfy_ready, state.error_hold = "", False, False
+        state.last_activity_mono = state.last_error = None
+        state.message = "云端显卡已关机停表"
+        self._stamp(state)
+        return True
 
-        with self._state_lock:
-            if self._phase != "ready" or not self._active_uuid or self._error_hold or self._last_activity_mono is None:
-                return False
-            if self._monotonic() - self._last_activity_mono < idle_min * 60:
-                return False
+    def power_off_now(self, cfg, *, slot=None, has_active_jobs_fn, active_slots_fn=None):
+        pool = self._pool(cfg, slot)
+        active = lambda name: name in active_slots_fn() if active_slots_fn else has_active_jobs_fn()
+        conflict = None
+        stopped = False
+        for name, state in pool.items():
+            with state.op_lock:
+                try:
+                    stopped |= self._stop(self._client(cfg), cfg, state, name, active)
+                except ConflictError as exc:
+                    conflict = exc
+        if conflict and not stopped:
+            raise conflict
+        return self.get_public_status(cfg)
 
-        if has_active_jobs_fn():
-            with self._state_lock:
-                self._last_activity_mono = self._monotonic()
+    def check_idle_shutdown(self, cfg, *, has_active_jobs_fn, active_slots_fn=None):
+        minutes = self.idle_minutes(cfg)
+        if not minutes:
             return False
-
-        if not self._op_lock.acquire(blocking=False):
-            return False
-        try:
-            with self._state_lock:
-                if self._phase != "ready" or not self._active_uuid or self._error_hold or self._last_activity_mono is None:
-                    return False
-                if self._monotonic() - self._last_activity_mono < idle_min * 60:
-                    return False
-                uid = self._active_uuid
-                url = self._active_url
-
-            if has_active_jobs_fn():
-                with self._state_lock:
-                    self._last_activity_mono = self._monotonic()
-                return False
-
-            if url:
-                busy = self._probe_queue_busy_fn(url, cfg)
-                if busy is True:
-                    with self._state_lock:
-                        self._last_activity_mono = self._monotonic()
-                    return False
-                if busy is None:
-                    return False
-
-            client = self._make_client(cfg)
-            st = str(client.get_status(uid) or "").strip()
-            if st.lower() == "running":
-                client.power_off(uid)
-
-            now_mono = self._monotonic()
-            with self._state_lock:
-                self._phase = "idle"
-                self._instance_status = "shutdown"
-                self._active_url = ""
-                self._comfy_ready = False
-                self._last_activity_mono = None
-                self._checked_mono = now_mono
-                self._checked_at = _now_iso()
-                self._message = f"云端显卡空闲满 {idle_min} 分钟，已自动关机停表"
-            return True
-        except Exception:
-            return False
-        finally:
-            self._op_lock.release()
+        active = lambda name: name in active_slots_fn() if active_slots_fn else has_active_jobs_fn()
+        stopped = False
+        for name, state in self._pool(cfg).items():
+            if not state.op_lock.acquire(False):
+                continue
+            try:
+                self._refresh(cfg, state, 30)
+                if state.instance_status == "running" and not state.error_hold and state.last_activity_mono is not None:
+                    if self._clock() - state.last_activity_mono >= minutes * 60:
+                        stopped |= self._stop(self._client(cfg), cfg, state, name, active)
+            except ConflictError:
+                state.last_activity_mono = self._clock()
+            except Exception:
+                continue
+            finally:
+                state.op_lock.release()
+        return stopped
 
 
 AUTODL_MANAGER = AutodlPowerManager()

@@ -1,0 +1,7 @@
+@media (prefers-reduced-motion: no-preference) {
+    .studio-progress-slide { animation: studio-progress-slide 1.6s ease-in-out infinite; }
+}
+@keyframes studio-progress-slide {
+    from { transform: translateX(-100%); }
+    to { transform: translateX(300%); }
+}

@@ -135,6 +135,7 @@ export function createSystemUpdater(options: SystemUpdaterOptions): SystemUpdate
     const runtimeFilePath = path.join(repoRoot, ".studio-runtime.json");
 
     let cachedCheck: {
+        branch: string;
         ts: number;
         checkedAt: string;
         currentCommit: string | null;
@@ -277,9 +278,11 @@ export function createSystemUpdater(options: SystemUpdaterOptions): SystemUpdate
 
         let check = cachedCheck;
         if (!shouldUseCache || !check) {
+            const branchResult = await runGit(repoRoot, ["symbolic-ref", "--short", "HEAD"], 3000).catch(() => null);
+            const branch = (branchResult?.ok && branchResult.stdout.trim()) || "main";
             const [headRes, remoteRes] = await Promise.all([
                 runGit(repoRoot, ["rev-parse", "HEAD"], 3000),
-                runGit(repoRoot, ["ls-remote", "origin", "refs/heads/main"], 3500),
+                runGit(repoRoot, ["ls-remote", "origin", `refs/heads/${branch}`], 3500),
             ]);
             const currentCommit =
                 headRes.ok && headRes.stdout ? headRes.stdout : (disk?.currentCommit ?? null);
@@ -289,6 +292,7 @@ export function createSystemUpdater(options: SystemUpdaterOptions): SystemUpdate
                 : "暂时连不上更新服务器（离线或网络较慢），不影响本地使用";
 
             check = {
+                branch,
                 ts: currentTs,
                 checkedAt: new Date(currentTs).toISOString(),
                 currentCommit,
@@ -310,6 +314,7 @@ export function createSystemUpdater(options: SystemUpdaterOptions): SystemUpdate
             canAutoRestart: restartReady,
             state,
             ...(disk?.phase ? { phase: disk.phase } : {}),
+            branch: check.branch,
             currentCommit: check.currentCommit,
             remoteCommit: check.remoteCommit,
             hasUpdate,

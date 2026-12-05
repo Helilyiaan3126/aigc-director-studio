@@ -1,0 +1,197 @@
+{
+  "id": "tela_w4a8_pika_768p",
+  "label": "多图参考 · 768P 极速版 (Tela W4A8+Pika)",
+  "mode": "ref2va",
+  "kind": "video",
+  "backend": "tela",
+  "default_target": "local:tela",
+  "enabled": false,
+  "pro_enabled": true,
+  "max_refs": 9,
+  "presets": {
+    "16:9": [
+      1344,
+      768
+    ],
+    "9:16": [
+      768,
+      1344
+    ],
+    "1:1": [
+      1024,
+      1024
+    ]
+  },
+  "tela": {
+    "checkpoint": "minimax-h3-ref2va-int4.safetensors",
+    "quant": [
+      "dit=w4a8",
+      "attn-dense=fp8",
+      "attn-sparse=fp8",
+      "vae-video-enc=fp16",
+      "vae-video-dec=int8",
+      "text=int8"
+    ],
+    "loras": [
+      "pika_h3_flex_ref2va_v1_bf16.safetensors:1.0:branch"
+    ],
+    "sampler": "lcm",
+    "steps": 6,
+    "knots": "1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0",
+    "cfg": 1.0,
+    "shift": "12/3",
+    "spark": "on",
+    "spark_warmup": 0.17,
+    "spark_topk": 0.2,
+    "step_cache": "off",
+    "crf": 14,
+    "pix_fmt": "yuv420p",
+    "vram_budget": "auto",
+    "preload_codecs": "auto"
+  },
+  "order": 2,
+  "summary": "Tela W4A8 + Pika 6步甜点精调 · 768P 极速正式出片（纯多图参考 Ref2VA，16GB 显存 8s 实测约 3.6 分钟）",
+  "steps": 6,
+  "sampler": "lcm",
+  "fps": 24,
+  "default_duration_sec": 8,
+  "uses_speed_slider": false,
+  "supports_keyframe_guides": false,
+  "default_upscale_2k": false,
+  "tags": [
+    "tela",
+    "w4a8",
+    "pika",
+    "turbo"
+  ],
+  "slots": [
+    {
+      "key": "image1",
+      "label": "参考图 1 (<Picture 1>)",
+      "mediaType": "image",
+      "required": true,
+      "maxCount": 1
+    },
+    {
+      "key": "image2",
+      "label": "参考图 2 (<Picture 2>)",
+      "mediaType": "image",
+      "required": false,
+      "maxCount": 1
+    },
+    {
+      "key": "image3",
+      "label": "参考图 3 (<Picture 3>)",
+      "mediaType": "image",
+      "required": false,
+      "maxCount": 1
+    },
+    {
+      "key": "image4",
+      "label": "参考图 4 (<Picture 4>)",
+      "mediaType": "image",
+      "required": false,
+      "maxCount": 1
+    },
+    {
+      "key": "image5",
+      "label": "参考图 5 (<Picture 5>)",
+      "mediaType": "image",
+      "required": false,
+      "maxCount": 1
+    },
+    {
+      "key": "image6",
+      "label": "参考图 6 (<Picture 6>)",
+      "mediaType": "image",
+      "required": false,
+      "maxCount": 1
+    },
+    {
+      "key": "image7",
+      "label": "参考图 7 (<Picture 7>)",
+      "mediaType": "image",
+      "required": false,
+      "maxCount": 1
+    },
+    {
+      "key": "image8",
+      "label": "参考图 8 (<Picture 8>)",
+      "mediaType": "image",
+      "required": false,
+      "maxCount": 1
+    },
+    {
+      "key": "image9",
+      "label": "参考图 9 (<Picture 9>)",
+      "mediaType": "image",
+      "required": false,
+      "maxCount": 1
+    }
+  ],
+  "params": [
+    {
+      "key": "aspect",
+      "label": "画幅比例",
+      "type": "select",
+      "options": [
+        "16:9",
+        "9:16",
+        "1:1"
+      ],
+      "default": "16:9"
+    },
+    {
+      "key": "duration_sec",
+      "label": "时长（秒）",
+      "type": "number",
+      "min": 2,
+      "max": 15,
+      "step": 1,
+      "default": 8
+    },
+    {
+      "key": "seed",
+      "label": "随机种子",
+      "type": "number",
+      "min": 0,
+      "max": 2147483647,
+      "step": 1,
+      "default": 2026112201
+    },
+    {
+      "key": "ref_image_size",
+      "label": "参考图尺寸（768P 默认匹配输出面积）",
+      "type": "select",
+      "options": [
+        "match",
+        "0.92mp",
+        "1.5mp",
+        "max"
+      ],
+      "default": "match"
+    },
+    {
+      "key": "steps",
+      "label": "采样步数",
+      "type": "number",
+      "default": 6,
+      "locked": true
+    },
+    {
+      "key": "sampler",
+      "label": "采样器",
+      "type": "text",
+      "default": "lcm",
+      "locked": true
+    }
+  ],
+  "hints": {
+    "forbiddenPhrases": [],
+    "frameGrid": "17k+5",
+    "fps": 24,
+    "minFrames": 39,
+    "maxFrames": 362,
+    "promptLanguage": "zh"
+  }
+}

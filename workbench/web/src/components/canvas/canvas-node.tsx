@@ -1,7 +1,15 @@
+import { isAnnotationOpen } from "@/studio-ext/utils/annotation-commands";
+import { useAnnotationsStore } from "@/studio-ext/stores/use-annotations-store";
+import { resolveTextAnnotationRanges, splitTextWithHighlights } from "@/studio-ext/utils/text-selection-highlights";
+import { projectFileUrl, studioApi } from "@/studio-ext/api";
+import { pollJobProgress } from "@/studio-ext/job-progress";
+import { useVideoCardsStore } from "@/studio-ext/stores/use-video-cards-store";
+import { GenerationProgressSurface } from "@/studio-ext/components/generation-progress-surface";
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
-import { ChevronRight, Copy, Download, Group, Image as ImageIcon, Music2, Puzzle, RefreshCw, Star, Trash2, Video } from "lucide-react";
+import { Clapperboard, ChevronRight, Copy, Download, Group, Image as ImageIcon, Music2, Puzzle, RefreshCw, Star, Trash2, Video } from "lucide-react";
 
+import { getNodeRoleColor, resolveCanvasNodeRole } from "@/lib/canvas/node-role";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { formatBytes } from "@/lib/image-utils";
 import { pickImageSource } from "@/lib/image-thumbnail";
@@ -53,6 +61,7 @@ type CanvasNodeProps = {
     onDownloadBatchImage?: (node: CanvasNodeData, imageId: string) => void;
     onRetryBatchImage?: (node: CanvasNodeData, imageId: string) => void;
     onDeleteBatchImage?: (nodeId: string, imageId: string) => void;
+    onOpenPanel?: (nodeId: string) => void;
     onRetry?: (node: CanvasNodeData) => void;
     onViewImage?: (node: CanvasNodeData, imageId?: string) => void;
     onSelectReference?: (nodeId: string) => void;
@@ -62,6 +71,7 @@ type CanvasNodeProps = {
 type NodeContentRendererProps = {
     node: CanvasNodeData;
     theme: (typeof canvasThemes)[keyof typeof canvasThemes];
+    isSelected: boolean;
     isEditingContent: boolean;
     textareaRef: React.RefObject<HTMLTextAreaElement | null>;
     isBatchRoot: boolean;
@@ -73,6 +83,7 @@ type NodeContentRendererProps = {
     onContentChange: (nodeId: string, content: string) => void;
     onStopEditing: () => void;
     mentionReferences: CanvasResourceReference[];
+    onOpenPanel?: (nodeId: string) => void;
     onRetry?: (node: CanvasNodeData) => void;
     onToggleBatch?: () => void;
     onSetBatchPrimary?: (itemId: string) => void;
@@ -120,6 +131,7 @@ export const CanvasNode = React.memo(function CanvasNode({
     onDeleteBatchImage,
     onRetry,
     onViewImage,
+    onOpenPanel,
     onSelectReference,
     onContextMenu,
 }: CanvasNodeProps) {
@@ -131,7 +143,7 @@ export const CanvasNode = React.memo(function CanvasNode({
     const [isEditingContent, setIsEditingContent] = useState(false);
     const [isEditingTitle, setIsEditingTitle] = useState(false);
     const [titleDraft, setTitleDraft] = useState(data.title || "");
-    const hasImageContent = data.type === CanvasNodeType.Image && Boolean(data.metadata?.content);
+    const hasImageContent = data.type === CanvasNodeType.Image && Boolean(data.metadata?.content?.trim());
     const hasVideoContent = data.type === CanvasNodeType.Video && Boolean(data.metadata?.content);
     const hasAudioContent = data.type === CanvasNodeType.Audio && Boolean(data.metadata?.content);
     const isGroup = data.type === CanvasNodeType.Group;
@@ -145,7 +157,11 @@ export const CanvasNode = React.memo(function CanvasNode({
     // Transparent nodes such as SVGs blend into the canvas while retaining outlines for selected or related states.
     const transparentBg = Boolean(definition?.transparentBackground);
     const isActive = isConnectionTarget || isSelected || isFocusRelated;
-    const imageBorderColor = isActive ? selectionBlue : isRelated ? theme.node.muted : "transparent";
+    const roleInfo = resolveCanvasNodeRole(data);
+    const roleColor = getNodeRoleColor(roleInfo.role, theme);
+    const hasAccent = roleInfo.accentSide !== "none";
+    const accentSize = Math.max(3, 2 / Math.max(scale, 0.1));
+    const idleBorder = hasAccent ? `color-mix(in srgb, ${theme.node.stroke} 78%, ${roleColor} 22%)` : isGroup ? roleColor : transparentBg ? "transparent" : theme.node.stroke;
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     const titleInputRef = useRef<HTMLInputElement>(null);
     const resizeRef = useRef({
@@ -210,7 +226,7 @@ export const CanvasNode = React.memo(function CanvasNode({
 
         const handleOutsidePointerDown = (event: PointerEvent) => {
             const target = event.target;
-            if (!(target instanceof Node)) return;
+            if (!(target instanceof Node) || (target instanceof Element && target.closest("[data-annotation-floating]"))) return;
             if (isEditingContent && textareaRef.current?.contains(target)) return;
 
             setIsEditingContent(false);
@@ -322,8 +338,9 @@ export const CanvasNode = React.memo(function CanvasNode({
                 else onContextMenu(event, data.id);
             }}
         >
-            {!referenceSelectionState && (isSelected || hovered || isEditingTitle) && (
-                <div className="absolute left-3 top-[-28px] z-[65] max-w-[calc(100%-24px)]" onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
+            {!referenceSelectionState && (isSelected || hovered || isEditingTitle || (hasAccent && scale >= 0.5)) && (
+                <div className="absolute left-3 top-[-28px] z-[65] flex items-center gap-1.5 max-w-[calc(100%-24px)]" onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
+                    {hasAccent && scale >= 0.5 && <span className="shrink-0 rounded-full px-2 py-0.5 text-[10px]" style={{ color: theme.node.text, background: `color-mix(in srgb, ${theme.node.panel} 88%, ${roleColor} 12%)` }}>{roleInfo.label}</span>}
                     {isEditingTitle ? (
                         <input
                             ref={titleInputRef}
@@ -362,7 +379,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                 className="relative h-full w-full overflow-visible rounded-3xl border-2"
                 style={{
                     background: isGroup ? "transparent" : hasImageContent || hasVideoContent || transparentBg ? "transparent" : theme.node.fill,
-                    borderColor: isGroup ? (isGroupDropTarget || isActive ? selectionBlue : theme.node.stroke) : hasImageContent ? imageBorderColor : isActive ? selectionBlue : isRelated ? theme.node.muted : transparentBg ? "transparent" : theme.node.stroke,
+                    borderColor: isGroupDropTarget || isActive ? selectionBlue : isRelated ? theme.node.muted : idleBorder,
                     borderStyle: isGroup ? "dashed" : "solid",
                     boxShadow: isGroupDropTarget ? `0 0 0 2px ${selectionBlue}66, inset 0 0 0 999px ${selectionBlue}10` : isActive ? `0 0 0 1px ${selectionBlue}55` : isRelated ? `0 0 0 1px ${theme.node.muted}55, 0 18px 48px rgba(0,0,0,.14)` : undefined,
                 }}
@@ -397,13 +414,16 @@ export const CanvasNode = React.memo(function CanvasNode({
                     style={
                         {
                             background: isGroup ? "transparent" : hasImageContent || hasVideoContent || transparentBg ? "transparent" : theme.node.fill,
-                            pointerEvents: contentInteractive ? undefined : "none",
+                            pointerEvents: contentInteractive || (data.type === CanvasNodeType.Text && isSelected) ? undefined : "none",
                         } as React.CSSProperties
                     }
                 >
+                    {hasAccent && <span aria-hidden="true" className={roleInfo.accentSide === "top" ? "pointer-events-none absolute inset-x-0 top-0 z-10" : "pointer-events-none absolute inset-y-0 left-0 z-10"}
+                        style={{ background: roleColor, ...(roleInfo.accentSide === "top" ? { height: accentSize } : { width: accentSize }) }} />}
                     <NodeContent
                         node={data}
                         theme={theme}
+                        isSelected={isSelected}
                         isEditingContent={isEditingContent}
                         textareaRef={textareaRef}
                         isBatchRoot={isBatchRoot}
@@ -415,6 +435,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                         mentionReferences={mentionReferences}
                         onContentChange={onContentChange}
                         onStopEditing={() => setIsEditingContent(false)}
+                        onOpenPanel={onOpenPanel}
                         onRetry={onRetry}
                         onToggleBatch={() => onToggleBatch?.(data.id)}
                         onSetBatchPrimary={(itemId) => onSetBatchPrimary?.(data.id, itemId)}
@@ -448,7 +469,7 @@ export const CanvasNode = React.memo(function CanvasNode({
 
             {/* Counter-scale the panel so its on-screen size stays constant while the canvas zooms. */}
             {showPanel && !isGroup && renderPanel ? (
-                <div className="absolute left-1/2 top-full z-[70] w-[600px] pt-4" style={{ transform: `translateX(-50%) scale(${1 / scale})`, transformOrigin: "top center" }} data-node-panel={data.id}>
+                <div className="absolute left-1/2 top-full z-[70] w-max pt-4" style={{ transform: `translateX(-50%) scale(${1 / scale})`, transformOrigin: "top center" }} data-node-panel={data.id}>
                     {renderPanel(data)}
                 </div>
             ) : null}
@@ -460,9 +481,10 @@ function NodeContent(props: NodeContentRendererProps) {
     if (props.node.type === CanvasNodeType.Config && props.renderNodeContent) return props.renderNodeContent(props.node);
     if (props.isBatchRoot && props.node.type === CanvasNodeType.Image) return <ImageNodeContent {...props} />;
     if (props.node.type === CanvasNodeType.Text && props.node.metadata?.texts?.length && (props.node.metadata.status !== "error" || props.node.metadata.texts.some((text) => text.content))) return <TextContent {...props} />;
-    if (props.node.metadata?.status === "loading") return <LoadingContent theme={props.theme} />;
-    if (props.node.metadata?.status === "error") return <ErrorContent node={props.node} theme={props.theme} onRetry={props.onRetry} />;
+    if (props.node.metadata?.status === "loading") return <LoadingContent node={props.node} />;
+    if (props.node.metadata?.status === "error") return <ErrorContent node={props.node} onRetry={props.onRetry} />;
 
+    if (props.node.type === CanvasNodeType.Video && props.node.metadata?.studioCardId) return <LinkedVideoContent {...props} cardId={props.node.metadata.studioCardId} />;
     const Renderer = nodeContentRenderers[props.node.type as CanvasNodeType];
     if (Renderer) return <Renderer {...props} />;
 
@@ -499,36 +521,12 @@ function GroupNodeContent({ node, theme, groupChildCount }: NodeContentRendererP
     );
 }
 
-function LoadingContent({ theme }: Pick<NodeContentRendererProps, "theme">) {
-    const { t } = useTranslation();
-    return (
-        <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.activeStroke }}>
-            <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />
-            <span className="text-[10px] tracking-[0.2em]">{t("canvas.node.generating")}</span>
-        </div>
-    );
+function LoadingContent({ node }: Pick<NodeContentRendererProps, "node">) {
+    return <GenerationProgressSurface status="running" progress={node.metadata?.progress} />;
 }
 
-function ErrorContent({ node, theme, onRetry }: Pick<NodeContentRendererProps, "node" | "theme" | "onRetry">) {
-    const { t } = useTranslation();
-    return (
-        <div className="flex max-w-[260px] flex-col items-center gap-3 px-5 text-center">
-            <div className="text-xs leading-5 text-red-300">{node.metadata?.errorDetails || t("canvas.node.failed")}</div>
-            <button
-                type="button"
-                className="inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition hover:scale-[1.02]"
-                style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
-                onClick={(event) => {
-                    event.stopPropagation();
-                    onRetry?.(node);
-                }}
-                onMouseDown={(event) => event.stopPropagation()}
-            >
-                <RefreshCw className="size-3.5" />
-                {t("canvas.node.retry")}
-            </button>
-        </div>
-    );
+function ErrorContent({ node, onRetry }: Pick<NodeContentRendererProps, "node" | "onRetry">) {
+    return <GenerationProgressSurface status="failed" error={node.metadata?.errorDetails} onRetry={onRetry && (() => onRetry(node))} />;
 }
 
 function MissingPluginContent({ theme, type }: Pick<NodeContentRendererProps, "theme"> & { type: string }) {
@@ -542,7 +540,7 @@ function MissingPluginContent({ theme, type }: Pick<NodeContentRendererProps, "t
     );
 }
 
-function TextContent({ node, theme, isEditingContent, textareaRef, mentionReferences, batchExpanded, onContentChange, onStopEditing, onToggleBatch, onSetBatchPrimary }: NodeContentRendererProps) {
+function TextContent({ node, theme, isSelected, isEditingContent, textareaRef, mentionReferences, batchExpanded, onContentChange, onStopEditing, onToggleBatch, onSetBatchPrimary }: NodeContentRendererProps) {
     const { t } = useTranslation();
     const fontSize = node.metadata?.fontSize || 14;
     const textStyle = { fontSize: `${fontSize}px`, lineHeight: `${Math.round(fontSize * 1.65)}px`, color: theme.node.text, boxSizing: "border-box" } as React.CSSProperties;
@@ -552,6 +550,10 @@ function TextContent({ node, theme, isEditingContent, textareaRef, mentionRefere
     const primaryTextId = node.metadata?.primaryTextId || texts[0]?.id;
     const primaryText = texts.find((text) => text.id === primaryTextId);
     const content = primaryText?.content || node.metadata?.content || "";
+    const annotations = useAnnotationsStore(s => s.annotations);
+    const showResolved = useAnnotationsStore(s => s.showResolved);
+    const focus = useAnnotationsStore(s => s.setFocusedAnnotationId);
+    const ranges = resolveTextAnnotationRanges(content, annotations.filter(a => showResolved || isAnnotationOpen(a.status)), { nodeId: node.id, field: "content" });
     const paddingClass = isBatchRoot ? "px-4 pb-4 pt-14" : "p-4";
 
     return (
@@ -571,7 +573,10 @@ function TextContent({ node, theme, isEditingContent, textareaRef, mentionRefere
                         references={mentionReferences}
                         highlightLabels={false}
                         onChange={(value) => onContentChange(node.id, value)}
-                        onBlur={onStopEditing}
+                        data-annotation-field="content"
+                        onBlur={event => {
+                            if (!(event.relatedTarget instanceof Element && event.relatedTarget.closest("[data-annotation-floating]"))) onStopEditing();
+                        }}
                         onKeyDown={(event) => {
                             if (event.key === "Escape") onStopEditing();
                         }}
@@ -581,7 +586,23 @@ function TextContent({ node, theme, isEditingContent, textareaRef, mentionRefere
                     />
                 ) : content ? (
                     <div className={`thin-scrollbar block h-full w-full overflow-y-auto whitespace-pre-wrap break-words bg-transparent font-mono ${paddingClass}`} style={textStyle} onWheel={(event) => event.stopPropagation()}>
-                        {content}
+                        <div
+                            data-text-node-content={node.id}
+                            data-annotation-field="content"
+                            className={isSelected ? "min-h-full select-text cursor-text" : undefined}
+                            onMouseDown={event => { if (isSelected) event.stopPropagation(); }}
+                        >
+                            {splitTextWithHighlights(content, ranges).map(segment => segment.primaryAnnotationId ? (
+                                <mark key={segment.start}
+                                    className="bg-amber-200/75 text-stone-950 underline decoration-amber-600/80 decoration-2 underline-offset-2 dark:bg-amber-500/30 dark:text-amber-50 dark:decoration-amber-400 cursor-pointer rounded-sm px-0.5"
+                                    onClick={event => {
+                                        event.stopPropagation();
+                                        if (window.getSelection()?.isCollapsed) focus(segment.primaryAnnotationId);
+                                    }}>
+                                    {segment.text}<span data-annotation-chip className="select-none align-super text-[9px]">#{segment.primaryAnnotationId}</span>
+                                </mark>
+                            ) : segment.text)}
+                        </div>
                     </div>
                 ) : primaryText ? (
                     <TextSlotStatus text={primaryText} />
@@ -674,7 +695,7 @@ function TextSlotStatus({ text }: { text: CanvasNodeText }) {
 }
 
 function ImageNodeContent(props: NodeContentRendererProps) {
-    if (!props.node.metadata?.content && !props.isBatchRoot) return <EmptyImageContent {...props} />;
+    if (!props.node.metadata?.content?.trim() && !props.isBatchRoot) return <EmptyImageContent {...props} />;
 
     return (
         <ImageContent
@@ -692,8 +713,21 @@ function ImageNodeContent(props: NodeContentRendererProps) {
     );
 }
 
-function EmptyImageContent({ theme }: NodeContentRendererProps) {
+function DraftContent({ icon, title, status, prompt, action, onOpen }: {
+    icon: ReactNode; title: ReactNode; status?: string; prompt?: string; action: string; onOpen: () => void;
+}) {
+    return <div className="flex h-full w-full flex-col items-start justify-center gap-2 overflow-hidden px-6 text-sm">
+        {icon}<strong className="max-w-full truncate">{title}</strong>
+        {status && <span className="text-xs opacity-70">{status}</span>}
+        {prompt && <p className="line-clamp-2 text-xs opacity-75">{prompt}</p>}
+        <button type="button" className="rounded-md border px-2 py-1 text-xs" onMouseDown={event => event.stopPropagation()} onClick={onOpen}>{action}</button>
+    </div>;
+}
+
+function EmptyImageContent({ theme, node, onOpenPanel }: NodeContentRendererProps) {
     const { t } = useTranslation();
+    if (resolveCanvasNodeRole(node).isImageDraft) return <DraftContent icon={<ImageIcon className="size-5" />} title="图片草稿"
+        prompt={(node.metadata?.composerContent ?? node.metadata?.prompt ?? "").trim()} action="继续编辑" onOpen={() => onOpenPanel?.(node.id)} />;
     return (
         <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.placeholder }}>
             <div className="flex size-14 items-center justify-center rounded-2xl" style={{ background: theme.toolbar.activeBg }}>
@@ -702,6 +736,42 @@ function EmptyImageContent({ theme }: NodeContentRendererProps) {
             <span className="text-[10px] tracking-[0.18em] opacity-50">{t("canvas.node.emptyImage")}</span>
         </div>
     );
+}
+
+function LinkedVideoContent(props: NodeContentRendererProps & { cardId: string }) {
+    const { node, cardId } = props;
+    const projectId = node.metadata?.studioProjectId;
+    const [loadFailed, setLoadFailed] = useState(false);
+    const card = useVideoCardsStore(s => s.cards.find(c => c.id === cardId && (!projectId || c.projectId === projectId)));
+    useEffect(() => {
+        if (!projectId || card) return;
+        let active = true;
+        setLoadFailed(false);
+        void studioApi.getCard(projectId, cardId).then(({ card }) => {
+            if (active) useVideoCardsStore.getState().upsertCardLocal(card);
+        }).catch(() => { if (active) setLoadFailed(true); });
+        return () => { active = false; };
+    }, [card, cardId, projectId]);
+    const candidate = card?.candidates.find(c => !c.rejected);
+    const pollId = candidate?.dispatchMode === "local" && (candidate.status === "queued" || candidate.status === "running") ? candidate.id : undefined;
+    const ownerId = card?.projectId;
+    useEffect(() => {
+        if (!pollId || !ownerId) return;
+        return pollJobProgress(async () => { await useVideoCardsStore.getState().syncCandidate(ownerId, cardId, pollId).catch(() => {}); });
+    }, [ownerId, cardId, pollId]);
+    const completed = card?.candidates.find(c => !c.rejected && c.status === "completed" && c.outputRelPath);
+    const src = node.metadata?.content || (ownerId && completed?.outputRelPath ? projectFileUrl(ownerId, completed.outputRelPath) : undefined);
+    const surface = candidate && candidate.status !== "completed" && (
+        <GenerationProgressSurface key={candidate.id} variant={src ? "inline" : "card"} status={candidate.status} progress={candidate.progress} error={candidate.error} rawLog={candidate.rawLog} />
+    );
+    if (!src) return surface || <DraftContent icon={<Clapperboard className="size-5" />}
+        title={<>{card?.shotId && <span className="mr-2 rounded border px-1 font-mono text-xs">{card.shotId}</span>}{card?.title || node.title}</>}
+        status={card ? "镜头草稿 · 尚无候选" : loadFailed || !projectId ? "无法读取镜头卡" : "读取镜头卡中…"}
+        prompt={card?.promptPrimary} action="打开镜头卡" onOpen={() => props.onOpenPanel?.(node.id)} />;
+    return <div className="relative h-full w-full">
+        <video src={src} controls className="h-full w-full rounded-[18px] bg-black object-contain" data-canvas-video={node.id} data-canvas-no-zoom />
+        {surface && <div className="absolute inset-x-1 bottom-10">{surface}</div>}
+    </div>;
 }
 
 function VideoNodeContent({ node, theme }: NodeContentRendererProps) {
@@ -798,7 +868,7 @@ function ImageContent({
                         className={`pointer-events-none block h-full w-full select-none ${node.metadata?.freeResize ? "object-fill" : "object-contain"}`}
                     />
                 ) : (
-                    <ImageSlotStatus image={primaryImage} />
+                    <ImageSlotStatus image={primaryImage} onRetry={() => primaryImage && onRetryBatchImage?.(primaryImage.id)} />
                 )}
             </div>
             {primaryImage?.status === "error" ? <BatchImageFailureActions placement="left" onRetry={() => onRetryBatchImage?.(primaryImage.id)} onDelete={() => onDeleteBatchImage?.(primaryImage.id)} /> : null}
@@ -879,7 +949,7 @@ function ExpandedImageCard({ node, image, index, scale, onView, onSetPrimary, on
                 onView();
             }}
         >
-            {image.content ? <img src={source} alt={node.title} draggable={false} className="pointer-events-none h-full w-full select-none object-contain" /> : <ImageSlotStatus image={image} />}
+            {image.content ? <img src={source} alt={node.title} draggable={false} className="pointer-events-none h-full w-full select-none object-contain" /> : <ImageSlotStatus image={image} onRetry={onRetry} />}
             {image.content ? (
                 <div className="pointer-events-none absolute inset-x-2 top-2 flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover/node:pointer-events-auto group-hover/node:opacity-100">
                     <button type="button" className="flex h-8 min-w-0 flex-1 items-center justify-center gap-1 rounded-lg border px-1.5 text-[10px] font-medium shadow-[0_6px_18px_rgba(15,23,42,.16)] backdrop-blur-md transition hover:scale-[1.02]" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.activeText }} title={t("common.download")} onClick={(event) => (event.stopPropagation(), onDownload())}>
@@ -917,16 +987,8 @@ function BatchImageFailureActions({ placement, onRetry, onDelete }: { placement:
     );
 }
 
-function ImageSlotStatus({ image }: { image?: CanvasNodeImage }) {
-    const theme = canvasThemes[useThemeStore((state) => state.theme)];
-    const { t } = useTranslation();
-    const failed = image?.status === "error";
-    return (
-        <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-6 text-center" style={{ background: theme.node.fill, color: failed ? theme.node.text : theme.node.activeStroke }}>
-            {failed ? <span className="text-xs leading-5">{image.errorDetails || t("canvas.node.failed")}</span> : <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />}
-            {!failed ? <span className="text-[10px] tracking-[0.2em]">{t("canvas.node.generating")}</span> : null}
-        </div>
-    );
+function ImageSlotStatus({ image, onRetry }: { image?: CanvasNodeImage; onRetry?: () => void }) {
+    return <GenerationProgressSurface status={image?.status === "error" ? "failed" : "running"} progress={image?.progress} error={image?.errorDetails} onRetry={onRetry} />;
 }
 
 function ImageInfoBar({ node }: { node: CanvasNodeData }) {

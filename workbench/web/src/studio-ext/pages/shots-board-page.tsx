@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { GenerationProgressSurface } from "@/studio-ext/components/generation-progress-surface";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
     AlertTriangle,
@@ -16,6 +17,7 @@ import {
 import { App, Button, Drawer, Empty, Input, Segmented, Tag, Tooltip } from "antd";
 
 import { projectFileUrl } from "@/studio-ext/api";
+import { pollJobProgress } from "@/studio-ext/job-progress";
 import { CandidateStrip } from "@/studio-ext/components/video-card/candidate-strip";
 import { naturalCompareShotId } from "@/studio-ext/schema-helpers";
 import { useEngineProfilesStore } from "@/studio-ext/stores/use-engine-profiles-store";
@@ -62,6 +64,7 @@ export default function ShotsBoardPage() {
     const loadShots = useVideoCardsStore((s) => s.loadShots);
     const loadCards = useVideoCardsStore((s) => s.loadCards);
     const upscaleCandidate = useVideoCardsStore((s) => s.upscaleCandidate);
+    const syncCandidate = useVideoCardsStore((s) => s.syncCandidate);
     const syncUpscale = useVideoCardsStore((s) => s.syncUpscale);
     const queueCardForCanvas = useVideoCardsStore((s) => s.queueCardForCanvas);
 
@@ -135,18 +138,25 @@ export default function ShotsBoardPage() {
 
     useEffect(() => {
         if (!activeProjectId || !bridgeOnline || !hasRunning) return;
-        const timer = window.setInterval(() => {
+        return pollJobProgress(async signal => {
             for (const s of sortedShots) {
+                if (s.cardId === drawerCardId) continue;
                 for (const c of s.card.candidates) {
-                    if (c.upscale && (c.upscale.status === "queued" || c.upscale.status === "running")) {
-                        void syncUpscale(activeProjectId, s.cardId, c.id).catch(() => {});
+                    if (signal.aborted) return;
+                    if (c.dispatchMode === "local" && (c.status === "queued" || c.status === "running")) {
+                        await syncCandidate(activeProjectId, s.cardId, c.id).catch(() => {});
+                    } else if (c.upscale && (c.upscale.status === "queued" || c.upscale.status === "running")) {
+                        await syncUpscale(activeProjectId, s.cardId, c.id).catch(() => {});
                     }
                 }
             }
-            void loadShots(activeProjectId);
-        }, 2500);
-        return () => window.clearInterval(timer);
-    }, [activeProjectId, bridgeOnline, hasRunning, loadShots, sortedShots, syncUpscale]);
+            if (!signal.aborted) await loadShots(activeProjectId);
+        });
+    }, [activeProjectId, bridgeOnline, drawerCardId, hasRunning, loadShots, sortedShots, syncCandidate, syncUpscale]);
+
+    const reloadShots = useCallback(() => {
+        if (activeProjectId) void loadShots(activeProjectId);
+    }, [activeProjectId, loadShots]);
 
     const drawerCard = useMemo(() => {
         if (!drawerCardId) return null;
@@ -342,9 +352,7 @@ export default function ShotsBoardPage() {
                     <CandidateStrip
                         projectId={activeProjectId}
                         card={drawerCard}
-                        onCardMutated={() => {
-                            void loadShots(activeProjectId);
-                        }}
+                        onCardMutated={reloadShots}
                     />
                 ) : null}
             </Drawer>
@@ -381,6 +389,8 @@ function ShotBoardTile({
         item.card.candidates.find((c) => !c.rejected && c.status === "completed" && c.outputRelPath);
 
     const upscale = completedTarget?.upscale;
+    const runningCandidate = item.card.candidates.find(c => !c.rejected && (c.status === "running" || c.status === "queued"));
+    const candidate = runningCandidate || item.latestCandidate;
     const upscaleBusy = upscaling || upscale?.status === "queued" || upscale?.status === "running";
     const previewRelPath =
         upscale?.status === "completed" && upscale.outputRelPath
@@ -416,6 +426,9 @@ function ShotBoardTile({
                 </div>
             </div>
 
+            {candidate && (candidate.status === "running" || candidate.status === "queued" || candidate.status === "failed") && (
+                <GenerationProgressSurface key={candidate.id} variant="inline" status={candidate.status} progress={candidate.progress} error={candidate.error} />
+            )}
             <div className="relative h-[260px] w-full overflow-hidden bg-stone-950 sm:h-[280px]">
                 {previewRelPath ? (
                     <video

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import compiler
 import json
 import sys
 from pathlib import Path
@@ -189,12 +190,23 @@ def validate_graph_against_object_info(
     }
 
 
-def resolve_live_comfy_url(cfg: dict[str, Any], explicit_url: str | None = None) -> tuple[str | None, str]:
+def resolve_target_comfy_url(cfg, target=None, explicit_url=None):
+    from compute_targets import cloud_slots, local_url
+
+    target = target or "cloud:auto"
+    if target in ("local:video", "local:image"):
+        url = (explicit_url or local_url(cfg, target) or "").strip().rstrip("/")
+        if not url:
+            return None, f"{target} 未配置（仅超测服 Pro 模式可用）"
+        return url, f"本机 ComfyUI ({target})"
+    if target not in ("auto", "cloud:auto") and target not in ["cloud:" + s for s in cloud_slots(cfg)]:
+        raise ValueError("预检目标无效或未配置")
     """Find a currently reachable ComfyUI endpoint without waking a sleeping GPU."""
     if explicit_url and explicit_url.strip():
         return explicit_url.strip().rstrip("/"), "参数指定"
 
-    for slot in ("primary", "backup"):
+    names = cloud_slots(cfg) if target in ("auto", "cloud:auto") else [target.split(":")[1]]
+    for slot in names:
         url = str(cfg.get(f"REMOTE_COMFY_{slot.upper()}_URL") or "").strip().rstrip("/")
         if url:
             st, _ = _comfy_get_json(url, "/history?max_items=1", cfg, timeout=6)
@@ -206,6 +218,8 @@ def resolve_live_comfy_url(cfg: dict[str, Any], explicit_url: str | None = None)
         host = str(cfg.get("AUTODL_API_HOST") or "www.autodl.art").strip()
         client = AutodlProClient(token, host=host, timeout=15)
         for slot, uid in AUTODL_MANAGER.configured_slots(cfg):
+            if slot not in names:
+                continue
             try:
                 st = str(client.get_status(uid) or "").strip().lower()
             except Exception:
@@ -225,6 +239,10 @@ def resolve_live_comfy_url(cfg: dict[str, Any], explicit_url: str | None = None)
     return None, "未配置或云端无响应"
 
 
+def resolve_live_comfy_url(cfg, explicit_url=None):
+    return resolve_target_comfy_url(cfg, explicit_url=explicit_url)
+
+
 def fetch_object_info(base_url: str, cfg: dict[str, Any], timeout: int = 30) -> dict[str, Any]:
     status, data = _comfy_get_json(base_url, "/object_info", cfg, timeout=timeout)
     if not (200 <= status < 300) or not isinstance(data, dict):
@@ -232,6 +250,7 @@ def fetch_object_info(base_url: str, cfg: dict[str, Any], timeout: int = 30) -> 
     return data
 
 
+@compiler.profile_lock
 def _resolve_targets(
     targets: list[str],
     *,
@@ -240,19 +259,14 @@ def _resolve_targets(
     all_profiles = load_profiles(include_disabled=True)
     items: list[tuple[str, dict[str, Any], dict[str, Any] | None]] = []
 
-    if not targets:
-        selected = load_profiles(include_disabled=include_disabled)
-        for pid, pdata in selected.items():
-            tpl_path = Path(SRC_DIR).parent / "profiles" / pdata["template"]
-            graph = json.loads(tpl_path.read_text(encoding="utf-8").lstrip("\ufeff"))
-            items.append((pid, graph, build_profile_schema(pdata)))
-        return items
-
-    for raw in targets:
-        if raw in all_profiles:
-            pdata = all_profiles[raw]
-            tpl_path = Path(SRC_DIR).parent / "profiles" / pdata["template"]
-            graph = json.loads(tpl_path.read_text(encoding="utf-8").lstrip("\ufeff"))
+    selected = all_profiles if targets else load_profiles(include_disabled=include_disabled)
+    for raw in targets or selected:
+        if raw in selected:
+            pdata = selected[raw]
+            graph = {}
+            if pdata.get("backend") != "tela":
+                tpl_path = compiler.PROFILES_DIR / pdata["template"]
+                graph = json.loads(tpl_path.read_text(encoding="utf-8-sig"))
             items.append((raw, graph, build_profile_schema(pdata)))
         else:
             fp = Path(raw)
@@ -269,22 +283,63 @@ def run_preflight(
     include_all: bool = False,
     explicit_url: str | None = None,
     cfg: dict[str, Any] | None = None,
+    target: str | None = None,
+    draft_graph: dict[str, Any] | None = None,
+    draft_manifest: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     active_cfg = cfg if cfg is not None else load_engine_config()
-    items = _resolve_targets(list(targets or []), include_disabled=include_all)
-    live_url, source_desc = resolve_live_comfy_url(active_cfg, explicit_url=explicit_url)
+    if draft_graph is not None:
+        name = (targets[0] if targets else None) or (draft_manifest.get("id") if isinstance(draft_manifest, dict) else None) or "draft"
+        schema = build_profile_schema(draft_manifest) if isinstance(draft_manifest, dict) and draft_manifest.get("id") and draft_manifest.get("label") else None
+        items = [(str(name), draft_graph, schema)]
+    else:
+        items = _resolve_targets(list(targets or []), include_disabled=include_all or target == "local:tela")
+    from compute_targets import tela_available
+    tela_results = [dict(target=name, backend="tela", ok=tela_available(active_cfg), missing_nodes=[],
+                         note="Tela 独立后端，跳过 ComfyUI 节点检查")
+                    for name, _, schema in items if schema and schema.get("backend") == "tela"]
+    items = [item for item in items if (item[2] or {}).get("backend") != "tela"]
+    if target == "local:tela":
+        import shutil
+        import re
+        profiles = load_profiles(include_disabled=True)
+        directory = active_cfg.get("TELA_MODELS")
+        for row in tela_results:
+            settings = profiles.get(row["target"], {}).get("tela", {})
+            names = [settings.get("checkpoint"), *settings.get("loras", [])]
+            paths = [re.sub(r":-?[0-9.]+(?::(?:fold|branch|ref))?$", "", n) for n in names if n]
+            row["binaryReady"] = bool(shutil.which(active_cfg.get("TELA_BIN") or ""))
+            row["missing_models"] = [p for p in paths if not directory or not (Path(directory) / p).is_file()
+                                     and not any(x.is_file() for x in Path(directory).rglob(Path(p).name))]
+            row["ok"] = row["ok"] and row["binaryReady"] and not row["missing_models"]
+    if target == "local:tela" or (tela_results and not items):
+        return dict(ok=bool(tela_results) and all(r["ok"] for r in tela_results), reachable=None,
+                    source="Tela 配置检查", maskedHost="", results=tela_results)
+    live_url, source_desc = resolve_target_comfy_url(active_cfg, target, explicit_url)
     if not live_url:
         return {
             "ok": False,
             "reachable": False,
             "source": source_desc,
             "maskedHost": "",
-            "results": [],
+            "results": tela_results,
         }
 
-    obj_info = fetch_object_info(live_url, active_cfg, timeout=30)
-    results: list[dict[str, Any]] = []
-    all_ok = True
+    trusted_urls = {str(active_cfg.get(key) or "").rstrip("/") for key in ("REMOTE_COMFY_PRIMARY_URL", "REMOTE_COMFY_BACKUP_URL")}
+    if (target or "").startswith("local:") or (explicit_url and live_url not in trusted_urls):
+        active_cfg = dict(active_cfg, REMOTE_COMFY_TOKEN="")
+    try:
+        obj_info = fetch_object_info(live_url, active_cfg, timeout=30)
+    except RuntimeError:
+        return {
+            "ok": False,
+            "reachable": False,
+            "source": f"{source_desc} 未启动或无法连通",
+            "maskedHost": mask_host(live_url),
+            "results": tela_results,
+        }
+    results = tela_results
+    all_ok = all(r["ok"] for r in results)
     for name, graph, schema in items:
         res = validate_graph_against_object_info(graph, obj_info, profile_schema=schema)
         if not res["ok"]:
@@ -306,12 +361,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("targets", nargs="*", help="Profile IDs or paths to .api.json files")
     parser.add_argument("--all", action="store_true", help="Check all profiles including disabled ones")
+    parser.add_argument("--target", help="Compute target: local:video | local:image | cloud:primary | cloud:backup | cloud:auto")
     parser.add_argument("--url", help="Explicit ComfyUI base URL")
     parser.add_argument("--json", action="store_true", help="Output machine-readable JSON")
     args = parser.parse_args(argv)
 
     try:
-        report = run_preflight(args.targets, include_all=args.all, explicit_url=args.url)
+        report = run_preflight(args.targets, include_all=args.all, explicit_url=args.url, target=args.target)
     except Exception as exc:
         if args.json:
             print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False, indent=2))

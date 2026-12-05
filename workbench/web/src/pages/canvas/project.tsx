@@ -1,3 +1,6 @@
+import { CanvasVideoCardPopover } from "@/studio-ext/components/video-card/canvas-video-card-popover";
+import { captureTextSelectionFromEvent, type CapturedText } from "@/studio-ext/utils/text-selection-capture";
+import type { JobProgress } from "@/studio-ext/types";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent as ReactChangeEvent, Dispatch, DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, SetStateAction } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
@@ -34,7 +37,7 @@ import { CanvasNodeMaskEditDialog, type CanvasImageMaskEditPayload } from "@/com
 import { CanvasNodeSplitDialog, type CanvasImageSplitParams } from "@/components/canvas/canvas-node-split-dialog";
 import { CanvasNodeUpscaleDialog, type CanvasImageUpscaleParams } from "@/components/canvas/canvas-node-upscale-dialog";
 import { buildNodeGenerationContext, buildNodeGenerationInputs, buildNodeResponseMessages, hydrateNodeGenerationContext, type NodeGenerationInput } from "@/components/canvas/canvas-node-generation";
-import { CanvasNodeHoverToolbar, CanvasNodeInfoModal } from "@/components/canvas/canvas-node-hover-toolbar";
+import { CanvasNodeInfoModal } from "@/components/canvas/canvas-node-info-modal";
 import { CanvasSelectionToolbar } from "@/components/canvas/canvas-selection-toolbar";
 import { InfiniteCanvas } from "@/components/canvas/infinite-canvas";
 import { Minimap } from "@/components/canvas/canvas-mini-map";
@@ -54,12 +57,10 @@ import { ImageRegionAnnotator, type ImageRegionBaseAnchor } from "@/studio-ext/c
 import { QuickAnnotationPopover } from "@/studio-ext/components/annotations/quick-annotation-popover";
 import { TranslateBubble } from "@/studio-ext/components/annotations/translate-bubble";
 import { useAnnotationsStore } from "@/studio-ext/stores/use-annotations-store";
-import { useEngineProfilesStore } from "@/studio-ext/stores/use-engine-profiles-store";
 import { useProjectAssetsStore } from "@/studio-ext/stores/use-project-assets-store";
 import { useStudioStore } from "@/studio-ext/stores/use-studio-store";
 import { useVideoCardsStore } from "@/studio-ext/stores/use-video-cards-store";
 import type { AnnotationAnchor } from "@/studio-ext/types";
-import { checkForbiddenPhrases } from "@/studio-ext/utils/workbench-translate";
 import { useAgentBridge } from "@/pages/canvas/hooks/use-agent-bridge";
 import { usePluginHost } from "@/pages/canvas/hooks/use-plugin-host";
 import { buildNodeMentionReferences, getGroupResourceNodes, isCanvasReferenceNode, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
@@ -85,7 +86,7 @@ import {
     resolveMetadataReferences,
     sourceNodeReferenceImages,
 } from "@/lib/canvas/canvas-generation-helpers";
-import { getNodeDefinition, isBuiltinNodeType as isBuiltinType, useNodeRegistryVersion } from "@/lib/canvas/node-registry";
+import { getNodeDefinition, useNodeRegistryVersion } from "@/lib/canvas/node-registry";
 import { registerBuiltinNodes } from "@/components/canvas/nodes/builtin-nodes";
 import { CanvasDeleteProjectsDialog } from "@/components/canvas/canvas-delete-projects-dialog";
 import { CanvasPluginManagerModal } from "@/components/canvas/canvas-plugin-manager-modal";
@@ -241,7 +242,6 @@ function InfiniteCanvasPage() {
     const studioRoot = useStudioStore((state) => state.studioRoot);
     const activeStudioProjectId = useStudioStore((state) => state.activeProjectId);
     const initStudio = useStudioStore((state) => state.init);
-    const engineProfiles = useEngineProfilesStore((state) => state.profiles);
     const pinMode = useAnnotationsStore((state) => state.pinMode);
     const setPinMode = useAnnotationsStore((state) => state.setPinMode);
     const remoteCanvasSignal = useAnnotationsStore((state) => state.remoteCanvasSignal);
@@ -275,14 +275,13 @@ function InfiniteCanvasPage() {
     const [mouseWorld, setMouseWorld] = useState<Position>({ x: 0, y: 0 });
     const [selectionBox, setSelectionBox] = useState<SelectionBox | null>(null);
     const [contextMenu, setContextMenu] = useState<CanvasContextMenuState | null>(null);
-    const [contextMenuSelectedText, setContextMenuSelectedText] = useState("");
+    const [contextMenuSelectedText, setContextMenuSelectedText] = useState<CapturedText | null>(null);
     const [quickAnnotate, setQuickAnnotate] = useState<{
         open: boolean;
         x: number;
         y: number;
         anchor: AnnotationAnchor | null;
-        mode: "staged" | "direct";
-    }>({ open: false, x: 0, y: 0, anchor: null, mode: "staged" });
+    }>({ open: false, x: 0, y: 0, anchor: null });
     const [regionAnnotate, setRegionAnnotate] = useState<{
         open: boolean;
         imageSrc: string;
@@ -305,8 +304,6 @@ function InfiniteCanvasPage() {
     const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
     const [assetPickerOpen, setAssetPickerOpen] = useState(false);
     const [projectLoaded, setProjectLoaded] = useState(false);
-    const [toolbarNodeId, setToolbarNodeId] = useState<string | null>(null);
-    const [nodeImageSettingsOpen, setNodeImageSettingsOpen] = useState(false);
     const [dialogNodeId, setDialogNodeId] = useState<string | null>(null);
     const [infoNodeId, setInfoNodeId] = useState<string | null>(null);
     const [pluginManagerOpen, setPluginManagerOpen] = useState(false);
@@ -360,6 +357,22 @@ function InfiniteCanvasPage() {
         [cleanupAssetImages],
     );
 
+    const reportImageProgress = useCallback((targetId: string, configId?: string, imageId?: string) => (progress: JobProgress) => {
+        setNodes(prev => prev.map(node => {
+            if (node.id === configId && node.type === CanvasNodeType.Config)
+                return { ...node, metadata: { ...node.metadata, progress, status: NODE_STATUS_LOADING, errorDetails: undefined } };
+            if (node.id !== targetId) return node;
+            const images = node.metadata?.images?.map(image => image.id === imageId ? { ...image, progress } : image);
+            return { ...node, metadata: { ...node.metadata, progress, images } };
+        }));
+    }, []);
+
+    const finishConfigProgress = useCallback((configId?: string, errorDetails?: string) => {
+        if (configId) setNodes(prev => prev.map(node => node.id === configId
+            ? { ...node, metadata: { ...node.metadata, progress: undefined, status: errorDetails ? NODE_STATUS_ERROR : NODE_STATUS_SUCCESS, errorDetails } }
+            : node));
+    }, []);
+
     const startGenerationRequest = useCallback((targetNodeId: string, originNodeId: string, runningId = originNodeId, controller = new AbortController()) => {
         const previous = generationRequestsRef.current.get(targetNodeId);
         if (previous?.controller !== controller) previous?.controller.abort();
@@ -394,7 +407,7 @@ function InfiniteCanvasPage() {
                 const generationConfig = buildGenerationConfig(effectiveConfig, node, "video");
                 if (!isAiConfigReady(generationConfig, generationConfig.model)) {
                     if (silent) {
-                        setNodes((prev) => prev.map((item) => (item.id === node.id ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails: t("workbench.configFirst") } } : item)));
+                        setNodes((prev) => prev.map((item) => (item.id === node.id ? { ...item, metadata: { ...item.metadata, progress: undefined, status: NODE_STATUS_ERROR, errorDetails: t("workbench.configFirst") } } : item)));
                         return;
                     }
                     openConfigDialog(true);
@@ -468,9 +481,10 @@ function InfiniteCanvasPage() {
                           ...node,
                           metadata: {
                               ...node.metadata,
+                              progress: undefined,
                               status: NODE_STATUS_IDLE,
                               errorDetails: undefined,
-                              images: node.metadata.images?.map((image) => (image.status === NODE_STATUS_LOADING ? { ...image, status: NODE_STATUS_ERROR, errorDetails: t("common.requestCanceled") } : image)),
+                              images: node.metadata.images?.map((image) => (image.status === NODE_STATUS_LOADING ? { ...image, progress: undefined, status: NODE_STATUS_ERROR, errorDetails: t("common.requestCanceled") } : image)),
                               texts: node.metadata.texts?.map((text) => (text.status === NODE_STATUS_LOADING ? { ...text, status: NODE_STATUS_ERROR, errorDetails: t("common.requestCanceled") } : text)),
                           },
                       }
@@ -638,9 +652,6 @@ function InfiniteCanvasPage() {
         };
     }, [projectId, projectLoaded, remoteCanvasSignal]);
 
-    useEffect(() => {
-        if (!dialogNodeId) setNodeImageSettingsOpen(false);
-    }, [dialogNodeId]);
 
     useEffect(() => {
         if (!projectLoaded) return;
@@ -710,16 +721,6 @@ function InfiniteCanvasPage() {
         }
     }, []);
 
-    const keepNodeToolbar = useCallback(
-        (nodeId: string) => {
-            if (nodeDraggingRef.current || nodeImageSettingsOpen || !selectedNodeIdsRef.current.has(nodeId)) return;
-            setToolbarNodeId(nodeId);
-        },
-        [nodeImageSettingsOpen],
-    );
-
-    const hideNodeToolbar = useCallback(() => {}, []);
-
     const connectNodes = useCallback(
         (current: ConnectionHandle, targetNodeId: string) => {
             if (current.nodeId === targetNodeId) return;
@@ -752,7 +753,7 @@ function InfiniteCanvasPage() {
             setConnections((prev) => [...prev, { id: nanoid(), ...connection }]);
             setSelectedNodeIds(new Set([newNode.id]));
             setSelectedConnectionId(null);
-            if (type !== CanvasNodeType.Text && type !== CanvasNodeType.Audio) setDialogNodeId(newNode.id);
+            setDialogNodeId(type === CanvasNodeType.Video ? newNode.id : null);
             setPendingConnectionCreate(null);
             setConnecting(null);
         },
@@ -838,8 +839,6 @@ function InfiniteCanvasPage() {
     );
     // The toolbar follows a single selected node selected by click, creation, marquee, or keyboard.
     // It stays hidden for multi-selection and while isNodeDragging is true.
-    const singleSelectedNodeId = selectedNodeIds.size === 1 ? Array.from(selectedNodeIds)[0] : null;
-    const toolbarNode = (toolbarNodeId ? nodeById.get(toolbarNodeId) || null : null) || (singleSelectedNodeId ? nodeById.get(singleSelectedNodeId) || null : null);
     const infoNode = infoNodeId ? nodeById.get(infoNodeId) || null : null;
     const cropNode = cropNodeId ? nodeById.get(cropNodeId) || null : null;
     const maskEditNode = maskEditNodeId ? nodeById.get(maskEditNodeId) || null : null;
@@ -967,17 +966,9 @@ function InfiniteCanvasPage() {
             setSelectedNodeIds(new Set([newNode.id]));
             setSelectedConnectionId(null);
             const definition = getNodeDefinition(type);
-            // Display-only plugin nodes with hidePanel do not open a panel; custom Panels require autoOpenPanel on creation.
-            // Plugin nodes declaring useBuiltinPanel open the built-in generation panel on creation, like image nodes.
-            // Built-in image, video, and config nodes retain their existing open-on-create behavior.
-            const wantsPanel = definition?.hidePanel
-                ? false
-                : definition?.Panel
-                  ? Boolean(definition.autoOpenPanel)
-                  : definition?.useBuiltinPanel
-                    ? true
-                    : isBuiltinType(type) && type !== CanvasNodeType.Text && type !== CanvasNodeType.Audio && type !== CanvasNodeType.Group;
-            if (wantsPanel) setDialogNodeId(newNode.id);
+            const wantsPanel = !definition?.hidePanel && (type === CanvasNodeType.Video ||
+                (definition?.Panel ? definition.autoOpenPanel : definition?.useBuiltinPanel));
+            setDialogNodeId(wantsPanel ? newNode.id : null);
         },
         [effectiveConfig.canvasImageCount, effectiveConfig.count, effectiveConfig.imageModel, effectiveConfig.model, effectiveConfig.size, getCanvasCenter],
     );
@@ -998,7 +989,6 @@ function InfiniteCanvasPage() {
             setSelectedNodeIds(new Set());
             setSelectedConnectionId(null);
             setHoveredNodeId((current) => (current && allIds.has(current) ? null : current));
-            setToolbarNodeId((current) => (current && allIds.has(current) ? null : current));
             setDialogNodeId((current) => (current && allIds.has(current) ? null : current));
             setInfoNodeId((current) => (current && allIds.has(current) ? null : current));
             setCropNodeId((current) => (current && allIds.has(current) ? null : current));
@@ -1026,7 +1016,6 @@ function InfiniteCanvasPage() {
         setConnections(result.connections);
         setSelectedNodeIds(new Set(result.selectedIds));
         setSelectedConnectionId(null);
-        setToolbarNodeId(result.selectedIds[0] || null);
         setDialogNodeId(null);
         setContextMenu(null);
     }, []);
@@ -1038,7 +1027,6 @@ function InfiniteCanvasPage() {
         setConnections(result.connections);
         setSelectedNodeIds(new Set(result.selectedIds));
         setSelectedConnectionId(null);
-        setToolbarNodeId(result.selectedIds.length === 1 ? result.selectedIds[0] : null);
         setDialogNodeId(null);
         setContextMenu(null);
     }, []);
@@ -1093,7 +1081,6 @@ function InfiniteCanvasPage() {
         setContextMenu(null);
         setSelectionBox(null);
         setHoveredNodeId(null);
-        setToolbarNodeId(null);
         setDialogNodeId(null);
     }, [cancelPendingConnectionCreate]);
 
@@ -1128,7 +1115,7 @@ function InfiniteCanvasPage() {
         setConnections((prev) => [...prev, ...referenceConnections]);
         setSelectedNodeIds(new Set([id]));
         setSelectedConnectionId(null);
-        if (next.type !== CanvasNodeType.Group) setDialogNodeId(id);
+        setDialogNodeId(next.type === CanvasNodeType.Video ? id : null);
     }, []);
 
     const copySelectedNodes = useCallback(() => {
@@ -1207,7 +1194,7 @@ function InfiniteCanvasPage() {
         setSelectedNodeIds(new Set(pastedNodes.map((node) => node.id)));
         setSelectedConnectionId(null);
         setContextMenu(null);
-        setDialogNodeId(pastedNodes[0]?.type === CanvasNodeType.Group ? null : pastedNodes[0]?.id || null);
+        setDialogNodeId(pastedNodes[0]?.type === CanvasNodeType.Video ? pastedNodes[0].id : null);
         return true;
     }, [getCanvasCenter]);
 
@@ -1355,7 +1342,6 @@ function InfiniteCanvasPage() {
             setContextMenu(null);
             setNodeCreatePosition(null);
             setHoveredNodeId(null);
-            setToolbarNodeId(null);
             setDialogNodeId(null);
             if (pendingConnectionCreateRef.current) cancelPendingConnectionCreate();
             if (event.button !== 0) return;
@@ -1367,7 +1353,6 @@ function InfiniteCanvasPage() {
                     x: event.clientX,
                     y: event.clientY,
                     anchor: { kind: "canvas_point", canvasId: projectId, x: world.x, y: world.y },
-                    mode: "staged",
                 });
                 setPinMode(false);
                 return;
@@ -1405,12 +1390,10 @@ function InfiniteCanvasPage() {
             nextSelected.add(nodeId);
         }
         setSelectedNodeIds(nextSelected);
-        const soloId = nextSelected.size === 1 && nextSelected.has(nodeId) ? nodeId : null;
-        setToolbarNodeId(soloId);
-        return { nextSelected, soloId };
+        return nextSelected;
     }, []);
 
-    // Capture-phase selection lets any inner element, including textarea or iframe, select the node and show its toolbar.
+    // Capture-phase selection lets any inner element, including textarea or iframe, select the node.
     // It only selects; body onMouseDown still starts dragging, so text selection inside editors does not drag the node.
     // Cache the capture result for the following bubbling drag handler to avoid applying shift-selection twice.
     const pendingSelectionRef = useRef<Set<string> | null>(null);
@@ -1446,7 +1429,6 @@ function InfiniteCanvasPage() {
                             nodeTitle: target.title,
                             nodeType: target.type,
                         },
-                        mode: "staged",
                     });
                 }
                 setPinMode(false);
@@ -1455,18 +1437,19 @@ function InfiniteCanvasPage() {
             setContextMenu(null);
             setHoveredNodeId(null);
             setSelectedConnectionId(null);
-            const { nextSelected } = selectNodeByEvent(event, nodeId);
+            const nextSelected = selectNodeByEvent(event, nodeId);
             pendingSelectionRef.current = nextSelected;
         },
         [pinMode, projectId, selectNodeByEvent, setPinMode, studioTargetProjectId],
     );
 
     const handleNodeMouseDown = useCallback((event: ReactMouseEvent, nodeId: string) => {
+        if (event.button !== 0) return;
         event.stopPropagation();
         if (pinMode && studioTargetProjectId && event.button === 0) return;
         // Capture already selected the node; this only starts dragging, with a fallback selection if capture did not run.
         const currentNodes = nodesRef.current;
-        const nextSelected = pendingSelectionRef.current ?? selectNodeByEvent(event, nodeId).nextSelected;
+        const nextSelected = pendingSelectionRef.current ?? selectNodeByEvent(event, nodeId);
         pendingSelectionRef.current = null;
         const dragIds = new Set(nextSelected);
         currentNodes.forEach((node) => {
@@ -1534,15 +1517,13 @@ function InfiniteCanvasPage() {
         if (wasClick && clickedNodeId) {
             const clickedNode = nodesRef.current.find((node) => node.id === clickedNodeId);
             const clickedDefinition = clickedNode ? getNodeDefinition(clickedNode.type) : undefined;
-            if (clickedDefinition?.hidePanel) {
-                // Clicking a display-only plugin node selects it without opening a lower panel.
+            if (clickedDefinition?.hidePanel || !(clickedNode?.type === CanvasNodeType.Video || clickedDefinition?.Panel || clickedDefinition?.useBuiltinPanel)) {
                 setDialogNodeId((current) => (current === clickedNodeId ? current : null));
-            } else if (clickedNode?.type !== CanvasNodeType.Group) {
+            } else {
                 setDialogNodeId(clickedNodeId);
-                if (useConfigStore.getState().config.autoFocusOnSelect) {
-                    // Wait for the generation panel to render so centering accounts for it.
-                    requestAnimationFrame(() => focusNodeRef.current(clickedNodeId));
-                }
+            }
+            if (clickedNode && !clickedDefinition?.hidePanel && clickedNode.type !== CanvasNodeType.Group && useConfigStore.getState().config.autoFocusOnSelect) {
+                requestAnimationFrame(() => focusNodeRef.current(clickedNodeId));
             }
         }
     }, []);
@@ -1684,7 +1665,7 @@ function InfiniteCanvasPage() {
         setNodes((prev) => [...prev, newNode]);
         setSelectedNodeIds(new Set([id]));
         setSelectedConnectionId(null);
-        setDialogNodeId(id);
+        setDialogNodeId(null);
     }, []);
 
     const createVideoFileNode = useCallback(async (file: File, position: Position) => {
@@ -1742,7 +1723,7 @@ function InfiniteCanvasPage() {
             setSelectedNodeIds(new Set([node.id]));
             setSelectedConnectionId(null);
             setContextMenu(null);
-            setDialogNodeId(node.id);
+            setDialogNodeId(null);
             return true;
         },
         [getCanvasCenter, t],
@@ -1849,7 +1830,6 @@ function InfiniteCanvasPage() {
                 setSelectionBox(null);
                 setConnecting(null);
                 setHoveredNodeId(null);
-                setToolbarNodeId(null);
                 setDialogNodeId(null);
                 setInfoNodeId(null);
                 setCropNodeId(null);
@@ -1984,7 +1964,7 @@ function InfiniteCanvasPage() {
         setNodes((prev) => [...prev, copy]);
         setSelectedNodeIds(new Set([id]));
         setSelectedConnectionId(null);
-        setDialogNodeId(id);
+        setDialogNodeId(null);
     }, []);
 
     const handleNodePromptChange = useCallback((nodeId: string, prompt: string) => {
@@ -2031,7 +2011,7 @@ function InfiniteCanvasPage() {
                 setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: node.id, toNodeId: id }]);
                 setSelectedNodeIds(new Set([id]));
                 setSelectedConnectionId(null);
-                setDialogNodeId(id);
+                setDialogNodeId(null);
                 message.success(t("canvas.videoFrames.captured"));
             } catch {
                 message.error(t("canvas.videoFrames.failed"));
@@ -2119,7 +2099,7 @@ function InfiniteCanvasPage() {
             setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: node.id, toNodeId: configNode.id }, { id: nanoid(), fromNodeId: textNode.id, toNodeId: configNode.id }]);
             setSelectedNodeIds(new Set([configNode.id]));
             setSelectedConnectionId(null);
-            setDialogNodeId(configNode.id);
+            setDialogNodeId(null);
             setContextMenu(null);
         },
         [effectiveConfig.model, effectiveConfig.textModel, message, t],
@@ -2146,7 +2126,7 @@ function InfiniteCanvasPage() {
         setNodes((prev) => [...prev, child]);
         setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: node.id, toNodeId: childId }]);
         setSelectedNodeIds(new Set([childId]));
-        setDialogNodeId(childId);
+        setDialogNodeId(null);
         setCropNodeId(null);
     }, []);
 
@@ -2235,20 +2215,23 @@ function InfiniteCanvasPage() {
             ]);
             setSelectedNodeIds(new Set([childId]));
             setSelectedConnectionId(null);
-            setDialogNodeId(childId);
+            setDialogNodeId(null);
             if (!payload.generate) return;
             setRunningNodeId(childId);
-            const controller = startGenerationRequest(childId, node.id, childId);
+            const configId = findRetrySourceNode(node.id, nodesRef.current, connectionsRef.current)?.id;
+            const controller = startGenerationRequest(childId, configId || node.id, childId);
             try {
-                const [{ dataUrl, id: _imageId, ...studioImage }] = await executeCanvasImageGeneration(generationConfig, prompt, references, { signal: controller.signal, params: node.metadata?.engineParams });
+                const [{ dataUrl, id: _imageId, ...studioImage }] = await executeCanvasImageGeneration(generationConfig, prompt, references, { signal: controller.signal, onProgress: reportImageProgress(childId, configId), params: node.metadata?.engineParams });
                 const uploaded = await uploadImage(dataUrl, { signal: controller.signal });
                 const size = fitNodeSize(uploaded.width, uploaded.height, node.width, node.height);
-                setNodes((prev) => prev.map((item) => (item.id === childId ? { ...item, width: size.width, height: size.height, metadata: { ...item.metadata, ...imageMetadata(uploaded), ...studioImage, prompt, ...generationMetadata } } : item)));
+                setNodes((prev) => prev.map((item) => (item.id === childId ? { ...item, width: size.width, height: size.height, metadata: { ...item.metadata, progress: undefined, ...imageMetadata(uploaded), ...studioImage, prompt, ...generationMetadata } } : item)));
+                finishConfigProgress(configId);
             } catch (error) {
                 if (isGenerationCanceled(error)) return;
                 const errorDetails = error instanceof Error ? error.message : t("canvas.projectPage.maskFailed");
                 message.error(errorDetails);
-                setNodes((prev) => prev.map((item) => (item.id === childId ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails } } : item)));
+                finishConfigProgress(configId, errorDetails);
+                setNodes((prev) => prev.map((item) => (item.id === childId ? { ...item, metadata: { ...item.metadata, progress: undefined, status: NODE_STATUS_ERROR, errorDetails } } : item)));
             } finally {
                 finishGenerationRequest(childId, controller);
                 setRunningNodeId(null);
@@ -2279,7 +2262,7 @@ function InfiniteCanvasPage() {
         setNodes((prev) => [...prev, child]);
         setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: node.id, toNodeId: childId }]);
         setSelectedNodeIds(new Set([childId]));
-        setDialogNodeId(childId);
+        setDialogNodeId(null);
     }, []);
 
     const generateAngleNode = useCallback(
@@ -2313,22 +2296,25 @@ function InfiniteCanvasPage() {
             ]);
             setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: node.id, toNodeId: childId }]);
             setSelectedNodeIds(new Set([childId]));
-            setDialogNodeId(childId);
-            const controller = startGenerationRequest(childId, node.id, childId);
+            setDialogNodeId(null);
+            const configId = findRetrySourceNode(node.id, nodesRef.current, connectionsRef.current)?.id;
+            const controller = startGenerationRequest(childId, configId || node.id, childId);
             try {
                 const [{ dataUrl, id: _imageId, ...studioImage }] = await executeCanvasImageGeneration(
                     generationConfig,
                     prompt,
                     [{ id: node.id, name: `${node.title || node.id}.png`, type: node.metadata.mimeType || "image/png", dataUrl: node.metadata.content, storageKey: node.metadata.storageKey, studioAssetRelPath: node.metadata.studioAssetRelPath, studioProjectId: node.metadata.studioProjectId }],
-                    { signal: controller.signal, params: node.metadata?.engineParams },
+                    { signal: controller.signal, onProgress: reportImageProgress(childId, configId), params: node.metadata?.engineParams },
                 );
                 const uploaded = await uploadImage(dataUrl, { signal: controller.signal });
                 const size = fitNodeSize(uploaded.width, uploaded.height, imageConfig.width, imageConfig.height);
-                setNodes((prev) => prev.map((item) => (item.id === childId ? { ...item, width: size.width, height: size.height, metadata: { ...item.metadata, ...imageMetadata(uploaded), ...studioImage, prompt, ...generationMetadata, engineParams: node.metadata?.engineParams } } : item)));
+                setNodes((prev) => prev.map((item) => (item.id === childId ? { ...item, width: size.width, height: size.height, metadata: { ...item.metadata, progress: undefined, ...imageMetadata(uploaded), ...studioImage, prompt, ...generationMetadata, engineParams: node.metadata?.engineParams } } : item)));
+                finishConfigProgress(configId);
             } catch (error) {
                 if (isGenerationCanceled(error)) return;
                 const errorDetails = error instanceof Error ? error.message : t("canvas.projectPage.generationFailed");
-                setNodes((prev) => prev.map((item) => (item.id === childId ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails } } : item)));
+                finishConfigProgress(configId, errorDetails);
+                setNodes((prev) => prev.map((item) => (item.id === childId ? { ...item, metadata: { ...item.metadata, progress: undefined, status: NODE_STATUS_ERROR, errorDetails } } : item)));
             } finally {
                 finishGenerationRequest(childId, controller);
                 setRunningNodeId(null);
@@ -2520,25 +2506,13 @@ function InfiniteCanvasPage() {
             if ((event.target as HTMLElement).closest("[data-node-id]")) return;
             event.preventDefault();
             const world = screenToCanvas(event.clientX, event.clientY);
-            const selected = window.getSelection()?.toString().trim() || "";
+            const selected = captureTextSelectionFromEvent(event.target);
             setContextMenuSelectedText(selected);
             setContextMenu({ type: "canvas", x: event.clientX, y: event.clientY, worldX: world.x, worldY: world.y });
         },
         [screenToCanvas],
     );
 
-    const handleCheckForbidden = useCallback(
-        (text: string) => {
-            const matches = checkForbiddenPhrases(text, engineProfiles);
-            if (matches.length === 0) {
-                message.success("违禁词校验通过：未命中 H3/SD 禁用词");
-                return;
-            }
-            const summary = matches.map((m) => `「${m.phrase}」(${m.profileLabel})`).join("、");
-            message.warning(`命中违禁词：${summary}`, 6);
-        },
-        [engineProfiles, message],
-    );
 
     const handleArrangeStageLayout = useCallback(async () => {
         if (!studioTargetProjectId) {
@@ -2584,17 +2558,17 @@ function InfiniteCanvasPage() {
                     const fullPrompt = (builtinPanel.promptPrefix || "") + scene;
                     const context = await hydrateNodeGenerationContext(buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, fullPrompt));
                     const refs = context.referenceImages;
-                    const [image] = await executeCanvasImageGeneration({ ...generationConfig, count: "1" }, context.prompt, refs, { signal: controller.signal, params: sourceNode.metadata?.engineParams });
+                    const [image] = await executeCanvasImageGeneration({ ...generationConfig, count: "1" }, context.prompt, refs, { signal: controller.signal, onProgress: reportImageProgress(nodeId), params: sourceNode.metadata?.engineParams });
                     const uploaded = await uploadImage(image.dataUrl, { signal: controller.signal });
                     setNodes((prev) =>
-                        prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, ...imageMetadata(uploaded), studioAssetRelPath: image.studioAssetRelPath, studioProjectId: image.studioProjectId, prompt: scene, model: generationConfig.model, status: NODE_STATUS_SUCCESS, errorDetails: undefined } } : node)),
+                        prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, progress: undefined, ...imageMetadata(uploaded), studioAssetRelPath: image.studioAssetRelPath, studioProjectId: image.studioProjectId, prompt: scene, model: generationConfig.model, status: NODE_STATUS_SUCCESS, errorDetails: undefined } } : node)),
                     );
                     setDialogNodeId(null);
                 } catch (error) {
                     if (!isGenerationCanceled(error)) {
                         const errorDetails = error instanceof Error ? error.message : t("canvas.projectPage.generationFailed");
                         message.error(errorDetails);
-                        setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_ERROR, errorDetails } } : node)));
+                        setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, progress: undefined, status: NODE_STATUS_ERROR, errorDetails } } : node)));
                     }
                 } finally {
                     finishGenerationRequest(nodeId, controller);
@@ -2701,7 +2675,6 @@ function InfiniteCanvasPage() {
                     if (!reuseImageNode) setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: nodeId, toNodeId: rootId }]);
                     setSelectedNodeIds(new Set([nodeId]));
                     setSelectedConnectionId(null);
-                    setDialogNodeId(nodeId);
 
                     const controller = rootId === nodeId ? runController : startGenerationRequest(rootId, nodeId, nodeId, runController);
                     let hasSuccess = false;
@@ -2710,7 +2683,7 @@ function InfiniteCanvasPage() {
                     const projectId = useCanvasStore.getState().studioProjectId || useStudioStore.getState().activeProjectId;
                     const generateImage = async (imageId: string) => {
                         try {
-                            const [image] = await executeCanvasImageGeneration({ ...generationConfig, count: "1" }, effectivePrompt, referenceImages, { signal: controller.signal, params: generationMetadata.engineParams, projectId });
+                            const [image] = await executeCanvasImageGeneration({ ...generationConfig, count: "1" }, effectivePrompt, referenceImages, { signal: controller.signal, onProgress: reportImageProgress(rootId, nodeId, imageId), params: generationMetadata.engineParams, projectId });
                             const uploaded = await uploadImage(image.dataUrl, { signal: controller.signal });
                             const imageSize = fitNodeSize(uploaded.width, uploaded.height, imageConfig.width, imageConfig.height);
                             const item: CanvasNodeImage = { id: imageId, status: NODE_STATUS_SUCCESS, content: uploaded.url, storageKey: uploaded.storageKey, naturalWidth: uploaded.width, naturalHeight: uploaded.height, bytes: uploaded.bytes, mimeType: uploaded.mimeType, studioAssetRelPath: image.studioAssetRelPath, studioProjectId: image.studioProjectId };
@@ -2741,14 +2714,13 @@ function InfiniteCanvasPage() {
                                 }),
                             );
                             hasSuccess = true;
-                            if (isConfigNode) setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS, errorDetails: undefined } } : node)));
                             return true;
                         } catch (error) {
                             if (isGenerationCanceled(error)) return false;
                             const errorDetails = error instanceof Error ? error.message : t("canvas.projectPage.generationFailed");
                             if (!firstError) firstError = errorDetails;
                             hasFailure = true;
-                            setNodes((prev) => prev.map((node) => (node.id === rootId ? { ...node, metadata: { ...node.metadata, images: node.metadata?.images?.map((image) => (image.id === imageId ? { ...image, status: NODE_STATUS_ERROR, errorDetails } : image)) } } : node)));
+                            setNodes((prev) => prev.map((node) => (node.id === rootId ? { ...node, metadata: { ...node.metadata, images: node.metadata?.images?.map((image) => (image.id === imageId ? { ...image, progress: undefined, status: NODE_STATUS_ERROR, errorDetails } : image)) } } : node)));
                         }
                         return false;
                     };
@@ -2771,9 +2743,9 @@ function InfiniteCanvasPage() {
                     setNodes((prev) =>
                         prev.map((node) =>
                             node.id === nodeId && isConfigNode
-                                ? { ...node, metadata: { ...node.metadata, status: hasSuccess ? NODE_STATUS_SUCCESS : NODE_STATUS_ERROR, errorDetails: hasSuccess ? undefined : t("canvas.projectPage.generationFailed") } }
+                                ? { ...node, metadata: { ...node.metadata, progress: undefined, status: hasFailure ? NODE_STATUS_ERROR : NODE_STATUS_SUCCESS, errorDetails: firstError || undefined } }
                                 : node.id === rootId
-                                  ? { ...node, metadata: { ...node.metadata, status: hasSuccess ? NODE_STATUS_SUCCESS : NODE_STATUS_ERROR, errorDetails: hasSuccess ? undefined : t("canvas.projectPage.allFailed") } }
+                                  ? { ...node, metadata: { ...node.metadata, progress: undefined, status: hasSuccess ? NODE_STATUS_SUCCESS : NODE_STATUS_ERROR, errorDetails: hasSuccess ? undefined : firstError } }
                                     : node,
                         ),
                     );
@@ -2898,7 +2870,6 @@ function InfiniteCanvasPage() {
                 if (!reuseTextNode) setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: nodeId, toNodeId: rootId }]);
                 setSelectedNodeIds(new Set([nodeId]));
                 setSelectedConnectionId(null);
-                setDialogNodeId(nodeId);
 
                 const controller = rootId === nodeId ? runController : startGenerationRequest(rootId, nodeId, nodeId, runController);
                 const results = await Promise.all(
@@ -3046,7 +3017,7 @@ function InfiniteCanvasPage() {
                 hasSavedImageMetadata && savedImageMetadata ? await resolveMetadataReferences(savedImageMetadata) : useReferenceImages ? (context?.referenceImages.length ? context.referenceImages : sourceNodeReferenceImages(sourceNode)) : [];
             if (useReferenceImages && !retryReferenceImages) {
                 message.error(t("canvas.projectPage.referenceMissing"));
-                setNodes((prev) => prev.map((item) => (item.id === node.id ? { ...item, metadata: { ...item.metadata, status: item.metadata?.content ? NODE_STATUS_SUCCESS : NODE_STATUS_ERROR, errorDetails: item.metadata?.content ? undefined : t("canvas.projectPage.referenceMissing"), images: item.metadata?.images?.map((image) => (image.id === imageId ? { ...image, status: NODE_STATUS_ERROR, errorDetails: t("canvas.projectPage.referenceMissing") } : image)) } } : item)));
+                setNodes((prev) => prev.map((item) => (item.id === node.id ? { ...item, metadata: { ...item.metadata, status: item.metadata?.content ? NODE_STATUS_SUCCESS : NODE_STATUS_ERROR, errorDetails: item.metadata?.content ? undefined : t("canvas.projectPage.referenceMissing"), images: item.metadata?.images?.map((image) => (image.id === imageId ? { ...image, progress: undefined, status: NODE_STATUS_ERROR, errorDetails: t("canvas.projectPage.referenceMissing") } : image)) } } : item)));
                 return;
             }
             const retryImages = retryReferenceImages || [];
@@ -3089,7 +3060,7 @@ function InfiniteCanvasPage() {
                 }
 
                 const [image] = await executeCanvasImageGeneration(generationConfig, prompt, useReferenceImages ? retryImages : [], {
-                    signal: controller.signal, params: savedImageMetadata?.engineParams ?? sourceNode.metadata?.engineParams,
+                    signal: controller.signal, onProgress: reportImageProgress(node.id, sourceNode.id, imageId || node.metadata?.primaryImageId), params: savedImageMetadata?.engineParams ?? sourceNode.metadata?.engineParams,
                 });
                 const uploadedImage = await uploadImage(image.dataUrl, { signal: controller.signal });
                 const imageConfig = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
@@ -3118,6 +3089,8 @@ function InfiniteCanvasPage() {
                     : buildImageGenerationMetadata(useReferenceImages ? "edit" : "generation", generationConfig, 1, retryImages);
                 setNodes((prev) =>
                     prev.map((item) => {
+                        if (item.id === sourceNode.id && item.type === CanvasNodeType.Config)
+                            return { ...item, metadata: { ...item.metadata, progress: undefined, status: NODE_STATUS_SUCCESS, errorDetails: undefined } };
                         if (item.id !== node.id) return item;
                         const makePrimary = !imageId || imageId === item.metadata?.primaryImageId || !item.metadata?.content;
                         const edge = imageId ? Math.max(item.width, item.height) : 0;
@@ -3128,6 +3101,7 @@ function InfiniteCanvasPage() {
                             ...(makePrimary ? { width: imageSize.width, height: imageSize.height, ...(imageId ? { position: { x: item.position.x + item.width / 2 - imageSize.width / 2, y: item.position.y + item.height / 2 - imageSize.height / 2 } } : {}) } : {}),
                             metadata: {
                                 ...item.metadata,
+                                progress: undefined,
                                 ...(makePrimary ? { ...imageMetadata(uploadedImage), studioAssetRelPath: image.studioAssetRelPath, studioProjectId: image.studioProjectId } : { status: NODE_STATUS_SUCCESS }),
                                 images: item.metadata?.images?.map((current) => (current.id === retryImage.id ? retryImage : current)),
                                 primaryImageId: makePrimary ? retryImage.id : item.metadata?.primaryImageId,
@@ -3148,13 +3122,15 @@ function InfiniteCanvasPage() {
                                   ...item,
                                   metadata: {
                                       ...item.metadata,
+                                      progress: undefined,
                                       status: item.metadata?.content ? NODE_STATUS_SUCCESS : NODE_STATUS_ERROR,
                                       errorDetails: item.metadata?.content ? undefined : errorDetails,
-                                      images: item.metadata?.images?.map((image) => (image.id === imageId ? { ...image, status: NODE_STATUS_ERROR, errorDetails } : image)),
+                                      images: item.metadata?.images?.map((image) => (image.id === imageId ? { ...image, progress: undefined, status: NODE_STATUS_ERROR, errorDetails } : image)),
                                       ...(isVideoTaskFailed(error) && item.type === CanvasNodeType.Video ? { videoTaskId: undefined } : {}),
                                   },
                               }
-                            : item,
+                            : item.id === sourceNode.id && item.type === CanvasNodeType.Config
+                              ? { ...item, metadata: { ...item.metadata, progress: undefined, status: NODE_STATUS_ERROR, errorDetails } } : item,
                     ),
                 );
             } finally {
@@ -3211,7 +3187,7 @@ function InfiniteCanvasPage() {
             setConnections(nextConnections);
             setSelectedNodeIds(new Set([configNode.id]));
             setSelectedConnectionId(null);
-            setDialogNodeId(configNode.id);
+            setDialogNodeId(null);
         },
         [effectiveConfig.canvasImageCount, effectiveConfig.count, effectiveConfig.imageModel, effectiveConfig.model, effectiveConfig.size, message, t],
     );
@@ -3237,7 +3213,7 @@ function InfiniteCanvasPage() {
             setNodes((prev) => [...prev, node]);
             setSelectedNodeIds(new Set([id]));
             setSelectedConnectionId(null);
-            setDialogNodeId(id);
+            setDialogNodeId(null);
         },
         [screenToCanvas, size.height, size.width],
     );
@@ -3552,7 +3528,7 @@ function InfiniteCanvasPage() {
         if (event.shiftKey) return;
         event.preventDefault();
         event.stopPropagation();
-        const selected = window.getSelection()?.toString().trim() || "";
+        const selected = captureTextSelectionFromEvent(event.target);
         setContextMenuSelectedText(selected);
         setSelectedNodeIds((current) => (current.has(nodeId) ? current : new Set([nodeId])));
         setSelectedConnectionId(null);
@@ -3560,10 +3536,10 @@ function InfiniteCanvasPage() {
     }, []);
 
     const renderNodePanel = useCallback(
-        (panelNode: CanvasNodeData) =>
-            getNodeDefinition(panelNode.type)?.Panel ? (
-                renderPluginPanel(panelNode)
-            ) : panelNode.type === CanvasNodeType.Config ? (
+        (panelNode: CanvasNodeData) => {
+            const definition = getNodeDefinition(panelNode.type);
+            if (definition?.Panel) return renderPluginPanel(panelNode);
+            if (panelNode.type === CanvasNodeType.Config) return (
                 <CanvasConfigComposer
                     nodeId={panelNode.id}
                     nodes={nodes}
@@ -3575,7 +3551,42 @@ function InfiniteCanvasPage() {
                     onDisconnectReference={disconnectNodeReference}
                     onStartReferenceSelection={startNodeReferenceSelection}
                 />
-            ) : (
+            );
+            const isVideoPanel = panelNode.type === CanvasNodeType.Video || definition?.useBuiltinPanel?.mode === "video";
+            if (isVideoPanel && studioTargetProjectId) return (
+                <CanvasVideoCardPopover
+                    onClose={() => setDialogNodeId(null)}
+                    cardId={panelNode.metadata?.studioCardId}
+                    projectId={panelNode.metadata?.studioProjectId || studioTargetProjectId}
+                    nodeId={panelNode.id}
+                    initialPrompt={panelNode.metadata?.prompt || ""}
+                    onCardLinked={(card) =>
+                        handleConfigNodeChange(panelNode.id, {
+                            studioCardId: card.id,
+                            studioProjectId: card.projectId,
+                            prompt: card.promptPrimary,
+                            promptZhNote: card.promptZhNote,
+                            model: card.profileId,
+                        })
+                    }
+                    onCandidateAdopted={(card, candidate) => {
+                        if (candidate.outputRelPath) {
+                            handleConfigNodeChange(panelNode.id, {
+                                content: projectFileUrl(card.projectId, candidate.outputRelPath),
+                                studioAssetRelPath: candidate.outputRelPath,
+                                status: "success",
+                                studioCardId: card.id,
+                                studioProjectId: card.projectId,
+                                prompt: card.promptPrimary,
+                                promptZhNote: card.promptZhNote,
+                            });
+                        }
+                    }}
+                />
+            );
+            const editingImage = panelNode.type === CanvasNodeType.Image && !panelNode.metadata?.content?.trim();
+            if (!isVideoPanel && !editingImage && !definition?.useBuiltinPanel) return null;
+            return (
                 <CanvasNodePromptPanel
                     node={panelNode}
                     nodes={nodes}
@@ -3588,14 +3599,11 @@ function InfiniteCanvasPage() {
                     onStop={confirmStopGeneration}
                     onDisconnectReference={disconnectNodeReference}
                     onStartReferenceSelection={startNodeReferenceSelection}
-                    modeOverride={getNodeDefinition(panelNode.type)?.useBuiltinPanel?.mode}
-                    onImageSettingsOpenChange={(open) => {
-                        setNodeImageSettingsOpen(open);
-                        if (open) setToolbarNodeId(null);
-                    }}
+                    modeOverride={definition?.useBuiltinPanel?.mode}
                 />
-            ),
-        [configInputsById, confirmStopGeneration, connectedNodesByNodeId, disconnectNodeReference, handleConfigNodeChange, handleGenerateNode, handleNodePromptChange, mentionReferencesByNodeId, nodes, renderPluginPanel, runningNodeId, startNodeReferenceSelection],
+            );
+        },
+        [studioTargetProjectId, configInputsById, confirmStopGeneration, connectedNodesByNodeId, disconnectNodeReference, handleConfigNodeChange, handleGenerateNode, handleNodePromptChange, mentionReferencesByNodeId, nodes, renderPluginPanel, runningNodeId, startNodeReferenceSelection],
     );
 
     const renderNodeContentPanel = useCallback(
@@ -3641,7 +3649,7 @@ function InfiniteCanvasPage() {
     return (
         <main className="flex h-full min-h-0 overflow-hidden" style={{ background: theme.canvas.background, color: theme.node.text }}>
             <CanvasSidePanel nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={focusNode} onPreviewNode={setPreviewNodeId} onHoverNode={setHoverPreviewNodeId} onInsertAsset={handleAssetInsert} />
-            <section className="relative min-w-0 flex-1 overflow-hidden">
+            <section data-annotation-canvas={projectId} className="relative min-w-0 flex-1 overflow-hidden">
                 <CanvasTopBar
                     canvasId={projectId}
                     title={currentProject?.title || t("canvas.projectPage.untitledCanvas")}
@@ -3705,7 +3713,7 @@ function InfiniteCanvasPage() {
                                     if (event.shiftKey) return;
                                     event.preventDefault();
                                     event.stopPropagation();
-                                    setContextMenuSelectedText("");
+                                    setContextMenuSelectedText(null);
                                     setSelectedConnectionId(connection.id);
                                     setSelectedNodeIds(new Set());
                                     setContextMenu({ type: "connection", x: event.clientX, y: event.clientY, connectionId: connection.id });
@@ -3734,6 +3742,7 @@ function InfiniteCanvasPage() {
                             mentionReferences={mentionReferencesByNodeId.get(node.id) || EMPTY_REFERENCES}
                             pluginHost={pluginHost}
                             registryVersion={nodeRegistryVersion}
+                            onOpenPanel={setDialogNodeId}
                             renderPanel={renderNodePanel}
                             renderNodeContent={renderNodeContentPanel}
                             onMouseDown={handleNodeMouseDown}
@@ -3828,34 +3837,6 @@ function InfiniteCanvasPage() {
                     </div>
                 </div>
 
-                <CanvasNodeHoverToolbar
-                    node={isNodeDragging || isNodeResizing || nodeImageSettingsOpen || Boolean(referencePickerNodeId) || expandedBatchNodeIds.has(toolbarNode?.id || "") ? null : toolbarNode}
-                    viewport={viewport}
-                    extraTools={toolbarNode ? buildNodeToolbarItems(toolbarNode) : undefined}
-                    onKeep={keepNodeToolbar}
-                    onLeave={hideNodeToolbar}
-                    onInfo={(node) => setInfoNodeId(node.id)}
-                    onDecreaseFont={(node) => handleFontSizeChange(node.id, Math.max(10, (node.metadata?.fontSize || 14) - 2))}
-                    onIncreaseFont={(node) => handleFontSizeChange(node.id, Math.min(32, (node.metadata?.fontSize || 14) + 2))}
-                    onToggleDialog={(node) => setDialogNodeId((current) => (current === node.id ? null : node.id))}
-                    onGenerateImage={generateImageFromTextNode}
-                    onUpload={(node) => handleUploadRequest(node.id)}
-                    onDownload={downloadNodeImage}
-                    onSaveAsset={(node) => void saveNodeAsset(node)}
-                    onMaskEdit={(node) => setMaskEditNodeId(node.id)}
-                    onCrop={(node) => setCropNodeId(node.id)}
-                    onSplit={(node) => setSplitNodeId(node.id)}
-                    onUpscale={(node) => setUpscaleNodeId(node.id)}
-                    onSuperResolve={(node) => setSuperResolveNodeId(node.id)}
-                    onAngle={(node) => setAngleNodeId(node.id)}
-                    onViewImage={handleNodeViewImage}
-                    onReversePrompt={createImageReversePromptNodes}
-                    onRetry={(node) => void handleRetryNode(node)}
-                    onToggleFreeResize={(node) => toggleNodeFreeResize(node.id)}
-                    onDelete={(node) => deleteNodes(new Set([node.id]))}
-                    onUngroup={(node) => ungroupSelection(new Set([node.id]))}
-                />
-
                 {hasMultipleSelectedNodes && !selectionBox ? (
                     <CanvasSelectionToolbar
                         nodes={selectedNodes}
@@ -3899,12 +3880,32 @@ function InfiniteCanvasPage() {
 
                 {contextMenu ? (
                     <WorkbenchContextMenu
+                        dialogOpen={contextMenuNode?.id === dialogNodeId}
+                        extraTools={contextMenuNode ? buildNodeToolbarItems(contextMenuNode) : []}
+                        onInfo={(node) => setInfoNodeId(node.id)}
+                        onDecreaseFont={(node) => handleFontSizeChange(node.id, Math.max(10, (node.metadata?.fontSize || 14) - 2))}
+                        onIncreaseFont={(node) => handleFontSizeChange(node.id, Math.min(32, (node.metadata?.fontSize || 14) + 2))}
+                        onToggleDialog={(node) => setDialogNodeId((current) => (current === node.id ? null : node.id))}
+                        onGenerateImage={generateImageFromTextNode}
+                        onUpload={(node) => handleUploadRequest(node.id)}
+                        onDownload={downloadNodeImage}
+                        onSaveAsset={(node) => void saveNodeAsset(node)}
+                        onMaskEdit={(node) => setMaskEditNodeId(node.id)}
+                        onCrop={(node) => setCropNodeId(node.id)}
+                        onSplit={(node) => setSplitNodeId(node.id)}
+                        onUpscale={(node) => setUpscaleNodeId(node.id)}
+                        onSuperResolve={(node) => setSuperResolveNodeId(node.id)}
+                        onAngle={(node) => setAngleNodeId(node.id)}
+                        onViewImage={handleNodeViewImage}
+                        onReversePrompt={createImageReversePromptNodes}
+                        onRetry={(node) => void handleRetryNode(node)}
+                        onToggleFreeResize={(node) => toggleNodeFreeResize(node.id)}
                         menu={contextMenu}
                         projectId={studioTargetProjectId}
                         studioRoot={studioRoot}
                         canvasId={projectId}
                         targetNode={contextMenuNode}
-                        selectedText={contextMenuSelectedText}
+                        selection={contextMenuSelectedText}
                         canCaptureVideoFrame={contextMenuNode?.type === CanvasNodeType.Video && Boolean(contextMenuNode.metadata?.content)}
                         canGroup={contextMenu.type === "node" && canGroupSelection}
                         canUngroup={contextMenu.type === "node" && canUngroupSelection}
@@ -3928,8 +3929,8 @@ function InfiniteCanvasPage() {
                             }
                             setContextMenu(null);
                         }}
-                        onOpenQuickAnnotate={(anchor, x, y, mode) =>
-                            setQuickAnnotate({ open: true, x, y, anchor, mode })
+                        onOpenQuickAnnotate={(anchor, x, y) =>
+                            setQuickAnnotate({ open: true, x, y, anchor })
                         }
                         onOpenRegionAnnotate={(imageSrc, baseAnchor, mode) =>
                             setRegionAnnotate({ open: true, imageSrc, baseAnchor, mode })
@@ -3937,7 +3938,6 @@ function InfiniteCanvasPage() {
                         onTranslateText={(text, x, y, nodeId) =>
                             setTranslateState({ open: true, x, y, text, replaceNodeId: nodeId })
                         }
-                        onCheckForbidden={handleCheckForbidden}
                         onArrangeStageLayout={() => void handleArrangeStageLayout()}
                     />
                 ) : null}
@@ -3951,7 +3951,6 @@ function InfiniteCanvasPage() {
                             projectId={studioTargetProjectId}
                             canvasId={projectId}
                             anchor={quickAnnotate.anchor}
-                            initialMode={quickAnnotate.mode}
                             onClose={() => setQuickAnnotate((s) => ({ ...s, open: false }))}
                         />
                         <ImageRegionAnnotator

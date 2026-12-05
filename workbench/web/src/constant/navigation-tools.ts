@@ -24,6 +24,7 @@ export const primaryNavigationTools = [
 ] as const;
 
 export const secondaryNavigationTools = [
+    { slug: "workflows", icon: Settings2 },
     {
         slug: "shots",
         icon: Clapperboard,

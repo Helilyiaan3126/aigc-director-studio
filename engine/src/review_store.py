@@ -117,6 +117,8 @@ def create_job(batch: dict[str, Any]) -> dict[str, Any]:
             "created_at": now_iso(),
             "updated_at": now_iso(),
             "current_shot": None,
+            "compute_target": batch["shots"][0].get("compute_target", "auto") if batch["shots"] else "auto",
+            "lane": None,
             "completed_shots": 0,
             "total_shots": batch["shot_count"],
             "results": [],

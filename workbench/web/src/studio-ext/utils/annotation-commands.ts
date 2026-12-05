@@ -1,4 +1,12 @@
-import type { AnnotationAnchor } from "../types";
+import type { AnnotationAnchor, AnnotationStatus } from "../types";
+
+export function isAnnotationDone(status: AnnotationStatus): boolean {
+    return status === "resolved" || status === "awaiting_review";
+}
+
+export function isAnnotationOpen(status: AnnotationStatus): boolean {
+    return !isAnnotationDone(status);
+}
 
 export function buildAnnotationDispatchCommand(ids: string[]): string {
     const cleanIds: string[] = [];

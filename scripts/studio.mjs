@@ -10,10 +10,14 @@ import {parseArgs} from 'node:util';
 import {repo,local,template,env,win,userRoot,run,python,inspectPython,maskRemoteHost,archive} from './shared.mjs';
 
 const [command,...args]=process.argv.slice(2);
-const options=Object.fromEntries(['demo-zip','zip','primary','backup','token','autodl-token','autodl-primary','autodl-backup','idle-minutes','delay-ms','url'].map(k=>[k,{type:'string'}]));
+if(command==='branch') {
+  const {runCli}=await import('./branch-launcher.mjs');
+  process.exit(await runCli(args));
+}
+const options=Object.fromEntries(['demo-zip','zip','primary','backup','token','autodl-token','autodl-primary','autodl-backup','idle-minutes','concurrency','preferred-slot','edition','local-gpu','local-video','local-image','delay-ms','url','target'].map(k=>[k,{type:'string'}]));
 for(const k of ['skip-demo','force-stop','restart','help','all','json']) options[k]={type:'boolean'};
-const {values:v}=parseArgs({args,options});
-const usage='studio.mjs doctor | setup [--demo-zip PATH | --skip-demo] | start | stop | status | health | check-workflow [profile|api.json ...] [--all] [--json] | update [--force-stop] [--restart] [--delay-ms MS] | download-demo [--zip PATH] | set-remote [--autodl-token TOK --autodl-primary UUID] [--autodl-backup UUID] [--idle-minutes N] [--primary URL] [--backup URL] [--token TOKEN]';
+const {values:v}=parseArgs({args,options,allowPositionals:command==='check-workflow'});
+const usage='studio.mjs branch <list|create|start|stop|shortcut|remove> | doctor | setup [--demo-zip PATH | --skip-demo] | start | stop | status | health | check-workflow [profile|api.json ...] [--target local:video|local:image|cloud:primary|cloud:backup] [--all] [--json] | release-check | update [--force-stop] [--restart] [--delay-ms MS] | download-demo [--zip PATH] | set-remote [--edition pro|friend] [--local-gpu on|off] [--local-video URL] [--local-image URL] [--autodl-token TOK --autodl-primary UUID] [--autodl-backup UUID] [--concurrency failover|parallel] [--preferred-slot primary|backup] [--idle-minutes N] [--primary URL] [--backup URL] [--token TOKEN]';
 const p=(...a)=>path.join(repo,...a);
 const runtime=p('.studio-runtime.json');
 const updateStatusPath=p('.studio-logs','update-status.json');
@@ -115,8 +119,29 @@ async function probeJson(url,headers={}) {
     return {ok:true,data:await res.json().catch(()=>null)};
   } catch {return {ok:false,data:null};}
 }
+function resolveEdition() {
+  return (env.STUDIO_EDITION||'friend').trim().toLowerCase()==='pro'?'pro':'friend';
+}
+function resolveLocalGpuEnabled() {
+  const raw=(env.FEATURE_LOCAL_GPU||'').trim().toLowerCase();
+  if(['1','true','yes','on'].includes(raw)) return true;
+  if(['0','false','no','off'].includes(raw)) return false;
+  return resolveEdition()==='pro';
+}
+function localComfyEndpoints() {
+  const on=resolveLocalGpuEnabled();
+  if(!on) return {video:'',image:''};
+  const video=(env.LOCAL_COMFY_VIDEO_URL||'http://127.0.0.1:8188').trim().replace(/\/$/,'');
+  const image=(env.LOCAL_COMFY_IMAGE_URL||'http://127.0.0.1:8189').trim().replace(/\/$/,'');
+  return {video,image};
+}
 async function status() {
+  const edition=resolveEdition();
+  console.log('edition', edition==='pro'?'超测服 (pro · 本机+云端全量工作流)':'好友发布版 (friend)');
   const checks=endpoints.map((url,i)=>[services[i],url,{}]);
+  const localComfy=localComfyEndpoints();
+  if(localComfy.video) checks.push(['LOCAL_VIDEO', localComfy.video+'/system_stats', {}]);
+  if(localComfy.image) checks.push(['LOCAL_IMAGE', localComfy.image+'/system_stats', {}]);
   for(const slot of ['PRIMARY','BACKUP']) {
     const url=env['REMOTE_COMFY_'+slot+'_URL'];
     const key=env.REMOTE_COMFY_AUTH_HEADER||'Authorization';
@@ -138,11 +163,18 @@ async function status() {
   const hasAutodl=hasAutodlEnv || Boolean(cloudPower?.configured);
   if(hasAutodl) {
     const phase=cloudPower?.phase;
+    const mode=(cloudPower?.concurrencyMode||env.AUTODL_CONCURRENCY_MODE||'failover').toLowerCase()==='parallel'?'双机并发':'主备容灾';
     const label=phase==='ready'?'已开机就绪':(phase==='waking'||phase==='waiting_comfy')?'开机中':phase==='error'?'开机异常':'待机中（发片自动开机 · 空闲自动停表）';
-    console.log('autodl_power', label);
+    console.log('autodl_power', label+' · '+mode);
+    if(Array.isArray(cloudPower?.slots) && cloudPower.slots.length) {
+      for(const s of cloudPower.slots) {
+        console.log('  slot:'+s.slot, (s.phase||'idle')+(s.maskedInstance?' ('+s.maskedInstance+')':''));
+      }
+    }
   }
   if(command==='health') {
     const failed=results.some(([label,ok])=>{
+      if(label==='LOCAL_VIDEO' || label==='LOCAL_IMAGE') return false;
       if(hasAutodl && (label==='PRIMARY' || label==='BACKUP')) return false;
       return ok===false;
     });
@@ -154,11 +186,16 @@ function git(...args) {
   if(r.status!==0) throw Error('git '+args[0]+' 失败');
   return r.stdout.trim();
 }
+function currentBranch() {
+  const r=spawnSync('git',['symbolic-ref','--short','HEAD'],{cwd:repo,encoding:'utf8',windowsHide:true});
+  return (r.status===0 && r.stdout.trim()) ? r.stdout.trim() : 'main';
+}
 function versionCheck() {
-  execFile('git',['ls-remote','origin','refs/heads/main'],{cwd:repo,timeout:2900,windowsHide:true,env:{...env,GIT_TERMINAL_PROMPT:'0'}},(err,out)=>{
+  const branch=currentBranch();
+  execFile('git',['ls-remote','origin','refs/heads/'+branch],{cwd:repo,timeout:2900,windowsHide:true,env:{...env,GIT_TERMINAL_PROMPT:'0'}},(err,out)=>{
     if(!err && out.trim()) {
       const head=spawnSync('git',['rev-parse','HEAD'],{cwd:repo,encoding:'utf8'}).stdout?.trim();
-      if(head && head!==out.split(/\s/)[0]) console.log('发现工作台新版本，可在网页顶部点击「一键更新并重启」或运行 node scripts/studio.mjs update --force-stop --restart');
+      if(head && head!==out.split(/\s/)[0]) console.log('发现工作台新版本（分支 '+branch+'），可在网页顶部点击「一键更新并重启」或运行 node scripts/studio.mjs update --force-stop --restart');
     }
   });
 }
@@ -254,10 +291,43 @@ function maskId(id) {
   return raw.length>8?raw.slice(0,8)+'***':'***';
 }
 function setRemote() {
-  if(!v.primary && !v['autodl-token'] && !v['autodl-primary']) {
-    throw Error('需要提供 AutoDL 自动开机参数（--autodl-token 与 --autodl-primary）或静态地址（--primary URL）');
+  if(!v.primary && !v['autodl-token'] && !v['autodl-primary'] && !v['autodl-backup'] && !v.edition && !v['local-gpu'] && !v['local-video'] && !v['local-image'] && !v.concurrency && !v['preferred-slot'] && !v['idle-minutes']) {
+    throw Error('需要提供至少一项配置参数（如 --edition pro、--local-gpu on|off、--concurrency parallel、--autodl-token/--autodl-primary 或 --primary URL）');
   }
   const changes={};
+  if(v.edition!==undefined) {
+    const ed=v.edition.trim().toLowerCase();
+    if(!['pro','friend'].includes(ed)) throw Error('无效的 --edition（仅支持 pro 或 friend）');
+    changes.STUDIO_EDITION=ed;
+  }
+  if(v['local-gpu']!==undefined) {
+    const lg=v['local-gpu'].trim().toLowerCase();
+    if(['1','true','yes','on'].includes(lg)) changes.FEATURE_LOCAL_GPU='true';
+    else if(['0','false','no','off'].includes(lg)) changes.FEATURE_LOCAL_GPU='false';
+    else throw Error('无效的 --local-gpu（仅支持 on 或 off）');
+  }
+  for(const [envKey,raw] of [['LOCAL_COMFY_VIDEO_URL',v['local-video']],['LOCAL_COMFY_IMAGE_URL',v['local-image']]]) {
+    if(raw===undefined) continue;
+    const clean=raw.trim();
+    if(clean) {
+      let u;
+      try{u=new URL(clean);}catch{throw Error('无效本机 ComfyUI URL');}
+      if(!['https:','http:'].includes(u.protocol)||u.username||u.password||u.search||u.hash||/\s/.test(clean)) throw Error('需要 HTTP(S) 服务根地址');
+      changes[envKey]=clean.replace(/\/$/,'');
+    } else {
+      changes[envKey]='';
+    }
+  }
+  if(v.concurrency!==undefined) {
+    const cm=v.concurrency.trim().toLowerCase();
+    if(!['failover','parallel'].includes(cm)) throw Error('无效的 --concurrency（仅支持 failover 或 parallel）');
+    changes.AUTODL_CONCURRENCY_MODE=cm;
+  }
+  if(v['preferred-slot']!==undefined) {
+    const ps=v['preferred-slot'].trim().toLowerCase();
+    if(!/^[a-z0-9_-]{2,32}$/.test(ps)) throw Error('无效的 --preferred-slot（如 primary 或 backup）');
+    changes.AUTODL_PREFERRED_SLOT=ps;
+  }
   for(const [slot,url] of [['PRIMARY',v.primary],['BACKUP',v.backup]]) {
     if(url===undefined) continue;
     let u;
@@ -362,15 +432,29 @@ async function doctor() {
     else line('[提示]','Codex 生图','未安装（完全可选，不影响使用；生图将自动改走云端 H3 Image）');
   }
 
-  // 8. Cloud Auto-Wake (AutoDL Pro API) & Static Remote ComfyUI (.env.local)
+  // 8. Edition & Local ComfyUI (Pro mode)
+  const edition=resolveEdition();
+  line('[通过]','当前模式',edition==='pro'?'超测服 Pro（本机+云端混跑 · 全量工作流 · 可视化工作流管理）':'好友发布版 Friend（精简云端工作流）');
+  const localComfy=localComfyEndpoints();
+  if(localComfy.video || localComfy.image) {
+    const localChecks=await Promise.all([
+      localComfy.video ? probe(localComfy.video+'/system_stats').then(ok=>'视频('+localComfy.video+') '+(ok?'在线':'离线')) : Promise.resolve(null),
+      localComfy.image ? probe(localComfy.image+'/system_stats').then(ok=>'生图('+localComfy.image+') '+(ok?'在线':'离线')) : Promise.resolve(null),
+    ]);
+    line('[通过]','本机 ComfyUI',localChecks.filter(Boolean).join(' | '));
+  }
+
+  // 9. Cloud Auto-Wake (AutoDL Pro API) & Static Remote ComfyUI (.env.local)
   const autodlToken=(env.AUTODL_TOKEN||'').trim();
   const autodlPrimary=(env.AUTODL_PRIMARY_INSTANCE_UUID||'').trim();
   const autodlBackup=(env.AUTODL_BACKUP_INSTANCE_UUID||'').trim();
   const hasAutodl=Boolean(autodlToken && (autodlPrimary || autodlBackup));
   if(hasAutodl) {
     const idleMin=(env.AUTODL_IDLE_SHUTDOWN_MINUTES||'20').trim()||'20';
+    const concMode=(env.AUTODL_CONCURRENCY_MODE||'failover').trim().toLowerCase()==='parallel'?'双机并发':'主备容灾';
+    const prefSlot=(env.AUTODL_PREFERRED_SLOT||'primary').trim();
     const slotsDesc=[autodlPrimary?'主实例 '+maskId(autodlPrimary):'',autodlBackup?'备实例 '+maskId(autodlBackup):''].filter(Boolean).join(' / ');
-    line('[通过]','云端自动开机','已配置 AutoDL Pro ('+slotsDesc+'，报错保机 · 空闲 '+idleMin+' 分钟自动停表)');
+    line('[通过]','云端自动开机','已配置 AutoDL Pro ('+slotsDesc+'，'+concMode+' · 优先 '+prefSlot+' · 报错保机 · 空闲 '+idleMin+' 分钟自动停表)');
   }
   const remoteSlots=[['PRIMARY','主槽'],['BACKUP','备槽']].map(([slot,name])=>[name,(env['REMOTE_COMFY_'+slot+'_URL']||'').trim()]);
   const configuredSlots=remoteSlots.filter(([,u])=>Boolean(u));
@@ -402,10 +486,54 @@ function checkWorkflow() {
   if(r.error) throw r.error;
   process.exitCode=r.status??1;
 }
+function releaseCheck() {
+  let hasIssue=false;
+  const branch=currentBranch();
+  console.log('=== 好友发布版发版前体检 ===');
+  console.log('当前分支：'+branch);
+  const trackedEnv=spawnSync('git',['ls-files','--','.env.local'],{cwd:repo,encoding:'utf8',windowsHide:true}).stdout?.trim();
+  if(trackedEnv) { hasIssue=true; console.log('[拦截] .env.local 已被 Git 跟踪，严禁推送！'); }
+  else console.log('[通过] 敏感配置 .env.local 未被 Git 跟踪');
+
+  const profilesDir=p('engine','profiles');
+  const files=fs.readdirSync(profilesDir).filter(f=>f.endsWith('.profile.json')).sort();
+  const friendList=[];
+  const proOnlyList=[];
+  const disabledList=[];
+  for(const f of files) {
+    const data=JSON.parse(fs.readFileSync(path.join(profilesDir,f),'utf8').replace(/^\uFEFF/,''));
+    const id=data.id||f.replace(/\.profile\.json$/,'');
+    if(data.enabled!==false && String(data.default_target || '').startsWith('local:')) {
+      hasIssue=true;
+      console.log('[拦截] 好友工作流 '+id+' 默认使用 '+data.default_target);
+    }
+    const tpl=data.template;
+    if(!tpl || !fs.existsSync(path.join(profilesDir,tpl))) {
+      hasIssue=true;
+      console.log('[缺失] 工作流 '+id+' 缺少模板文件 '+tpl);
+      continue;
+    }
+    if(data.enabled!==false) friendList.push(id+' ('+(data.label||'')+')');
+    else if(data.pro_enabled!==false) proOnlyList.push(id+' ('+(data.label||'')+')');
+    else disabledList.push(id);
+  }
+  console.log('[好友发布版开放 · '+friendList.length+' 套]');
+  for(const item of friendList) console.log('  - '+item);
+  console.log('[仅超测服自用 · '+proOnlyList.length+' 套]');
+  for(const item of proOnlyList) console.log('  - '+item);
+  if(disabledList.length) console.log('[已归档停用 · '+disabledList.length+' 套] '+disabledList.join(', '));
+  if(hasIssue) {
+    console.log('\n发版前体检未通过，请先修复上述问题。');
+    process.exitCode=1;
+  } else {
+    console.log('\n发版前体检通过！合入 main 并推送即可向好友发布。');
+  }
+}
 async function main(){
   if(!command||command==='--help'||v.help) return console.log(usage);
   if(command==='doctor') return doctor();
   if(command==='check-workflow') return checkWorkflow();
+  if(command==='release-check') return releaseCheck();
   if(Number(process.versions.node.split('.')[0])<22) throw Error('需要 Node >=22');
   const root=userRoot();
   const readState=()=>JSON.parse(fs.readFileSync(runtime,'utf8'));

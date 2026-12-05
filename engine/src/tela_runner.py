@@ -1,0 +1,293 @@
+"""Local Tela HTTP daemon and one-shot command-line execution."""
+import atexit
+import ctypes
+import http.client
+import json
+import os
+import re
+import signal
+import subprocess
+import tempfile
+import threading
+import time
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from compute_targets import tela_available
+from review_store import now_iso
+
+START_OPTIONS = ("checkpoint", "sampler", "steps", "cfg", "shift", "knots", "spark",
+                 "spark_topk", "spark_warmup", "step_cache", "step_cache_thresh",
+                 "ref_cache", "ref_tokens", "vram_budget", "crf", "pix_fmt")
+METRICS = "wall_ms dit_ms encode_ms pack_ms restore_ms sample_ms decode_ms io_ms cache_hit frames width height audio_samples audio_rate".split()
+
+
+def _request(url, route, timeout, *, post=False, data=None):
+    parts = urlsplit(url)
+    cls = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
+    conn = cls(parts.hostname, parts.port, timeout=timeout)
+    try:
+        body = json.dumps(data, ensure_ascii=False).encode() if data is not None else None
+        conn.request("POST" if post else "GET", parts.path.rstrip("/") + route, body,
+                     {"Content-Type": "application/json"} if body else {})
+        resp = conn.getresponse()
+        raw = resp.read().decode("utf-8", "replace")
+        if not 200 <= resp.status < 300:
+            raise RuntimeError(f"Tela {route} HTTP {resp.status}: {raw[-2000:]}")
+        result = json.loads(raw)
+        if result.get("ok") is False:
+            raise RuntimeError(f"Tela {route}: {result.get('error')}")
+        return result
+    finally:
+        conn.close()
+
+
+def free_vram(url, cfg):
+    start = time.monotonic()
+    result = _request(url, "/free", cfg.get("job_timeout", 7200), post=True)
+    result.setdefault("free_ms", round((time.monotonic() - start) * 1000))
+    return result
+
+
+def _options(spec, keys):
+    args = []
+    for key in keys:
+        value = spec.get(key)
+        if value is not None and value != "":
+            if isinstance(value, list):
+                value = ",".join(map(str, value))
+            args.extend(("--" + key.replace("_", "-"), str(value)))
+    return args
+
+
+def _total_ram_gb():
+    if os.name == "nt":
+        class _MemStat(ctypes.Structure):
+            _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                        ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                        ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                        ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                        ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+        st = _MemStat(dwLength=ctypes.sizeof(_MemStat))
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
+            return st.ullTotalPhys / (1024 ** 3)
+    elif hasattr(os, "sysconf"):
+        try:
+            return (os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")) / (1024 ** 3)
+        except (ValueError, OSError):
+            pass
+    return 64.0
+
+
+_GPU_VRAM_MB = None
+
+
+def _total_vram_mb():
+    global _GPU_VRAM_MB
+    if _GPU_VRAM_MB is not None:
+        return _GPU_VRAM_MB
+    try:
+        out = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+            text=True, timeout=3, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        _GPU_VRAM_MB = int(out.strip().splitlines()[0].strip())
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        _GPU_VRAM_MB = 0
+    return _GPU_VRAM_MB
+
+
+def _resolve_vram_budget(spec):
+    raw = str(spec.get("vram_budget") or "auto").strip().lower()
+    if raw and raw != "auto":
+        return raw
+    if os.name == "nt":
+        total = _total_vram_mb()
+        if 13000 <= total <= 17500:
+            return "12gb"
+    return "auto"
+
+
+def _resolve_preload_codecs(spec):
+    raw = str(spec.get("preload_codecs") or "auto").strip().lower()
+    if raw in ("on", "off"):
+        return raw
+    return "off" if _total_ram_gb() < 44.0 else "on"
+
+
+def _command(command, spec, cfg):
+    if not cfg.get("TELA_BIN"):
+        raise ValueError("请配置 Tela 可执行文件 TELA_BIN")
+    effective = dict(spec, vram_budget=_resolve_vram_budget(spec))
+    if effective.get("knots"):
+        effective.pop("steps", None)
+    args = [cfg["TELA_BIN"], command]
+    if cfg.get("TELA_MODELS"):
+        args.extend(("--models", cfg["TELA_MODELS"]))
+    args.extend(_options(effective, START_OPTIONS))
+    if command == "serve":
+        args.extend(("--preload-codecs", _resolve_preload_codecs(effective)))
+    for quant in effective["quant"]:
+        args.extend(("--quant", quant))
+    args.extend(("--lora", "none"))
+    for lora in effective["loras"]:
+        args.extend(("--lora", lora))
+    return args
+
+
+class TelaServerManager:
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.process = self.log = self.signature = None
+
+    def stop_managed(self):
+        with self.lock:
+            if self.process is not None:
+                if self.process.poll() is None:
+                    try:
+                        if os.name == "nt":
+                            self.process.send_signal(signal.CTRL_BREAK_EVENT)
+                        else:
+                            self.process.terminate()
+                    except OSError:
+                        self.process.terminate()
+                    try:
+                        self.process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        self.process.kill()
+                        self.process.wait()
+                self.process = None
+            if self.log is not None:
+                self.log.close()
+                self.log = None
+            self.signature = None
+
+    def ensure(self, url, spec, cfg):
+        start = time.monotonic()
+        args = _command("serve", spec, cfg) if cfg.get("TELA_BIN") else []
+        signature = (url, args)
+        if self.process and (self.signature != signature or self.process.poll() is not None):
+            self.stop_managed()
+        try:
+            if _request(url, "/health", 2).get("ready"):
+                return None
+            external = self.process is None
+        except (OSError, ValueError, RuntimeError, http.client.HTTPException):
+            external = False
+        started = False
+        if self.process is None and not external:
+            parts = urlsplit(url)
+            if not args or parts.hostname not in ("localhost", "127.0.0.1", "::1"):
+                raise RuntimeError("Tela 服务离线，无法在该地址启动本机服务")
+            self.log = tempfile.TemporaryFile()
+            try:
+                self.process = subprocess.Popen(args + ["--listen", parts.netloc], stdout=self.log,
+                                                creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+                                                stderr=subprocess.STDOUT, env=dict(os.environ, TELA_OVERWRITE="1"))
+            except OSError:
+                self.stop_managed()
+                raise
+            self.signature = signature
+            started = True
+        while time.monotonic() - start < cfg.get("tela_start_timeout", 180):
+            if self.process and self.process.poll() is not None:
+                break
+            try:
+                if _request(url, "/health", 2).get("ready"):
+                    return round((time.monotonic() - start) * 1000) if started else None
+            except (OSError, ValueError, RuntimeError, http.client.HTTPException):
+                pass
+            time.sleep(.25)
+        diagnostic = ""
+        if self.log:
+            self.log.seek(max(0, os.fstat(self.log.fileno()).st_size - 4000))
+            diagnostic = self.log.read(4000).decode(errors="replace")
+        self.stop_managed()
+        raise RuntimeError(f"Tela 服务启动失败或超时: {diagnostic}")
+
+
+_MANAGER = TelaServerManager()
+stop_managed = _MANAGER.stop_managed
+atexit.register(stop_managed)
+
+
+def run_cli(spec, cfg, out):
+    args = _command("render", spec, cfg)
+    args.extend(_options(spec, ("width", "height", "frames", "seed", "audio", "first_frame", "last_frame")))
+    for ref in spec["refs"]:
+        args.extend(("--ref", ref))
+    with tempfile.TemporaryDirectory(dir=out.parent) as directory:
+        for key in ("prompt", "prompt_neg"):
+            if spec.get(key):
+                path = Path(directory, key + ".txt")
+                path.write_bytes(spec[key].encode("utf-8"))
+                args.extend(("--" + key.replace("_", "-"), "@" + str(path)))
+        proc = subprocess.run(args + ["--preview", "off", "-o", str(out)], capture_output=True,
+                              env=dict(os.environ, TELA_OVERWRITE="1"), timeout=cfg.get("job_timeout", 7200))
+    log = proc.stderr.decode("utf-8", "replace")
+    if proc.returncode:
+        raise RuntimeError(f"Tela render 失败 ({proc.returncode}): {log[-4000:]}")
+    metrics = {}
+    for key, value, unit in re.findall(r"(\w+)\s*[=:]\s*(\d+(?:\.\d+)?)(?:[ \t]*(ms|s)\b)?", log):
+        name = key if key in METRICS else key + "_ms"
+        if name in METRICS:
+            metrics[name] = float(value) * (1000 if unit == "s" else 1)
+    return metrics
+
+
+def execute(shot, cfg, progress_cb=None):
+    if not tela_available(cfg):
+        raise ValueError("本机 Tela 未启用或未配置")
+    spec = shot["tela_spec"]
+    mode = cfg.get("TELA_EXEC_MODE", "serve")
+    root = Path(shot["output_dir"])
+    root.mkdir(parents=True, exist_ok=True)
+    media = "image" if shot.get("media_type") == "image" else "video"
+    out = root / (shot["shot_id"] + (".png" if media == "image" else ".mp4"))
+    if progress_cb:
+        progress_cb("Tela 正在执行")
+    with tempfile.TemporaryDirectory(dir=root, prefix=".t") as directory:
+        staged = Path(directory, "out" + out.suffix)
+        if mode == "cli":
+            metrics = run_cli(spec, cfg, staged)
+        elif mode == "serve":
+            url = cfg["LOCAL_TELA_URL"]
+            with _MANAGER.lock:
+                cold = _MANAGER.ensure(url, spec, cfg)
+                fields = ("prompt", "prompt_neg", "refs", "first_frame", "last_frame", "width", "height",
+                          "frames", "seed", "cfg", "sampler", "steps", "audio", "ref_cache", "vram_budget",
+                          "crf", "pix_fmt")
+                payload = {k: spec[k] for k in fields if spec.get(k) is not None}
+                if spec.get("knots"):
+                    payload.pop("steps", None)
+                payload["vram_budget"] = _resolve_vram_budget(spec)
+                # Tela accepts engine-level overrides through its options array.
+                flags = _options(spec, ("checkpoint", "shift", "knots", "spark", "spark_topk",
+                                        "spark_warmup", "step_cache", "step_cache_thresh", "ref_tokens"))
+                options = [f"{key[2:]}={value}" for key, value in zip(flags[::2], flags[1::2])]
+                options.extend("quant=" + value for value in spec["quant"])
+                options.extend("lora=" + value for value in ["none", *spec["loras"]])
+                payload.update(options=options, out=str(staged))
+                result = _request(url, "/render", cfg.get("job_timeout", 7200), post=True, data=payload)
+                metrics = {k: result[k] for k in METRICS if k in result}
+                if cold is not None:
+                    metrics["serve_cold_start_ms"] = cold
+        else:
+            raise ValueError("TELA_EXEC_MODE 仅支持 serve 或 cli")
+        if not staged.is_file() or not staged.stat().st_size:
+            raise RuntimeError("Tela 未生成输出文件")
+        staged.replace(out)
+        receipt = {k: shot[k] for k in ("shot_id", "project_id", "profile", "compile_hash", "frames",
+                                        "fps", "seed", "input_files", "prompt_zh")}
+        path = root / (shot["shot_id"] + "_receipt.json")
+        receipt.update(resolution=f"{shot['width']}x{shot['height']}", backend="tela", exec_mode=mode,
+                       endpoint_slot="local:tela", is_local=True, finished_at=now_iso(), tela_metrics=metrics,
+                       tela_spec_summary={k: v for k, v in spec.items() if k not in ("prompt", "prompt_neg")},
+                       receipt_path=str(path))
+        receipt[media + "_path"] = str(out)
+        receipt["all_" + media + "s"] = [str(out)]
+        tmp = Path(directory, "r.json")
+        tmp.write_text(json.dumps(receipt, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(path)
+    return receipt
+

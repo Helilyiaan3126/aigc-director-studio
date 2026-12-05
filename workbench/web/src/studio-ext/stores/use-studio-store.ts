@@ -1,10 +1,14 @@
 import { create } from "zustand";
 
 import { studioApi } from "../api";
-import type { BridgeHealth, CloudPowerStatus, StudioProjectSummary, SystemUpdateStatus } from "../types";
+import type { StudioEdition, ComputeTargetInfo, BridgeHealth, CloudPowerStatus, StudioProjectSummary, SystemUpdateStatus } from "../types";
 import { useEngineProfilesStore } from "./use-engine-profiles-store";
 
 type StudioStore = {
+    edition: StudioEdition;
+    computeTargets: ComputeTargetInfo[];
+    busyCloudSlots: Record<string, "waking" | "sleeping">;
+    refreshTargets: (probe?: boolean) => Promise<void>;
     initialized: boolean;
     loading: boolean;
     bridgeOnline: boolean;
@@ -29,8 +33,8 @@ type StudioStore = {
     init: () => Promise<void>;
     refresh: () => Promise<void>;
     probeRemote: () => Promise<void>;
-    wakeCloud: () => Promise<void>;
-    sleepCloud: () => Promise<void>;
+    wakeCloud: (slot?: string) => Promise<void>;
+    sleepCloud: (slot?: string) => Promise<void>;
     checkUpdate: (force?: boolean) => Promise<void>;
     startUpdate: () => Promise<void>;
     dismissUpdateNotice: () => void;
@@ -43,6 +47,13 @@ let initPromise: Promise<void> | null = null;
 let initialUpdateChecked = false;
 
 export const useStudioStore = create<StudioStore>((set, get) => ({
+    edition: "friend",
+    computeTargets: [],
+    busyCloudSlots: {},
+    refreshTargets: async (probe) => {
+        const data = await studioApi.getComputeTargets({ probe });
+        set({ edition: data.edition, computeTargets: data.targets });
+    },
     initialized: false,
     loading: false,
     bridgeOnline: false,
@@ -93,6 +104,8 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
             set({
                 initialized: true,
                 loading: false,
+                edition: health.edition ?? "friend",
+                computeTargets: health.computeTargets ?? get().computeTargets,
                 bridgeOnline: Boolean(health.ok),
                 engineHealthy: Boolean(health.engineHealthy),
                 engineUrl: health.engineUrl || "地址待获取",
@@ -130,6 +143,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
                 initialized: true,
                 loading: false,
                 bridgeOnline: false,
+                computeTargets: [],
                 engineHealthy: false,
                 codexImageAvailable: false,
                 remoteComfy: null,
@@ -145,6 +159,8 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
         try {
             const health = await studioApi.getHealth({ probeRemote: true });
             set({
+                edition: health.edition ?? "friend",
+                computeTargets: health.computeTargets ?? get().computeTargets,
                 bridgeOnline: Boolean(health.ok),
                 engineHealthy: Boolean(health.engineHealthy),
                 engineUrl: health.engineUrl || get().engineUrl,
@@ -159,7 +175,24 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
         }
     },
 
-    wakeCloud: async () => {
+    wakeCloud: async (slot) => {
+        if (slot) {
+            if (get().busyCloudSlots[slot]) return;
+            set(state => ({ busyCloudSlots: { ...state.busyCloudSlots, [slot]: "waking" }, cloudActionError: null }));
+            try {
+                await studioApi.wakeCloudGpu(slot);
+                await get().refresh();
+            } catch (error) {
+                set({ cloudActionError: String(error) });
+            } finally {
+                set(state => {
+                    const busyCloudSlots = { ...state.busyCloudSlots };
+                    delete busyCloudSlots[slot];
+                    return { busyCloudSlots };
+                });
+            }
+            return;
+        }
         if (get().wakingCloud || get().sleepingCloud) return;
         set({ wakingCloud: true, cloudActionError: null });
         try {
@@ -176,7 +209,24 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
         }
     },
 
-    sleepCloud: async () => {
+    sleepCloud: async (slot) => {
+        if (slot) {
+            if (get().busyCloudSlots[slot]) return;
+            set(state => ({ busyCloudSlots: { ...state.busyCloudSlots, [slot]: "sleeping" }, cloudActionError: null }));
+            try {
+                await studioApi.sleepCloudGpu(slot);
+                await get().refresh();
+            } catch (error) {
+                set({ cloudActionError: String(error) });
+            } finally {
+                set(state => {
+                    const busyCloudSlots = { ...state.busyCloudSlots };
+                    delete busyCloudSlots[slot];
+                    return { busyCloudSlots };
+                });
+            }
+            return;
+        }
         if (get().sleepingCloud || get().wakingCloud) return;
         set({ sleepingCloud: true, cloudActionError: null });
         try {
