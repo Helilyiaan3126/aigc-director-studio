@@ -63,13 +63,24 @@ def cloud_slots(cfg):
 
 def resolve_shot_target(shot, profile, cfg):
     target = shot.get("compute_target") or shot.get("target") or "auto"
-    if target == "local:tela" or profile.get("backend") == "tela":
-        if target not in ("auto", "local:tela") or profile.get("backend") not in (None, "tela"):
+    if target == "local:tela":
+        if profile.get("backend") not in (None, "tela"):
             raise ValueError("Tela 工作流与计算目标不匹配")
         if not tela_available(cfg):
             raise ValueError("本机 Tela 未启用或未配置")
         return "local:tela"
     slots = cloud_slots(cfg)
+
+    if profile.get("backend") == "tela":
+        if target in ("local:video", "local:image"):
+            raise ValueError("Tela 工作流与计算目标不匹配")
+        if target == "auto":
+            local = tela_available(cfg)
+            if local and (not slots or (profile.get("default_target") or "local:tela") == "local:tela"):
+                return "local:tela"
+            if slots:
+                return "cloud:auto"
+            raise ValueError("本机 Tela 未启用且未配置云端实例")
 
     def available(value):
         if value in ("local:video", "local:image"):
@@ -143,6 +154,17 @@ def list_compute_targets(cfg, *, probe=False, active_lanes=None):
                 row["reachable"] = ready
                 row["online"] = ready
                 row["queueBusy"] = probe_comfy_queue_busy(url, cfg) if ready else None
+        if probe and not local:
+            live_url = url
+            if not live_url and row.get("instanceStatus") == "running":
+                state = AUTODL_MANAGER._pool(cfg).get(slot)
+                live_url = state.url if state else ""
+            status, health = _comfy_get_json(live_url, "/tela/health", cfg, timeout=2) if live_url else (0, {})
+            if status != 200 or not isinstance(health, dict) or not health.get("ok"):
+                health = {}
+            row.update(telaAvailable=bool(health.get("available") or health.get("tela_bin_ready")),
+                       telaReady=bool(health.get("tela_ready") or health.get("tela_bin_ready")),
+                       telaBusy=bool(health.get("busy")))
         if "reachable" not in row and row.get("comfyReady") is not None:
             row["reachable"] = bool(row["comfyReady"])
             row["online"] = bool(row["comfyReady"])

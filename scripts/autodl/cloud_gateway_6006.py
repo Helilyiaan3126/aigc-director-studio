@@ -1,0 +1,519 @@
+#!/usr/bin/env python3
+"""Single-port ComfyUI proxy and serial Tela render service."""
+import argparse
+import contextlib
+import hmac
+import http.client
+import json
+import mmap
+import os
+import re
+import select
+import shutil
+import signal
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+import uuid
+from email import policy
+from email.parser import BytesParser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.error import URLError
+from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
+
+CHUNK = 1024 * 1024
+GROUPS = ("diffusion_models", "text_encoders", "vae", "loras")
+EXT = set(".png .jpg .jpeg .webp .bmp .mp4 .mov .mkv .webm .wav .mp3 .flac".split())
+FIELDS = set("prompt prompt_neg refs first_frame last_frame width height frames seed cfg sampler steps audio ref_cache vram_budget crf pix_fmt options media_type".split())
+HOP = set("connection keep-alive proxy-authenticate proxy-authorization te trailer transfer-encoding upgrade proxy-connection".split())
+
+
+def arguments(argv=None):
+    p = argparse.ArgumentParser()
+    defaults = dict(listen="0.0.0.0:6006", comfy_url="http://127.0.0.1:8188",
+                    tela_url="http://127.0.0.1:8765", tela_bin=shutil.which("tela") or "/usr/local/bin/tela",
+                    tela_models=("~/ComfyUI/models" if not Path("~/.tela/models").expanduser().exists()
+                                 and Path("~/ComfyUI/models").expanduser().is_dir() else "~/.tela/models"), work_dir="/root/autodl-tmp/tela-work", ttl_sec=3600,
+                    max_upload_mb=128, drain_timeout=600)
+    for key, default in defaults.items():
+        p.add_argument("--" + key.replace("_", "-"), type=type(default),
+                       default=os.getenv("GATEWAY_" + key.upper(), default))
+    p.add_argument("--auth-header", default=os.getenv("REMOTE_COMFY_AUTH_HEADER", "Authorization"))
+    p.add_argument("--auth-token", default=os.getenv("GATEWAY_TOKEN") or os.getenv("REMOTE_COMFY_TOKEN"))
+    return p.parse_args(argv)
+
+
+def api(url, path, body=None, timeout=5):
+    req = Request(url.rstrip("/") + path, data=None if body is None else json.dumps(body).encode(),
+                  headers={"Content-Type": "application/json"})
+    with urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read() or b"{}")
+
+
+def optional(url, path, body=None):
+    try:
+        return api(url, path, body)
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
+
+
+def safe_name(name):
+    if not name or re.search(r'[/\\:\x00-\x1f<>|"?*]', name) or ".." in name or Path(name).suffix.lower() not in EXT:
+        raise ValueError("invalid media filename")
+    return name
+
+
+class Gateway:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.root = Path(cfg.work_dir).expanduser().resolve()
+        self.uploads = self.root / "uploads"
+        self.outputs = self.root / "outputs"
+        for directory in (self.uploads, self.outputs):
+            directory.mkdir(parents=True, exist_ok=True)
+        self.models = Path(cfg.tela_models).expanduser()
+        self.gpu_lock = threading.Lock()
+        self.state = threading.Condition()
+        self.jobs = {}
+        self.pending = []
+        self.running = self.active_backend = self.proc = self.signature = None
+        self.closed = threading.Event()
+        self.worker = threading.Thread(target=self.work, daemon=True)
+        self.worker.start()
+        threading.Thread(target=self.janitor, daemon=True).start()
+
+    def stop_process(self):
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
+        self.proc = self.signature = None
+
+    def close(self):
+        self.closed.set()
+        with self.state:
+            self.state.notify_all()
+        self.stop_process()
+
+    def cleanup(self):
+        cutoff = time.time() - self.cfg.ttl_sec
+        with self.state:
+            protected = {p for j in self.jobs.values() if j["status"] in ("queued", "preparing", "rendering")
+                         for p in j["assets"]}
+            for root in (self.uploads, self.outputs):
+                for directory in root.iterdir():
+                    if directory.name in protected or directory.name == self.running:
+                        continue
+                    if directory.stat().st_mtime < cutoff:
+                        shutil.rmtree(directory)
+                        if root == self.outputs:
+                            self.jobs.pop(directory.name, None)
+            for jid, job in list(self.jobs.items()):
+                if job.get("finished", float("inf")) < cutoff:
+                    del self.jobs[jid]
+
+    def janitor(self):
+        while not self.closed.wait(max(1, min(60, self.cfg.ttl_sec))):
+            self.cleanup()
+
+    def submit(self, request):
+        if not isinstance(request, dict) or not isinstance(request.get("prompt"), str) or not request["prompt"].strip():
+            raise ValueError("prompt required")
+        payload = {k: v for k, v in request.items() if k in FIELDS and v is not None}
+        media = payload.pop("media_type", "video")
+        assets = set()
+
+        def resolve(raw):
+            parts = raw.split("/")
+            if len(parts) != 2 or not re.fullmatch("[a-f0-9]{32}", parts[0]):
+                raise ValueError("invalid asset id")
+            path = (self.uploads / parts[0] / safe_name(parts[1])).resolve()
+            if not path.is_relative_to(self.uploads) or not path.is_file():
+                raise ValueError("missing asset")
+            assets.add(parts[0])
+            return str(path)
+
+        with self.state:
+            for key in ("first_frame", "last_frame", "audio"):
+                if payload.get(key) and (key != "audio" or payload[key] not in ("generate", "forced", "none")):
+                    payload[key] = resolve(payload[key])
+            refs = []
+            if not isinstance(payload.get("refs", []), list):
+                raise ValueError("invalid refs")
+            for raw in payload.get("refs", []):
+                asset, sep, size = raw.partition(":")
+                if sep and not re.fullmatch(r"[a-zA-Z0-9_.x-]+", size):
+                    raise ValueError("invalid reference size")
+                refs.append(resolve(asset) + sep + size)
+            payload["refs"] = refs
+            opts = payload.get("options", [])
+            if not isinstance(opts, list) or any(not isinstance(x, str) or "=" not in x for x in opts):
+                raise ValueError("expected key=value options")
+            allowed = set("checkpoint quant lora preload-codecs shift knots spark spark-topk spark-warmup step-cache step-cache-thresh ref-tokens".split())
+            for option in opts:
+                key, _, value = option.partition("=")
+                if key.replace("_", "-") not in allowed:
+                    raise ValueError("unknown render option")
+                if key in ("checkpoint", "lora") and ("/" in value or "\\" in value or ".." in value):
+                    raise ValueError("expected a model filename")
+            jid = uuid.uuid4().hex
+            path = self.outputs / jid / ("out.png" if media == "image" else "out.mp4")
+            payload["out"] = str(path)
+            self.jobs[jid] = dict(payload=payload, assets=assets, created=time.time(), status="queued",
+                                  metrics={}, error=None, output_filename=None, output_size=0)
+            self.pending.append(jid)
+            self.state.notify()
+            return dict(ok=True, job_id=jid, status="queued", queue_position=len(self.pending))
+
+    def snapshot(self, jid):
+        with self.state:
+            j = self.jobs[jid]
+            return dict(ok=True, job_id=jid, stage=j["status"], message=j["error"] or j["status"],
+                        elapsed_sec=j.get("finished", time.time()) - j["created"],
+                        queue_position=self.pending.index(jid)+1 if jid in self.pending else 0,
+                        **{k: j[k] for k in ("status", "metrics", "error", "output_filename", "output_size")})
+
+    def queue(self):
+        data = optional(self.cfg.comfy_url, "/queue") or {}
+        with self.state:
+            for key, ids in (("queue_running", [self.running] if self.running else []),
+                             ("queue_pending", self.pending)):
+                data.setdefault(key, []).extend([i, "tela:"+jid, {}, {}, []] for i, jid in enumerate(ids))
+            data["tela_active"] = bool(self.running or self.pending)
+        return data
+
+    def ensure(self, options):
+        flags = []
+        preload = "off"
+        for option in options:
+            k, _, v = option.partition("=")
+            if k in ("checkpoint", "quant", "lora"):
+                flags.extend(("--"+k, v))
+            elif k.replace("_", "-") == "preload-codecs":
+                preload = v
+        flags.extend(("--preload-codecs", preload))
+        if self.proc and (flags != self.signature or self.proc.poll() is not None):
+            self.stop_process()
+        health = optional(self.cfg.tela_url, "/health")
+        if health is None and not self.proc:
+            addr = urlsplit(self.cfg.tela_url).netloc
+            env = dict(os.environ, TELA_OVERWRITE="1")
+            self.proc = subprocess.Popen([self.cfg.tela_bin, "serve", "--models", str(self.models),
+                                          *flags, "--listen", addr], env=env)
+            self.signature = flags
+        deadline = time.monotonic()+self.cfg.drain_timeout
+        while health is None or not health.get("ready", True):
+            if self.closed.wait(.2) or time.monotonic() >= deadline or (self.proc and self.proc.poll() is not None):
+                raise RuntimeError("Tela startup failed")
+            health = optional(self.cfg.tela_url, "/health")
+
+    def work(self):
+        while True:
+            with self.state:
+                self.state.wait_for(lambda: self.pending or self.closed.is_set())
+                if self.closed.is_set():
+                    return
+                self.running = jid = self.pending.pop(0)
+                j = self.jobs[jid]
+                j["status"] = "preparing"
+            try:
+                with self.gpu_lock:
+                    deadline = time.monotonic()+self.cfg.drain_timeout
+                    while True:
+                        try:
+                            queue = api(self.cfg.comfy_url, "/queue")
+                        except URLError as exc:
+                            if not isinstance(exc.reason, ConnectionRefusedError):
+                                raise
+                            queue = {}
+                        if not (queue.get("queue_running") or queue.get("queue_pending")):
+                            break
+                        if self.closed.wait(.25) or time.monotonic() >= deadline:
+                            raise RuntimeError("ComfyUI queue did not drain")
+                    optional(self.cfg.comfy_url, "/free", {"unload_models": True, "free_memory": True})
+                    payload = j["payload"]
+                    self.ensure(payload.get("options", []))
+                    self.active_backend = "tela"
+                    path = Path(payload["out"])
+                    path.parent.mkdir()
+                    with self.state:
+                        j["status"] = "rendering"
+                    result = api(self.cfg.tela_url, "/render", payload, 7200)
+                    size = path.stat().st_size
+                    if not size:
+                        raise ValueError("empty output")
+                    os.utime(path.parent, None)
+                    update = dict(status="done", output_filename=path.name, output_size=size,
+                                  metrics=result.get("metrics", {k:v for k,v in result.items() if isinstance(v,(int,float))}))
+            except Exception as exc:
+                update = dict(status="error", error=str(exc))
+            with self.state:
+                j.update(update, finished=time.time())
+                self.running = None
+
+    def health(self):
+        daemon = optional(self.cfg.tela_url, "/health")
+        version = None
+        try:
+            version = subprocess.check_output([self.cfg.tela_bin, "--version"], text=True,
+                                              stderr=subprocess.STDOUT, timeout=3).strip()
+        except (OSError, subprocess.SubprocessError):
+            pass
+        gpu = free = total = None
+        try:
+            row = subprocess.check_output(["nvidia-smi", "--query-gpu=name,memory.free,memory.total",
+                                           "--format=csv,noheader,nounits"], text=True, timeout=3).splitlines()[0]
+            gpu, f, t = row.rsplit(",", 2)
+            free, total = int(f), int(t)
+        except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+            pass
+        models = {k: sorted(p.relative_to(self.models/k).as_posix() for p in (self.models/k).rglob("*")
+                            if p.is_file() and p.stat().st_size) for k in GROUPS}
+        ready = daemon is not None and daemon.get("ready", True)
+        with self.state:
+            return dict(ok=True, gateway_version="1", tela_bin_ready=version is not None, tela_bin_version=version,
+                        tela_daemon_running=daemon is not None, tela_ready=ready, available=ready or version is not None,
+                        active_backend=self.active_backend, busy=bool(self.running or self.pending),
+                        running_job_id=self.running, queue_depth=len(self.pending), gpu=gpu, vram_free_mb=free,
+                        vram_total_mb=total, models=models)
+
+
+def multipart(file, content_type):
+    header = BytesParser(policy=policy.default).parsebytes(("Content-Type: "+content_type+"\r\n\r\n").encode())
+    boundary = header.get_boundary()
+    if not boundary or not file.tell():
+        raise ValueError("missing multipart boundary")
+    marker = b"--" + boundary.encode()
+    with mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as buf:
+        pos = 0
+        while buf[pos:pos+len(marker)+2] == marker+b"\r\n":
+            start = pos+len(marker)+2
+            end = buf.find(b"\r\n\r\n", start, start+65536)
+            if end < 0:
+                break
+            headers = BytesParser(policy=policy.default).parsebytes(buf[start:end])
+            pos = end+4
+            while True:
+                pos = buf.find(b"\r\n"+marker, pos)
+                if pos < 0:
+                    raise ValueError("incomplete multipart")
+                pos += 2
+                if buf[pos+len(marker):pos+len(marker)+2] in (b"--", b"\r\n"):
+                    break
+            if headers.get_param("name", header="content-disposition") in ("file", "image"):
+                disposition = next((v for k, v in headers.raw_items() if k.lower() == "content-disposition"), "")
+                if "\\" in disposition:
+                    raise ValueError("invalid media filename")
+                return safe_name(headers.get_filename()), end+4, pos-2-(end+4)
+    raise ValueError("missing file part")
+
+
+class Handler(BaseHTTPRequestHandler):
+    rbufsize = 0  # WebSocket frames after the upgrade must stay on the socket.
+
+    def reply(self, code, obj):
+        data = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def body(self):
+        encoding = self.headers.get("Transfer-Encoding", "").lower()
+        lengths = self.headers.get_all("Content-Length", [])
+        if len(lengths) > 1 or (encoding and (lengths or encoding != "chunked")):
+            raise ValueError("invalid request framing")
+        left = int(lengths[0]) if lengths else 0
+        if left < 0:
+            raise ValueError("negative length")
+        while True:
+            if encoding:
+                line = self.rfile.readline(8192)
+                if not re.fullmatch(rb"[0-9a-fA-F]+(?:;[^\r\n]*)?\r\n", line):
+                    raise ValueError("invalid chunk")
+                left = int(line.split(b";")[0].strip(), 16)
+                if not left:
+                    while True:
+                        line = self.rfile.readline(8192)
+                        if line == b"\r\n":
+                            return
+                        if not line.endswith(b"\r\n"):
+                            raise ValueError("invalid trailers")
+            while left:
+                data = self.rfile.read(min(left, CHUNK))
+                if not data:
+                    raise ValueError("incomplete body")
+                left -= len(data)
+                yield data
+            if not encoding:
+                return
+            if self.rfile.read(2) != b"\r\n":
+                raise ValueError("invalid chunk ending")
+
+    def upload(self):
+        g = self.server.gateway
+        limit = g.cfg.max_upload_mb * CHUNK
+        kind = self.headers.get("Content-Type", "")
+        multi = kind.lower().startswith("multipart/form-data")
+        with tempfile.TemporaryFile(dir=g.root) as tmp:
+            for data in self.body():
+                if tmp.tell()+len(data) > limit + (65536 if multi else 0):
+                    return self.reply(413, {"error":"upload too large"})
+                tmp.write(data)
+            tmp.flush()
+            name, offset, size = (multipart(tmp, kind) if multi else
+                                  (safe_name(self.headers.get("X-Filename")), 0, tmp.tell()))
+            if size > limit:
+                return self.reply(413, {"error":"upload too large"})
+            uid = uuid.uuid4().hex
+            tmp.seek(offset)
+            path = g.uploads / uid / name
+            path.parent.mkdir()
+            with path.open("xb") as out:
+                left = size
+                while left:
+                    data = tmp.read(min(CHUNK, left))
+                    out.write(data)
+                    left -= len(data)
+        self.reply(200, dict(ok=True, asset_id=uid+"/"+name, size_bytes=size))
+
+    def proxy(self):
+        cfg = self.server.gateway.cfg
+        parts = urlsplit(cfg.comfy_url)
+        upgrade = self.headers.get("Upgrade","").lower() == "websocket"
+        omit = HOP | {s.strip().lower() for s in self.headers.get("Connection","").split(",")} | {"host"}
+        if cfg.auth_token:
+            omit.add(cfg.auth_header.lower())
+        headers = {k:v for k,v in self.headers.items() if k.lower() not in omit}
+        conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=600)
+        with contextlib.closing(conn):
+            if upgrade:
+                headers.update(Connection="Upgrade", Upgrade="websocket")
+            body = self.body() if "Content-Length" in self.headers or "Transfer-Encoding" in self.headers else None
+            conn.request(self.command, self.path, body, headers)
+            sock = conn.sock
+            # Unbuffered handshake parser preserves a frame accompanying the 101.
+            if upgrade:
+                class UpgradeResponse(http.client.HTTPResponse):
+                    def __init__(self, sock, **kwargs):
+                        super().__init__(sock, **kwargs)
+                        self.fp.close()
+                        self.fp = sock.makefile("rb", buffering=0)
+                conn.response_class = UpgradeResponse
+            with conn.getresponse() as resp:
+                if upgrade and resp.status == 101:
+                    self.wfile.write(f"HTTP/1.1 101 {resp.reason}\r\n".encode("latin-1"))
+                else:
+                    self.send_response_only(resp.status, resp.reason)
+                skip = HOP | {x.strip().lower() for x in resp.getheader("Connection","").split(",")}
+                has_length = False
+                for k,v in resp.getheaders():
+                    if k.lower() not in skip:
+                        if k.lower() == "content-length":
+                            has_length = True
+                        self.send_header(k,v)
+                if upgrade and resp.status == 101:
+                    self.send_header("Connection","Upgrade")
+                    self.send_header("Upgrade","websocket")
+                    self.end_headers()
+                    self.close_connection = True
+                    while True:
+                        for src in select.select([sock,self.connection],[],[])[0]:
+                            data = src.recv(65536)
+                            if not data:
+                                return
+                            (self.connection if src is sock else sock).sendall(data)
+                if not has_length:
+                    self.send_header("Connection", "close")
+                    self.close_connection = True
+                self.end_headers()
+                while data := resp.read1(CHUNK):
+                    self.wfile.write(data)
+
+    def route(self):
+        g = self.server.gateway
+        cfg = g.cfg
+        if cfg.auth_token:
+            value = self.headers.get(cfg.auth_header, "")
+            valid = hmac.compare_digest(value.encode(), cfg.auth_token.encode())
+            if cfg.auth_header.lower() == "authorization":
+                valid |= hmac.compare_digest(value.encode(), ("Bearer " + cfg.auth_token).encode())
+            if not valid:
+                return self.reply(401, {"error":"unauthorized"})
+        path = urlsplit(self.path).path
+        if self.command == "GET" and path == "/queue":
+            return self.reply(200, g.queue())
+        if self.command == "POST" and path == "/prompt":
+            with g.gpu_lock:
+                if g.active_backend == "tela" or optional(cfg.tela_url, "/health") is not None:
+                    optional(cfg.tela_url, "/free", {})
+                g.active_backend = "comfy"
+                return self.proxy()
+        if not path.startswith("/tela/"):
+            return self.proxy()
+        if self.command == "POST":
+            if path == "/tela/upload":
+                return self.upload()
+            if path == "/tela/jobs":
+                body = bytearray()
+                for data in self.body():
+                    body.extend(data)
+                    if len(body) > CHUNK:
+                        return self.reply(413, {"error":"request too large"})
+                return self.reply(202, g.submit(json.loads(body)))
+            if path == "/tela/free":
+                with g.gpu_lock:
+                    freed = optional(cfg.tela_url, "/free", {}) is not None
+                    return self.reply(200, dict(ok=True, freed=freed))
+        if self.command == "GET":
+            if path == "/tela/health":
+                return self.reply(200, g.health())
+            match = re.fullmatch(r"/tela/jobs/([^/]+)(/output)?", path)
+            if match:
+                jid, output = match.groups()
+                with g.state:
+                    if jid not in g.jobs:
+                        return self.reply(404, {"error":"unknown job"})
+                    snap = g.snapshot(jid)
+                    if not output:
+                        return self.reply(200, snap)
+                    if snap["status"] != "done":
+                        return self.reply(409, {"error":snap["status"]})
+                    file = (g.outputs/jid/snap["output_filename"]).open("rb")
+                with file:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/png" if file.name.endswith(".png") else "video/mp4")
+                    self.send_header("Content-Length", str(snap["output_size"]))
+                    self.end_headers()
+                    return shutil.copyfileobj(file, self.wfile, CHUNK)
+        self.reply(404, {"error":"unknown route"})
+
+    def handle_method(self):
+        try:
+            self.route()
+        except (ValueError, TypeError, AttributeError) as exc:
+            self.reply(400, {"error":str(exc)})
+        except (OSError, http.client.HTTPException) as exc:
+            self.reply(502, {"error":str(exc)})
+
+    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = do_HEAD = handle_method
+
+
+if __name__ == "__main__":
+    config = arguments()
+    host, port = config.listen.rsplit(":", 1)
+    with ThreadingHTTPServer((host, int(port)), Handler) as server:
+        server.gateway = Gateway(config)
+        signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown).start())
+        try:
+            server.serve_forever()
+        finally:
+            server.gateway.close()

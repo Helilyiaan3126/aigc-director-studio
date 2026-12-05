@@ -13,6 +13,7 @@ from unittest.mock import patch
 import test_profile_schema as fixtures
 import cloud_preflight
 import compiler
+import compute_targets
 import engine_settings
 import executors
 import review_store
@@ -22,21 +23,35 @@ import workflow_manager
 
 
 class MockTela(BaseHTTPRequestHandler):
-    def reply(self, data):
-        raw = json.dumps(data).encode()
-        self.send_response(200)
+    def reply(self, data, status=200):
+        raw = data if isinstance(data, bytes) else json.dumps(data).encode()
+        self.send_response(status)
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
 
     def do_GET(self):
         self.server.calls.append((self.path, self.headers.get("Authorization"), None))
+        if self.path == "/tela/health":
+            return self.reply(self.server.health, getattr(self.server, "health_status", 200))
+        if self.path == "/tela/jobs/job/output":
+            return self.reply(b"remote video")
+        if self.path == "/tela/jobs/job":
+            status = self.server.states.pop(0) if self.server.states else "done"
+            if status == "retry":
+                return self.reply({}, 429)
+            return self.reply(dict(status=status, metrics={"frames": 73}))
         self.reply(dict(ready=True, gpu="mock", vram_free_mb=100, vram_total_mb=200))
 
     def do_POST(self):
         raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if self.path == "/tela/upload":
+            self.server.calls.append((self.path, self.headers.get("Authorization"), raw))
+            return self.reply(dict(asset_id=f"assets/{len(self.server.calls)}"))
         data = json.loads(raw) if raw else None
         self.server.calls.append((self.path, self.headers.get("Authorization"), data))
+        if self.path == "/tela/jobs":
+            return self.reply(dict(job_id="job"), getattr(self.server, "submit_status", 202))
         if self.path == "/render":
             Path(data["out"]).write_bytes(b"video")
         self.reply(dict(ok=True, frames=73, wall_ms=25, cache_hit=False, vram_free_mb=100))
@@ -55,12 +70,20 @@ class TelaTests(unittest.TestCase):
         self.root = Path(tmp.name)
         self.daemon = ThreadingHTTPServer(("127.0.0.1", 0), MockTela)
         self.daemon.calls = []
+        self.daemon.states = []
+        self.daemon.health = dict(ok=True, tela_bin_ready=True, busy=True)
         threading.Thread(target=lambda: self.daemon.serve_forever(.01), daemon=True).start()
         self.addCleanup(lambda: (self.daemon.shutdown(), self.daemon.server_close()))
         self.url = f"http://127.0.0.1:{self.daemon.server_port}"
         self.enter(patch.dict(os.environ, STUDIO_EDITION="pro", LOCAL_TELA_ENABLED="true",
                               LOCAL_TELA_URL=self.url, TELA_EXEC_MODE="serve", TELA_BIN="",
                               LOCAL_COMFY_IMAGE_URL="off", LOCAL_COMFY_VIDEO_URL="off", AUTODL_TOKEN=""))
+        # Keep developer cloud endpoints out of these loopback-only tests.
+        config_root = self.root / "config"
+        config_root.mkdir()
+        (config_root / "engine_config.json").write_text("{}", encoding="utf8")
+        self.enter(patch.object(engine_settings, "ROOT", config_root))
+        self.enter(patch.dict(os.environ, REMOTE_COMFY_PRIMARY_URL="", REMOTE_COMFY_BACKUP_URL=""))
         self.enter(patch.object(review_store, "JOBS_DIR", self.root / "jobs"))
         self.enter(patch.object(review_store, "BATCHES_DIR", self.root / "batches"))
         self.enter(patch.object(executors, "_LAST_LOCAL_LANE", None))
@@ -331,3 +354,103 @@ ThreadingHTTPServer(('127.0.0.1', int(addr.split(':')[-1])), Handler).serve_fore
         self.assertEqual([data for route, _, data in self.daemon.calls if route == "/free"],
                          [{"unload_models": True, "free_memory": True}, None])
 
+    def test_cloud_routing_and_friend_visibility(self):
+        cfg = dict(engine_settings.load_engine_config(), REMOTE_COMFY_PRIMARY_URL=self.url,
+                   REMOTE_COMFY_BACKUP_URL=self.url)
+        profile = {"backend": "tela"}
+        for target in ("cloud:auto", "cloud:primary", "cloud:backup"):
+            self.assertEqual(compute_targets.resolve_shot_target({"target": target}, profile, cfg), target)
+        for target in ("local:video", "local:image"):
+            with self.assertRaisesRegex(ValueError, "不匹配"):
+                compute_targets.resolve_shot_target({"target": target}, profile, cfg)
+        self.assertEqual(compute_targets.resolve_shot_target({}, profile, cfg), "local:tela")
+        cfg["LOCAL_TELA_ENABLED"] = False
+        self.assertEqual(compute_targets.resolve_shot_target({}, profile, cfg), "cloud:auto")
+        with patch.dict(os.environ, STUDIO_EDITION="friend", REMOTE_COMFY_PRIMARY_URL=self.url):
+            _, api = self._start_test_server()
+            for path, key in (("/api/workflows", "workflows"), ("/api/profiles?scope=all", "profiles")):
+                rows = self._http(api, "GET", path)[2][key]
+                self.assertFalse(any(r["backend"] == "tela" and not r["enabled"] for r in rows))
+            with self.assertRaises(compiler.CompileError):
+                compiler.compile_shot(self.spec)
+
+    def test_cloud_async_media_and_recovery(self):
+        first, last = self.root / "first.png", self.root / "last.png"
+        first.write_bytes(b"first")
+        last.write_bytes(b"last")
+        cfg = dict(engine_settings.load_engine_config(), poll_interval=0, REMOTE_COMFY_TOKEN="test")
+        for profile, refs in (("tela_w4a8_pika_480p", [str(first) + ":0.92mp"]),
+                              ("tela_fl2va_w4a8_480p", {"first_frame": str(first), "last_frame": str(last)})):
+            self.daemon.calls.clear()
+            shot = compiler.compile_shot(dict(self.spec, profile=profile, refs=refs))
+            bindings, stages = [], []
+            self.daemon.states = ["retry", "queued", "preparing", "rendering"]
+            with patch.object(tela_runner, "_resolve_vram_budget", side_effect=AssertionError):
+                tela_runner.submit_remote(shot, cfg, bindings.append, target_url=self.url, target_slot="backup",
+                                          progress_cb=lambda state: stages.append(state["stage"]))
+            self.assertEqual([b["phase"] for b in bindings], ["submitting", "submitted"])
+            with patch.object(executors, "update_job", side_effect=lambda _, update:
+                              stages.append(update["progress"]["stage"]) if "progress" in update else None):
+                receipt = executors._execute("restored", shot, cfg, json.loads(json.dumps(bindings[-1])))
+            self.assertEqual((receipt["exec_mode"], receipt["is_local"], receipt["endpoint_slot"]),
+                             ("remote_gateway", False, "backup"))
+            self.assertEqual(Path(receipt["video_path"]).read_bytes(), b"remote video")
+            self.assertEqual(json.loads(Path(receipt["receipt_path"]).read_text("utf8")), receipt)
+            self.assertEqual(stages, ["uploading", "submitting", "queued", "preparing", "rendering", "downloading", "done"])
+            posts = [data for route, _, data in self.daemon.calls if route == "/tela/jobs"]
+            self.assertEqual(len(posts), 1)
+            self.assertNotIn("out", posts[0])
+            uploads = [data for route, _, data in self.daemon.calls if route == "/tela/upload"]
+            self.assertTrue(all(b'name="file"' in data for data in uploads))
+            if isinstance(refs, list):
+                self.assertEqual(posts[0]["refs"], ["assets/1:0.92mp"])
+            else:
+                self.assertEqual((posts[0]["first_frame"], posts[0]["last_frame"]), ("assets/1", "assets/2"))
+            self.assertTrue(all(auth == "Bearer test" for _, auth, _ in self.daemon.calls))
+
+    def test_cloud_failover_submission_boundary(self):
+        shot = dict(compiler.compile_shot(self.spec), compute_target="cloud:auto")
+        with socket.socket() as offline:
+            offline.bind(("127.0.0.1", 0))
+            cfg = dict(engine_settings.load_engine_config(), REMOTE_COMFY_PRIMARY_URL=f"http://127.0.0.1:{offline.getsockname()[1]}",
+                       REMOTE_COMFY_BACKUP_URL=self.url)
+            with patch.object(executors, "update_job"):
+                receipt = executors._execute("fallback", shot, cfg, None)
+        self.assertEqual(receipt["endpoint_slot"], "backup")
+        cfg["REMOTE_COMFY_PRIMARY_URL"] = self.url
+        self.daemon.calls.clear()
+        self.daemon.submit_status = 503
+        with patch.object(executors, "update_job") as update:
+            with self.assertRaises(executors.SubmissionUncertain):
+                executors._execute("uncertain", shot, cfg, None)
+            binding, = [call.args[1]["remote"] for call in update.call_args_list if "remote" in call.args[1]]
+            with self.assertRaises(executors.SubmissionUncertain):
+                executors._execute("restored", shot, cfg, binding)
+        self.assertEqual([route for route, _, _ in self.daemon.calls], ["/tela/jobs"])
+
+    def test_cloud_preflight_and_target_probe(self):
+        cfg = dict(engine_settings.load_engine_config(), REMOTE_COMFY_PRIMARY_URL=self.url)
+        profile = "tela_w4a8_pika_480p"
+        settings = compiler.load_profiles(include_disabled=True)[profile]["tela"]
+        models = dict(diffusion_models=[settings["checkpoint"]], loras=[settings["loras"][0].split(":")[0]],
+                      vae=["minimax_h3_audio_vae_fp32.safetensors", "minimax_h3_video_vae_int8_convrot.safetensors"],
+                      text_encoders=["qwen3vl_32b_minimax_h3_int8_convrot.safetensors"])
+        self.daemon.health["models"] = models
+
+        def preflight():
+            return cloud_preflight.run_preflight([profile], target="cloud:primary", cfg=cfg)["results"][0]
+
+        def probe():
+            return next(r for r in compute_targets.list_compute_targets(cfg, probe=True)["targets"]
+                        if r["id"] == "cloud:primary")
+
+        self.assertTrue(preflight()["ok"])
+        row = probe()
+        self.assertTrue(row["telaReady"] and row["telaAvailable"] and row["telaBusy"])
+        models["vae"].pop()
+        models["diffusion_models"].clear()
+        self.assertEqual({m["field"] for m in preflight()["missing_models"]}, {"vae", "diffusion_models"})
+        self.daemon.health_status = 404
+        self.assertEqual(preflight()["missing_nodes"][0]["class_type"], "TelaGateway(/tela/health)")
+        row = probe()
+        self.assertFalse(row["telaReady"] or row["telaAvailable"])

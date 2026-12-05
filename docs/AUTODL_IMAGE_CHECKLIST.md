@@ -36,7 +36,7 @@
 ## 选实例与固化（约 3 分钟）
 
 - [ ] **实例选型**：优先使用 **AutoDL.Art 应用实例**（如 `ComfyUI中文整合版`，确定挂载 `/.autodl` 共享模型池；基础系统盘按 0.10 元/日计费，连续关机释放周期为 60 天）；若选 **AutoDL 普通按量容器**（官方 PyTorch + CUDA 镜像，默认盘关机零静态费、15 天保活），需核对 30 GB 系统盘、独立挂载的数据盘 `/root/autodl-tmp`，并先确认 `/.autodl` 在该区是否存在，不存在时提前扩容数据盘供 HF 断点续传落盘。[Art 应用实例](https://autodl.art/docs/app/) · [普通容器保留规则](https://www.autodl.com/docs/instance_data/)
-- [ ] 把 `bake_autodl_base_image.sh` 上传到主机的 `/root`，在带 GPU 的终端执行 `bash /root/bake_autodl_base_image.sh --with-private-nodes`（如需另配 Krea2/MOSS，追加 `--with-krea2` / `--with-moss` / `--with-all`）。
+- [ ] 把 `cloud_gateway_6006.py` 和 `bake_autodl_base_image.sh` 上传到主机的 `/root`，在带 GPU 的终端执行 `bash /root/bake_autodl_base_image.sh --with-private-nodes`（如需另配 Krea2/MOSS，追加 `--with-krea2` / `--with-moss` / `--with-all`）。
 - [ ] 如需加速或自建源兜底，可在单次命令行注入 `HF_ENDPOINT`、`HF_TOKEN` 或 `EXTRA_MODELS_BASE_URL`（仅运行时注入，勿写入仓库文件）。普通容器未命中 `/.autodl` 时需确保数据盘空余空间充足。
 - [ ] 核对脚本输出的“已就位”列表和节点列表。运行 `df -h / /root/autodl-tmp`，确保系统盘未被权重撑爆。运行 `bash /root/bake_autodl_base_image.sh --verify`，退出码应为 0（检查全套 U32/FL2VA/RelayVSR/H3-Image 权重与节点）。
 
@@ -50,10 +50,23 @@
 ## 私有镜像与备用机冷启（约 3 分钟操作）
 
 - [ ] 保存主实例系统盘到「我的 → 镜像」，选择私有可见，记录版本。系统盘包含 ComfyUI、节点、软链、启动器和所选模型清单。平台只打包系统盘，`/root/autodl-tmp` 上的权重和输出需单独保管。
-- [ ] **【自动开机必配】** 在 AutoDL 控制台给主、备实例配置开机自启命令 `/root/start_comfyui_6006.sh >> /root/autodl-tmp/comfy-6006.log 2>&1`（或将上述固化好开机脚本的系统盘存为镜像再建 Pro 实例），确保朋友端通过 Pro API `power_on` 后零 SSH 自动在 6006 端口拉起 ComfyUI。启动器每次开机重查 `/.autodl` 与数据盘、补齐缺件，再直连监听 `0.0.0.0:6006`。
+- [ ] **【自动开机必配】** 在 AutoDL 控制台给主、备实例配置开机自启命令 `/root/start_comfyui_6006.sh >> /root/autodl-tmp/comfy-6006.log 2>&1`（或将上述固化好开机脚本的系统盘存为镜像再建 Pro 实例），确保朋友端通过 Pro API `power_on` 后零 SSH 自动在 6006 端口拉起 ComfyUI。启动器每次开机重查 `/.autodl` 与数据盘、补齐缺件，再启动对外监听 `0.0.0.0:6006` 的统一网关。
 - [ ] 备用机完成一次实际关机再有卡开机，运行 `bash /root/.autodl-comfy/bake.sh --verify`，确认退出码为 0。
 
 ## 日常切换（约 1 分钟）
 
 - [ ] 记好两台实例最后开机日期：普通容器连续关机 15 天前安排一次无卡保活开机；AutoDL.Art 应用实例连续关机释放周期为 60 天。每次验收或切换完务必确认实例已关机停表。
 - [ ] 如走推荐的 **AutoDL Pro API 自动开机模式**，把 `AUTODL_TOKEN` 与主/备 `instance_uuid` 私信发给朋友（一次写入 `.env.local` 即可，支持主实例无库存自动切备实例、报错保机与空闲 20 分钟自动停表）；如临时走静态 6006 地址模式，重开后把新 6006 公网地址私发给朋友运行 `node scripts/studio.mjs set-remote --primary <地址>` 更新。
+
+## 6006 统一入口与 32 GB 主备
+
+- 对外仅开放 6006。网关将 ComfyUI HTTP 和 WebSocket 转到 127.0.0.1:8188。首个 Tela 任务按需启动 127.0.0.1:8765，两个后端轮流使用显存。空闲回收继续读取 6006 的 `/queue`。
+- 新镜像使用 `--with-tela` 烘焙，提前准备可执行的 Tela 二进制和私有 Pika 权重来源。将网关脚本放在 bake 脚本同目录，保留启动入口 `/root/start_comfyui_6006.sh`。
+- 在空闲实例上从脚本目录执行增量更新。旧镜像同时携带同版本 bake 脚本。
+
+```bash
+bash patch_cloud_assets.sh --preset tela-w4a8 --install-tela ./tela-linux.tar.gz \
+  --sync-gateway ./cloud_gateway_6006.py --restart --verify-tela
+```
+
+- 主备选不同地域、同型号 32 GB GPU，使用同一镜像、驱动兼容版本、Tela 版本及模型清单。两端分别核验健康、生成和下载，再切换派单地址；切换前核对原端在途任务。

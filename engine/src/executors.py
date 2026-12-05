@@ -97,20 +97,21 @@ def _execute(job_id, shot, cfg, binding):
 
     def report(state):
         update_job(job_id, {"progress": dict(state, elapsed_sec=round(max(0, time.time() - started), 1))})
+    if "backend" not in shot or "default_target" not in shot and shot.get("compute_target", "auto") == "auto":
+        profiles = load_profiles(include_disabled=True, edition=cfg.get("STUDIO_EDITION", "friend"))
+        profile = profiles.get(shot.get("profile"), {})
+        shot = {**profile, **shot}
     if binding:
         slot = binding["endpoint_slot"]
         target = slot if binding.get("is_local") else "cloud:" + slot
     else:
-        profile = shot
-        if "default_target" not in shot and shot.get("compute_target", "auto") == "auto":
-            profiles = load_profiles(include_disabled=True, edition=cfg.get("STUDIO_EDITION", "friend"))
-            profile = profiles.get(shot.get("profile"), shot)
-        target = resolve_shot_target(shot, profile, cfg)
+        target = resolve_shot_target(shot, shot, cfg)
     excluded = set()
     while True:
         with _reserve(target, cfg, excluded) as lane:
             local = lane.startswith("local:")
             slot = lane if local else lane.split(":")[1]
+            remote_tela = not local and (shot.get("backend") == "tela" or (binding or {}).get("backend") == "tela")
             managed = not local and cfg.get("AUTODL_TOKEN") and slot in dict(AUTODL_MANAGER.configured_slots(cfg))
             update_job(job_id, {"lane": lane, "compute_target": shot.get("compute_target", "auto")})
             success = False
@@ -143,13 +144,21 @@ def _execute(job_id, shot, cfg, binding):
                         _LAST_TELA_URL = url if cfg.get("TELA_EXEC_MODE", "serve") == "serve" else ""
                         return tela_runner.execute(shot, cfg, progress_cb=lambda msg: report(
                             {"stage": "rendering", "message": msg}))
-                    binding = submit(shot, cfg, lambda state: update_job(job_id, {"remote": state}),
-                                     target_slot=slot, target_url=url, is_local=local, progress_cb=report,
-                                     free_before_submit=local and previous is not None and previous != shot["profile"])
+                    def persist(state):
+                        update_job(job_id, {"remote": state})
+
+                    if remote_tela:
+                        binding = tela_runner.submit_remote(shot, cfg, persist, target_slot=slot,
+                                                            target_url=url, progress_cb=report)
+                    else:
+                        binding = submit(shot, cfg, persist, target_slot=slot, target_url=url, is_local=local,
+                                         progress_cb=report, free_before_submit=local and previous is not None
+                                         and previous != shot["profile"])
                     if local:
                         _LAST_PROFILE[lane] = shot["profile"]
                         _LAST_LOCAL_LANE = lane
-                receipt = collect(shot, cfg, binding, progress_cb=report)
+                collector = tela_runner.collect_remote if remote_tela else collect
+                receipt = collector(shot, cfg, binding, progress_cb=report)
                 success = True
                 return receipt
             except (BeforeSubmission, NoCapacity):

@@ -2,11 +2,18 @@
 # Lightweight incremental asset/node patcher for running AutoDL ComfyUI containers (zero secrets).
 set -euo pipefail
 export PYTHONUTF8=1 PYTHONUNBUFFERED=1
+gateway_headers=()
+gateway_token=${GATEWAY_TOKEN:-${REMOTE_COMFY_TOKEN:-}}
+if [[ -n $gateway_token ]]; then
+  gateway_headers=(-H "${REMOTE_COMFY_AUTH_HEADER:-Authorization}: $gateway_token")
+fi
 
 preset=""
 restart=0
 force_restart=0
 verify_u32=0
+verify_tela=0
+tela_spec= gateway_spec= changed_runtime=0
 add_models=()
 add_git_nodes=()
 add_tar_nodes=()
@@ -35,6 +42,9 @@ while (($#)); do
       add_tar_nodes+=("$2")
       shift 2
       ;;
+    --install-tela) tela_spec=${2:?expected Tela binary, archive or HTTPS URL}; shift 2 ;;
+    --sync-gateway) gateway_spec=${2:?expected gateway path or HTTPS URL}; shift 2 ;;
+    --verify-tela) verify_tela=1; shift ;;
     --restart)
       restart=1
       shift
@@ -51,6 +61,10 @@ while (($#)); do
     -h|--help)
       cat <<'EOF'
 Usage: patch_cloud_assets.sh [options]
+  --preset tela-w4a8         Install INT4 checkpoints, Pika LoRA and INT8 video VAE
+  --install-tela SPEC        Install a local/HTTPS binary or tar.gz
+  --sync-gateway SPEC        Atomically update gateway from local path or HTTPS
+  --verify-tela              Verify binary and profile assets via gateway
   --preset u32               Ensure official Ref2VA + U32 Turbo v4 + 3D upscaler + shared U32 weights
   --add-model SPEC           "rel_path|expected_bytes|autodl_pool_path|hf_repo|hf_file" (repeatable)
   --add-node-git URL         Clone or fast-forward pull one custom node into ComfyUI/custom_nodes/
@@ -203,6 +217,13 @@ PRESET_U32 = [
 items: list[tuple[str, int, str, str, str]] = []
 if preset == "u32":
     items.extend(PRESET_U32)
+elif preset == "tela-w4a8":
+    items.extend([
+        ("diffusion_models/minimax-h3-ref2va-int4.safetensors", 11773628456, "-", "sfumato-ai/MiniMax-H3-INT4", "dit/minimax-h3-ref2va-int4.safetensors"),
+        ("diffusion_models/minimax-h3-fl2va-int4.safetensors", 11776375210, "-", "sfumato-ai/MiniMax-H3-INT4", "dit/minimax-h3-fl2va-int4.safetensors"),
+        ("loras/pika_h3_flex_ref2va_v1_bf16.safetensors", 1956172304, "-", "@PRIVATE_ASSETS_HF_REPO@", "loras/pika_h3_flex_ref2va_v1_bf16.safetensors"),
+        ("vae/minimax_h3_video_vae_int8_convrot.safetensors", 2811065184, "/.autodl/Comfy-Org/MiniMax-H3/vae/minimax_h3_video_vae_int8_convrot.safetensors", "Comfy-Org/MiniMax-H3", "vae/minimax_h3_video_vae_int8_convrot.safetensors"),
+    ])
 elif preset:
     raise SystemExit(f"Unsupported preset: {preset}")
 
@@ -415,10 +436,68 @@ TAR_PY
   changed_nodes=$((changed_nodes + 1))
 done
 
+if [[ $preset == tela-w4a8 ]]; then
+  mkdir -p /root/.tela
+  ln -sfnT "$ACTIVE_COMFY/models" /root/.tela/models
+fi
+fetch_spec() {
+  case "$1" in
+    https://*) curl -fsSL --proto '=https' --proto-redir '=https' "$1" -o "$2" ;;
+    *) cp -- "$1" "$2" ;;
+  esac
+}
+if [[ -n $tela_spec || -n $gateway_spec ]]; then
+  state=/root/.autodl-comfy
+  mkdir -p "$state"
+  staging=$(mktemp -d "$state/.patch.XXXXXX")
+  trap 'rm -rf -- "$staging"' EXIT
+  if [[ -n $tela_spec ]]; then
+    fetch_spec "$tela_spec" "$staging/input"
+    if tar -tzf "$staging/input" >"$staging/list" 2>/dev/null; then
+      member=$(awk -F/ '$NF == "tela" { print }' "$staging/list")
+      [[ -n $member && $member != *$'\n'* ]] || die 'Expected one tela executable in archive'
+      tar -xzOf "$staging/input" -- "$member" >"$staging/tela"
+    else
+      mv "$staging/input" "$staging/tela"
+    fi
+    chmod 755 "$staging/tela"
+    "$staging/tela" doctor
+    if ! cmp -s "$staging/tela" /usr/local/bin/tela; then
+      install -m 755 "$staging/tela" /usr/local/bin/tela.new
+      mv -f /usr/local/bin/tela.new /usr/local/bin/tela
+      changed_runtime=1
+    fi
+  fi
+  if [[ -n $gateway_spec ]]; then
+    fetch_spec "$gateway_spec" "$staging/gateway.py"
+    "$PY_BIN" -m py_compile "$staging/gateway.py"
+    if ! cmp -s "$staging/gateway.py" "$state/cloud_gateway_6006.py"; then
+      chmod 755 "$staging/gateway.py"
+      mv -f "$staging/gateway.py" "$state/cloud_gateway_6006.py"
+      changed_runtime=1
+    fi
+    if [[ ! -f $state/bake.sh ]] || ! grep -q 'cloud_gateway_6006.py' "$state/bake.sh"; then
+      launcher="$(dirname "$0")/bake_autodl_base_image.sh"
+      [[ -f $launcher ]] || die 'Legacy image requires sibling bake_autodl_base_image.sh next to patch_cloud_assets.sh'
+      install -m 755 "$launcher" "$staging/bake.sh"
+      mv -f "$staging/bake.sh" "$state/bake.sh"
+      echo "$ACTIVE_COMFY" > "$state/comfy_dir"
+      echo "$PY_BIN" > "$state/python"
+      if [[ ! -x /root/start_comfyui_6006.sh ]]; then
+        cat > /root/start_comfyui_6006.sh <<'START'
+#!/usr/bin/env bash
+exec /root/.autodl-comfy/bake.sh --start "$@"
+START
+        chmod 755 /root/start_comfyui_6006.sh
+      fi
+      changed_runtime=1
+    fi
+  fi
+fi
 should_restart=0
 if ((force_restart)); then
   should_restart=1
-elif ((restart)) && ((changed_models > 0 || changed_nodes > 0)); then
+elif ((restart)) && ((changed_models > 0 || changed_nodes > 0 || changed_runtime)); then
   should_restart=1
 fi
 
@@ -426,18 +505,18 @@ if ((should_restart)); then
   echo "[patch-cloud] Gracefully restarting ComfyUI (changed_models=$changed_models changed_nodes=$changed_nodes)..."
   if [[ -x /root/start_comfyui_6006.sh && -s /root/.autodl-comfy/comfy_dir ]]; then
     echo "[patch-cloud] Switching/launching canonical ComfyUI via /root/start_comfyui_6006.sh..."
-    for pat in 'runtime_boot\.sh' 'runtime_control\.py' 'main\.py.*(--port|listen)'; do
+    for pat in 'runtime_boot\.sh' 'runtime_control\.py' 'cloud_gateway_6006\.py' 'main\.py.*(--port|listen)'; do
       for mpid in $(pgrep -f "$pat" 2>/dev/null || true); do
         kill -TERM "$mpid" 2>/dev/null || true
       done
     done
     for _ in {1..15}; do
-      if ! pgrep -f 'runtime_control\.py|main\.py.*(--port|listen)' >/dev/null 2>&1; then
+      if ! pgrep -f 'runtime_control\.py|cloud_gateway_6006\.py|main\.py.*(--port|listen)' >/dev/null 2>&1; then
         break
       fi
       sleep 1
     done
-    for mpid in $(pgrep -f 'runtime_control\.py|main\.py.*(--port|listen)' 2>/dev/null || true); do
+    for mpid in $(pgrep -f 'runtime_control\.py|cloud_gateway_6006\.py|main\.py.*(--port|listen)' 2>/dev/null || true); do
       kill -KILL "$mpid" 2>/dev/null || true
     done
     nohup /root/start_comfyui_6006.sh >/root/autodl-tmp/comfy-6006.log 2>&1 </dev/null &
@@ -474,7 +553,7 @@ if ((should_restart)); then
 
   ready=0
   for _ in {1..60}; do
-    if curl -fsS --max-time 3 http://127.0.0.1:6006/object_info >/dev/null 2>&1; then
+    if curl -fsS "${gateway_headers[@]}" --max-time 3 http://127.0.0.1:6006/object_info >/dev/null 2>&1; then
       ready=1
       break
     fi
@@ -486,9 +565,11 @@ fi
 
 if ((verify_u32)); then
   "$PY_BIN" - <<'VERIFY_PY'
-import json, urllib.request
-
-with urllib.request.urlopen("http://127.0.0.1:6006/object_info", timeout=30) as r:
+import json, os, urllib.request
+token = os.getenv("GATEWAY_TOKEN") or os.getenv("REMOTE_COMFY_TOKEN")
+headers = {os.getenv("REMOTE_COMFY_AUTH_HEADER", "Authorization"): token} if token else {}
+req = urllib.request.Request("http://127.0.0.1:6006/object_info", headers=headers)
+with urllib.request.urlopen(req, timeout=30) as r:
     info = json.load(r)
 
 required_nodes = [
@@ -539,4 +620,25 @@ print("[patch-cloud] VERIFY_U32 models_ok=", not missing_models, "missing_models
 if missing_nodes or missing_models:
     raise SystemExit(1)
 VERIFY_PY
+fi
+if ((verify_tela)); then
+  "$PY_BIN" - <<'PY'
+import json, os, urllib.request
+token = os.environ.get("GATEWAY_TOKEN") or os.environ.get("REMOTE_COMFY_TOKEN")
+header = os.environ.get("REMOTE_COMFY_AUTH_HEADER", "Authorization")
+req = urllib.request.Request("http://127.0.0.1:6006/tela/health", headers={header: token} if token else {})
+with urllib.request.urlopen(req, timeout=30) as resp:
+    health = json.load(resp)
+required = """loras/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors
+diffusion_models/minimax-h3-ref2va-int4.safetensors
+diffusion_models/minimax-h3-fl2va-int4.safetensors
+loras/pika_h3_flex_ref2va_v1_bf16.safetensors
+vae/minimax_h3_video_vae_int8_convrot.safetensors
+text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors
+vae/minimax_h3_audio_vae_fp32.safetensors""".splitlines()
+missing = [p for p in required if p.split("/")[1] not in health["models"].get(p.split("/")[0], [])]
+if missing or not health["tela_bin_ready"]:
+    raise SystemExit(f"Tela verification failed: binary={health['tela_bin_ready']} missing={missing}")
+print("Tela binary and profile weights ready")
+PY
 fi

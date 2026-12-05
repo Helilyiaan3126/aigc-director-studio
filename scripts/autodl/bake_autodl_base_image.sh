@@ -2,15 +2,21 @@
 # AutoDL ordinary container or AutoDL.Art App Instance provisioning. Run as root.
 set -euo pipefail
 export PYTHONUTF8=1 PYTHONUNBUFFERED=1
+gateway_headers=()
+gateway_token=${GATEWAY_TOKEN:-${REMOTE_COMFY_TOKEN:-}}
+if [[ -n $gateway_token ]]; then
+  gateway_headers=(-H "${REMOTE_COMFY_AUTH_HEADER:-Authorization}: $gateway_token")
+fi
 comfy=${COMFY_DIR:-}
 comfy_explicit=0
 if [[ -n $comfy ]]; then comfy_explicit=1; fi
 data=${AUTODL_DATA_DIR:-/root/autodl-tmp}
 state=/root/.autodl-comfy
 die() { echo "$*" >&2; exit 1; }
-krea=0 moss=0 private_nodes=0 verify=0 start=0 commit= tag=
+tela=0 krea=0 moss=0 private_nodes=0 verify=0 start=0 commit= tag=
 while (($#)); do
   case "$1" in
+    --with-tela) tela=1 ;;
     --with-krea2) krea=1 ;;
     --with-moss) moss=1 ;;
     --with-private-nodes) private_nodes=1 ;;
@@ -67,12 +73,16 @@ detect_python
 
 # Save the chosen profile in the image. Verify/start honors saved optional groups.
 if ((start || verify)) && [[ -f $state/groups ]]; then
-  read -r saved_krea saved_moss saved_priv < "$state/groups" || true
-  ((krea |= ${saved_krea:-0}, moss |= ${saved_moss:-0}, private_nodes |= ${saved_priv:-0}, 1))
+  read -r saved_krea saved_moss saved_priv saved_tela < "$state/groups" || true
+  ((tela |= ${saved_tela:-0}, krea |= ${saved_krea:-0}, moss |= ${saved_moss:-0}, private_nodes |= ${saved_priv:-0}, 1))
 fi
 
 manifest() {
   cat <<'MODELS'
+tela diffusion_models/minimax-h3-ref2va-int4.safetensors 11773628456 - sfumato-ai/MiniMax-H3-INT4 dit/minimax-h3-ref2va-int4.safetensors
+tela diffusion_models/minimax-h3-fl2va-int4.safetensors 11776375210 - sfumato-ai/MiniMax-H3-INT4 dit/minimax-h3-fl2va-int4.safetensors
+tela loras/pika_h3_flex_ref2va_v1_bf16.safetensors 1956172304 - @PRIVATE_ASSETS_HF_REPO@ loras/pika_h3_flex_ref2va_v1_bf16.safetensors
+tela vae/minimax_h3_video_vae_int8_convrot.safetensors 2811065184 /.autodl/Comfy-Org/MiniMax-H3/vae/minimax_h3_video_vae_int8_convrot.safetensors Comfy-Org/MiniMax-H3 vae/minimax_h3_video_vae_int8_convrot.safetensors
 base diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors 20970379616 /.autodl/Comfy-Org/MiniMax-H3/diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors Comfy-Org/MiniMax-H3 diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors
 base diffusion_models/Cobijada_H3_Hybrid_Uncensored_pruned_hybrid_int8_convrot_pruned.safetensors 20970382008 /.autodl/86/77/8a/86778a03dfccf4f3d150e6ec99ae7050 Winnougan/Cobijada_Minimax-H3_Hybrid_Pruned_ComfyUI Cobijada_H3_Hybrid_Uncensored_pruned_hybrid_int8_convrot_pruned.safetensors
 base diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors 20970379616 /.autodl/Comfy-Org/MiniMax-H3/diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors Comfy-Org/MiniMax-H3 diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors
@@ -102,16 +112,18 @@ MODELS
 }
 
 assets() {
-  "$py" - "$1" "$krea" "$moss" "$private_nodes" "$comfy" "$data" 3< <(manifest) <<'PY'
+  "$py" - "$1" "$krea" "$moss" "$private_nodes" "$comfy" "$data" "$tela" 3< <(manifest) <<'PY'
 import json, os, shutil, struct, sys, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
 
-mode, krea, moss, private_nodes, comfy_str, data_str = sys.argv[1:]
+mode, krea, moss, private_nodes, comfy_str, data_str, tela = sys.argv[1:]
 comfy_dir = Path(comfy_str)
 data_dir = Path(data_str)
 root = data_dir / "models"
 extra_models_dir = data_dir / "comfy-data" / "models"
 groups = {"base"} | ({"krea"} if krea == "1" else set()) | ({"moss"} if moss == "1" else set())
+if tela == "1":
+    groups.add("tela")
 loaders = {
     "diffusion_models": ("UNETLoader", "unet_name"),
     "vae": ("VAELoader", "vae_name"),
@@ -122,8 +134,15 @@ loaders = {
 errors = []
 
 if mode == "verify":
-    with urllib.request.urlopen("http://127.0.0.1:6006/object_info", timeout=30) as response:
+    token = os.getenv("GATEWAY_TOKEN") or os.getenv("REMOTE_COMFY_TOKEN")
+    headers = {os.getenv("REMOTE_COMFY_AUTH_HEADER", "Authorization"): token} if token else {}
+    with urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:6006/object_info", headers=headers), timeout=30) as response:
         info = json.load(response)
+    if tela == "1":
+        with urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:6006/tela/health", headers=headers), timeout=30) as response:
+            health = json.load(response)
+        if not health["tela_bin_ready"]:
+            errors.append("tela binary")
     nodes = (
         "MiniMaxH3ReferenceToVideo MiniMaxH3ImageToVideo MiniMaxH3AddGuide MiniMaxH3SigmaShift "
         "MiniMaxH3ImageConditioning BlockSparseAttention ModelAttentionBackend "
@@ -289,6 +308,8 @@ for line in os.fdopen(3):
     try:
         if mode == "verify":
             folder, name = rel.split("/", 1)
+            if group == "tela" and name not in health["models"][folder]:
+                raise ValueError("Tela 未枚举")
             loader, field = loaders[folder]
             if loader not in info:
                 if folder == "latent_upscale_models" and private_nodes != "1":
@@ -449,7 +470,7 @@ PORT_PY
     old=$(cat "$state/pid" 2>/dev/null || true)
     for pid in $pids; do
       cmd_flat=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)
-      if [[ $pid != "$old" && $cmd_flat != *main.py* && $cmd_flat != *runtime_control.py* ]]; then
+      if [[ $pid != "$old" && $cmd_flat != *main.py* && $cmd_flat != *runtime_control.py* && $cmd_flat != *cloud_gateway_6006.py* ]]; then
         die "6006 已被非 ComfyUI 服务占用 (pid=$pid): $cmd_flat"
       fi
     done
@@ -479,11 +500,25 @@ PORT_PY
   if [[ -d /root/autodl-tmp/comfy-data/output ]]; then
     out_dir="/root/autodl-tmp/comfy-data/output"
   fi
+  if [[ -f $state/cloud_gateway_6006.py ]]; then
+    mkdir -p /root/.tela
+    ln -sfnT "$comfy/models" /root/.tela/models
+    "$py" "$comfy/main.py" "${flags[@]}" --listen 127.0.0.1 --port 8188 --output-directory "$out_dir" 9>&- &
+    comfy_pid=$!
+    "$py" "$state/cloud_gateway_6006.py" --tela-models "$comfy/models" --work-dir "$data/tela-work" 9>&- &
+    gateway_pid=$!
+    trap 'kill -TERM "$comfy_pid" "$gateway_pid" 2>/dev/null || true; wait || true' EXIT
+    trap 'exit 143' TERM INT
+    exec 9>&-
+    wait -n "$comfy_pid" "$gateway_pid"
+    exit $?
+  fi
   exec "$py" "$comfy/main.py" "${flags[@]}" --listen 0.0.0.0 --port 6006 --output-directory "$out_dir" 9>&-
 }
 
 if ((start)); then
   start_comfy "$@"
+  exit $?
 fi
 
 if [[ ! -f $comfy/main.py ]]; then
@@ -523,7 +558,15 @@ apt-get clean >/dev/null 2>&1 || true
 
 echo "$comfy" > "$state/comfy_dir"
 echo "$py" > "$state/python"
-echo "$krea $moss $private_nodes" > "$state/groups"
+echo "$krea $moss $private_nodes $tela" > "$state/groups"
+gateway_src="$(dirname "$0")/cloud_gateway_6006.py"
+if [[ -f $gateway_src && ! $gateway_src -ef $state/cloud_gateway_6006.py ]]; then
+  install -m 755 "$gateway_src" "$state/cloud_gateway_6006.py"
+fi
+if ((tela)); then
+  mkdir -p /root/.tela
+  ln -sfnT "$comfy/models" /root/.tela/models
+fi
 if [[ ! "$0" -ef "$state/bake.sh" ]]; then install -m 755 "$0" "$state/bake.sh"; fi
 cat > /root/start_comfyui_6006.sh <<'START'
 #!/usr/bin/env bash
@@ -540,7 +583,7 @@ nohup /root/start_comfyui_6006.sh >"$log" 2>&1 </dev/null &
 pid=$!
 echo "日志 $log"
 while kill -0 "$pid" 2>/dev/null; do
-  if [[ $(cat "$state/pid" 2>/dev/null || true) == "$pid" ]] && curl -fsS --max-time 3 http://127.0.0.1:6006/system_stats >/dev/null 2>&1; then
+  if [[ $(cat "$state/pid" 2>/dev/null || true) == "$pid" ]] && curl -fsS "${gateway_headers[@]}" --max-time 3 http://127.0.0.1:6006/system_stats >/dev/null 2>&1; then
     tail -n 60 "$log"
     assets verify
     df -h / "$data"

@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import compiler
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -190,7 +191,7 @@ def validate_graph_against_object_info(
     }
 
 
-def resolve_target_comfy_url(cfg, target=None, explicit_url=None):
+def resolve_target_comfy_url(cfg, target=None, explicit_url=None, *, tela_only=False):
     from compute_targets import cloud_slots, local_url
 
     target = target or "cloud:auto"
@@ -205,13 +206,15 @@ def resolve_target_comfy_url(cfg, target=None, explicit_url=None):
     if explicit_url and explicit_url.strip():
         return explicit_url.strip().rstrip("/"), "参数指定"
 
+    def reachable(url):
+        status, _ = _comfy_get_json(url, "/tela/health" if tela_only else "/history?max_items=1", cfg, timeout=6)
+        return 200 <= status < 300 or (tela_only and status == 404)
+
     names = cloud_slots(cfg) if target in ("auto", "cloud:auto") else [target.split(":")[1]]
     for slot in names:
         url = str(cfg.get(f"REMOTE_COMFY_{slot.upper()}_URL") or "").strip().rstrip("/")
-        if url:
-            st, _ = _comfy_get_json(url, "/history?max_items=1", cfg, timeout=6)
-            if 200 <= st < 300:
-                return url, f"静态地址({slot})"
+        if url and reachable(url):
+            return url, f"静态地址({slot})"
 
     if AUTODL_MANAGER.is_configured(cfg):
         token = str(cfg.get("AUTODL_TOKEN") or "").strip()
@@ -228,10 +231,8 @@ def resolve_target_comfy_url(cfg, target=None, explicit_url=None):
                 try:
                     snap = client.get_snapshot(uid)
                     url = extract_service_url(snap)
-                    if url:
-                        http_st, _ = _comfy_get_json(url, "/history?max_items=1", cfg, timeout=6)
-                        if 200 <= http_st < 300:
-                            return url, f"AutoDL运行中实例({slot} {mask_uuid(uid)})"
+                    if url and reachable(url):
+                        return url, f"AutoDL运行中实例({slot} {mask_uuid(uid)})"
                 except Exception:
                     continue
         return None, "AutoDL 实例当前处于关机/未就绪状态（未主动开机）"
@@ -294,14 +295,13 @@ def run_preflight(
         items = [(str(name), draft_graph, schema)]
     else:
         items = _resolve_targets(list(targets or []), include_disabled=include_all or target == "local:tela")
-    from compute_targets import tela_available
+    from compute_targets import cloud_slots, tela_available
     tela_results = [dict(target=name, backend="tela", ok=tela_available(active_cfg), missing_nodes=[],
                          note="Tela 独立后端，跳过 ComfyUI 节点检查")
                     for name, _, schema in items if schema and schema.get("backend") == "tela"]
     items = [item for item in items if (item[2] or {}).get("backend") != "tela"]
     if target == "local:tela":
         import shutil
-        import re
         profiles = load_profiles(include_disabled=True)
         directory = active_cfg.get("TELA_MODELS")
         for row in tela_results:
@@ -312,11 +312,13 @@ def run_preflight(
             row["missing_models"] = [p for p in paths if not directory or not (Path(directory) / p).is_file()
                                      and not any(x.is_file() for x in Path(directory).rglob(Path(p).name))]
             row["ok"] = row["ok"] and row["binaryReady"] and not row["missing_models"]
-    if target == "local:tela" or (tela_results and not items):
+    if target == "local:tela" or (target is None and not explicit_url and not cloud_slots(active_cfg) and tela_results and not items):
         return dict(ok=bool(tela_results) and all(r["ok"] for r in tela_results), reachable=None,
                     source="Tela 配置检查", maskedHost="", results=tela_results)
-    live_url, source_desc = resolve_target_comfy_url(active_cfg, target, explicit_url)
+    live_url, source_desc = resolve_target_comfy_url(active_cfg, target, explicit_url, tela_only=bool(tela_results and not items))
     if not live_url:
+        for row in tela_results:
+            row.update(ok=False, note=source_desc)
         return {
             "ok": False,
             "reachable": False,
@@ -328,8 +330,36 @@ def run_preflight(
     trusted_urls = {str(active_cfg.get(key) or "").rstrip("/") for key in ("REMOTE_COMFY_PRIMARY_URL", "REMOTE_COMFY_BACKUP_URL")}
     if (target or "").startswith("local:") or (explicit_url and live_url not in trusted_urls):
         active_cfg = dict(active_cfg, REMOTE_COMFY_TOKEN="")
+    if tela_results:
+        status, health = _comfy_get_json(live_url, "/tela/health", active_cfg, timeout=10)
+        profiles = load_profiles(include_disabled=True)
+        for row in tela_results:
+            row.update(ok=False, missing_models=[], invalid_enums=[], missing_required_inputs=[])
+            if status != 200 or not isinstance(health, dict) or not health.get("ok"):
+                row.update(missing_nodes=[{"node_id": "gateway", "class_type": "TelaGateway(/tela/health)"}],
+                           note="云端实例未部署 6006 统一薄网关")
+                continue
+            settings = (draft_manifest or profiles[row["target"]]).get("tela", {})
+            models = health.get("models") or {}
+            video = ["minimax_h3_video_vae_int8_convrot.safetensors"]
+            if "vae-video-dec=int8" not in settings.get("quant", []):
+                video.append("minimax_h3_video_vae_fp16.safetensors")
+            required = [("vae", video), ("vae", ["minimax_h3_audio_vae_fp32.safetensors"]),
+                        ("text_encoders", ["qwen3vl_32b_minimax_h3_int8_convrot.safetensors"])]
+            if settings.get("checkpoint"):
+                required.append(("diffusion_models", [settings["checkpoint"]]))
+            for lora in settings.get("loras", []):
+                required.append(("loras", [re.sub(r":-?[0-9.]+(?::(?:fold|branch|ref))?$", "", lora)]))
+            for field, choices in required:
+                present = models.get(field, [])
+                if not any(name == entry or Path(entry).name == Path(name).name for name in choices for entry in present):
+                    row["missing_models"].append(dict(node_id="tela", class_type="TelaEngine", field=field,
+                                                      value=" / ".join(choices)))
+            row["binaryReady"] = bool(health.get("tela_bin_ready"))
+            row["note"] = "云端 Tela 模型检查" if row["binaryReady"] else "云端 Tela 可执行文件未就绪"
+            row["ok"] = row["binaryReady"] and not row["missing_models"]
     try:
-        obj_info = fetch_object_info(live_url, active_cfg, timeout=30)
+        obj_info = fetch_object_info(live_url, active_cfg, timeout=30) if items else {}
     except RuntimeError:
         return {
             "ok": False,
@@ -395,6 +425,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[通过] {item['target']}")
             continue
         print(f"[缺件/异常] {item['target']}")
+        if item.get("note"):
+            print(f"  - {item['note']}")
         for m in item["missing_nodes"]:
             print(f"  - 缺节点 {m['class_type']} (node {m['node_id']})")
         for m in item["missing_models"]:
