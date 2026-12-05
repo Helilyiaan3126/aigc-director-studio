@@ -1,3 +1,5 @@
+import { pollJobProgress } from "@/studio-ext/job-progress";
+import { GenerationProgressSurface } from "@/studio-ext/components/generation-progress-surface";
 import {
     AlertTriangle,
     ArrowLeft,
@@ -338,7 +340,13 @@ function StudioVideoWorkbench({ projectId }: { projectId: string }) {
 
 function VideoCardSidebarItem({ card, active, onClick }: { card: VideoCard; active: boolean; onClick: () => void }) {
     const activeCandidates = card.candidates.filter((c) => !c.rejected).length;
-    const isRunning = card.candidates.some((c) => c.status === "queued" || c.status === "running");
+    const candidate = card.candidates.find(c => !c.rejected && (c.status === "queued" || c.status === "running")) || card.candidates.find(c => !c.rejected);
+    const pollId = !active && candidate?.dispatchMode === "local" && (candidate.status === "queued" || candidate.status === "running") ? candidate.id : undefined;
+    useEffect(() => {
+        if (!pollId) return;
+        return pollJobProgress(async () => { await useVideoCardsStore.getState().syncCandidate(card.projectId, card.id, pollId).catch(() => {}); });
+    }, [card.projectId, card.id, pollId]);
+    const isRunning = candidate?.status === "queued" || candidate?.status === "running";
 
     return (
         <button
@@ -377,6 +385,8 @@ function VideoCardSidebarItem({ card, active, onClick }: { card: VideoCard; acti
                     <span>{activeCandidates} 候选</span>
                 </div>
             </div>
+            {candidate && (candidate.status === "queued" || candidate.status === "running") && <GenerationProgressSurface key={candidate.id} variant="inline" status={candidate.status} progress={candidate.progress} />}
+            {candidate?.status === "failed" && <span className="block line-clamp-2 text-xs text-red-600 dark:text-red-300">{candidate.error || "生成失败"}</span>}
         </button>
     );
 }

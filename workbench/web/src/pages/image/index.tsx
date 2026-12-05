@@ -1,6 +1,7 @@
-import { ArrowLeft, ArrowRight, BookOpen, CheckSquare, ClipboardPaste, Download, FolderPlus, History, ImagePlus, LoaderCircle, PenLine, Plus, SlidersHorizontal, Sparkles, Trash2, Upload, Video } from "lucide-react";
+import { GenerationProgressSurface } from "@/studio-ext/components/generation-progress-surface";
+import { ArrowLeft, ArrowRight, BookOpen, CheckSquare, ClipboardPaste, Download, FolderPlus, History, ImagePlus, PenLine, Plus, SlidersHorizontal, Sparkles, Trash2, Upload, Video } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { App, Button, Checkbox, Drawer, Dropdown, Empty, Image, Input, Modal, Progress, Select, Tag, Tooltip, Typography, type MenuProps } from "antd";
+import { App, Button, Checkbox, Drawer, Dropdown, Empty, Image, Input, Modal, Select, Tag, Tooltip, type MenuProps } from "antd";
 import localforage from "localforage";
 import { saveAs } from "file-saver";
 import { useTranslation } from "react-i18next";
@@ -29,7 +30,6 @@ import { useEngineProfilesStore } from "@/studio-ext/stores/use-engine-profiles-
 import { useProjectAssetsStore } from "@/studio-ext/stores/use-project-assets-store";
 import { useStudioStore } from "@/studio-ext/stores/use-studio-store";
 import { useVideoCardsStore } from "@/studio-ext/stores/use-video-cards-store";
-import { progressPercent } from "@/studio-ext/job-progress";
 import type { JobProgress, VideoCard } from "@/studio-ext/types";
 
 type GeneratedImage = {
@@ -828,47 +828,11 @@ function ResultImageCard({
 }
 
 function PendingImageCard({ progress }: { progress?: JobProgress }) {
-    const percent = progressPercent(progress);
-    const { t } = useTranslation();
-    return (
-        <div className="relative aspect-square overflow-hidden rounded-lg border border-dashed border-stone-300 bg-stone-50 dark:border-stone-700 dark:bg-stone-900">
-            <div
-                className="absolute inset-0 opacity-60"
-                style={{
-                    backgroundImage: "radial-gradient(circle, rgba(120,113,108,0.35) 1.4px, transparent 1.6px)",
-                    backgroundSize: "16px 16px",
-                }}
-            />
-            <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-sm text-stone-500 dark:text-stone-400">
-                <LoaderCircle className="size-6 animate-spin" />
-                <span>{progress?.label || progress?.stage || t("workbench.generating")}</span>
-                {percent !== undefined && <Progress className="!w-2/3" size="small" status="active" percent={percent} />}
-                <div className="flex gap-2 text-xs">
-                    {progress?.currentStep !== undefined && !!progress.totalSteps && <span>步数 {progress.currentStep}/{progress.totalSteps}</span>}
-                    {progress?.elapsedSec !== undefined && <span>已耗时 {Math.floor(progress.elapsedSec)} 秒</span>}
-                </div>
-            </div>
-        </div>
-    );
+    return <GenerationProgressSurface className="flex aspect-square flex-col justify-center" status="running" progress={progress} />;
 }
 
 function FailedImageCard({ error, onRetry }: { error: string; onRetry: () => void }) {
-    const { t } = useTranslation();
-    return (
-        <div className="overflow-hidden rounded-lg border border-red-200 bg-red-50 dark:border-red-950 dark:bg-red-950/20">
-            <div className="flex aspect-square flex-col items-center justify-center gap-3 p-5 text-center">
-                <div className="text-sm font-medium text-red-600 dark:text-red-300">{t("workbench.failed")}</div>
-                <Typography.Paragraph ellipsis={{ rows: 4 }} className="!mb-0 !text-xs !text-red-500 dark:!text-red-300">
-                    {error}
-                </Typography.Paragraph>
-            </div>
-            <div className="flex justify-end border-t border-red-200 p-3 dark:border-red-950">
-                <Button size="small" danger onClick={onRetry}>
-                    {t("workbench.retry")}
-                </Button>
-            </div>
-        </div>
-    );
+    return <GenerationProgressSurface className="flex aspect-square flex-col justify-center" status="failed" error={error} onRetry={onRetry} />;
 }
 
 function updateResult(results: GenerationResult[], slotId: string, next: Partial<GenerationResult>) {

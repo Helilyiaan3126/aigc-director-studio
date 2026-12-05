@@ -67,10 +67,11 @@ export async function executeCanvasImageGeneration(
     config: AiConfig,
     prompt: string,
     references: ReferenceImage[],
-    { signal, params, projectId = useCanvasStore.getState().studioProjectId || useStudioStore.getState().activeProjectId || undefined }:
-        { signal?: AbortSignal; params?: Record<string, unknown>; projectId?: string | null } = {},
+    { signal, onProgress, params, projectId = useCanvasStore.getState().studioProjectId || useStudioStore.getState().activeProjectId || undefined }:
+        { signal?: AbortSignal; onProgress?: (progress: JobProgress) => void; params?: Record<string, unknown>; projectId?: string | null } = {},
 ): Promise<CanvasImageResult[]> {
     if (!isEngineImageModel(config.model)) {
+        onProgress?.({ stage: "running", label: "云端生图中", elapsedSec: 0 });
         return references.length ? requestEdit(config, prompt, references, { signal }) : requestGeneration(config, prompt, { signal });
     }
     const targetProjectId = projectId || undefined;
@@ -81,7 +82,7 @@ export async function executeCanvasImageGeneration(
     const count = Math.max(1, Math.floor(Number(config.count) || 1));
     for (let index = 0; index < count; index++) {
         const result = await runEngineImageGeneration({
-            projectId: targetProjectId, profileId, prompt, params: { ...defaultParamsForSchema(schema), ...params }, references: engineReferences, signal,
+            projectId: targetProjectId, profileId, prompt, params: { ...defaultParamsForSchema(schema), ...params }, references: engineReferences, signal, onProgress,
         });
         images.push({
             id: nanoid(),

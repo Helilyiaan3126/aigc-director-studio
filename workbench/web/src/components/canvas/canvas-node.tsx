@@ -1,3 +1,7 @@
+import { projectFileUrl, studioApi } from "@/studio-ext/api";
+import { pollJobProgress } from "@/studio-ext/job-progress";
+import { useVideoCardsStore } from "@/studio-ext/stores/use-video-cards-store";
+import { GenerationProgressSurface } from "@/studio-ext/components/generation-progress-surface";
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import { ChevronRight, Copy, Download, Group, Image as ImageIcon, Music2, Puzzle, RefreshCw, Star, Trash2, Video } from "lucide-react";
@@ -460,9 +464,10 @@ function NodeContent(props: NodeContentRendererProps) {
     if (props.node.type === CanvasNodeType.Config && props.renderNodeContent) return props.renderNodeContent(props.node);
     if (props.isBatchRoot && props.node.type === CanvasNodeType.Image) return <ImageNodeContent {...props} />;
     if (props.node.type === CanvasNodeType.Text && props.node.metadata?.texts?.length && (props.node.metadata.status !== "error" || props.node.metadata.texts.some((text) => text.content))) return <TextContent {...props} />;
-    if (props.node.metadata?.status === "loading") return <LoadingContent theme={props.theme} />;
-    if (props.node.metadata?.status === "error") return <ErrorContent node={props.node} theme={props.theme} onRetry={props.onRetry} />;
+    if (props.node.metadata?.status === "loading") return <LoadingContent node={props.node} />;
+    if (props.node.metadata?.status === "error") return <ErrorContent node={props.node} onRetry={props.onRetry} />;
 
+    if (props.node.type === CanvasNodeType.Video && props.node.metadata?.studioCardId) return <LinkedVideoContent {...props} cardId={props.node.metadata.studioCardId} />;
     const Renderer = nodeContentRenderers[props.node.type as CanvasNodeType];
     if (Renderer) return <Renderer {...props} />;
 
@@ -499,36 +504,12 @@ function GroupNodeContent({ node, theme, groupChildCount }: NodeContentRendererP
     );
 }
 
-function LoadingContent({ theme }: Pick<NodeContentRendererProps, "theme">) {
-    const { t } = useTranslation();
-    return (
-        <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.activeStroke }}>
-            <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />
-            <span className="text-[10px] tracking-[0.2em]">{t("canvas.node.generating")}</span>
-        </div>
-    );
+function LoadingContent({ node }: Pick<NodeContentRendererProps, "node">) {
+    return <GenerationProgressSurface status="running" progress={node.metadata?.progress} />;
 }
 
-function ErrorContent({ node, theme, onRetry }: Pick<NodeContentRendererProps, "node" | "theme" | "onRetry">) {
-    const { t } = useTranslation();
-    return (
-        <div className="flex max-w-[260px] flex-col items-center gap-3 px-5 text-center">
-            <div className="text-xs leading-5 text-red-300">{node.metadata?.errorDetails || t("canvas.node.failed")}</div>
-            <button
-                type="button"
-                className="inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition hover:scale-[1.02]"
-                style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
-                onClick={(event) => {
-                    event.stopPropagation();
-                    onRetry?.(node);
-                }}
-                onMouseDown={(event) => event.stopPropagation()}
-            >
-                <RefreshCw className="size-3.5" />
-                {t("canvas.node.retry")}
-            </button>
-        </div>
-    );
+function ErrorContent({ node, onRetry }: Pick<NodeContentRendererProps, "node" | "onRetry">) {
+    return <GenerationProgressSurface status="failed" error={node.metadata?.errorDetails} onRetry={onRetry && (() => onRetry(node))} />;
 }
 
 function MissingPluginContent({ theme, type }: Pick<NodeContentRendererProps, "theme"> & { type: string }) {
@@ -704,6 +685,37 @@ function EmptyImageContent({ theme }: NodeContentRendererProps) {
     );
 }
 
+function LinkedVideoContent(props: NodeContentRendererProps & { cardId: string }) {
+    const { node, cardId } = props;
+    const projectId = node.metadata?.studioProjectId;
+    const card = useVideoCardsStore(s => s.cards.find(c => c.id === cardId && (!projectId || c.projectId === projectId)));
+    useEffect(() => {
+        if (!projectId || card) return;
+        let active = true;
+        void studioApi.getCard(projectId, cardId).then(({ card }) => {
+            if (active) useVideoCardsStore.getState().upsertCardLocal(card);
+        }).catch(() => {});
+        return () => { active = false; };
+    }, [card, cardId, projectId]);
+    const candidate = card?.candidates.find(c => !c.rejected);
+    const pollId = candidate?.dispatchMode === "local" && (candidate.status === "queued" || candidate.status === "running") ? candidate.id : undefined;
+    const ownerId = card?.projectId;
+    useEffect(() => {
+        if (!pollId || !ownerId) return;
+        return pollJobProgress(async () => { await useVideoCardsStore.getState().syncCandidate(ownerId, cardId, pollId).catch(() => {}); });
+    }, [ownerId, cardId, pollId]);
+    const completed = card?.candidates.find(c => !c.rejected && c.status === "completed" && c.outputRelPath);
+    const src = node.metadata?.content || (ownerId && completed?.outputRelPath ? projectFileUrl(ownerId, completed.outputRelPath) : undefined);
+    const surface = candidate && candidate.status !== "completed" && (
+        <GenerationProgressSurface key={candidate.id} variant={src ? "inline" : "card"} status={candidate.status} progress={candidate.progress} error={candidate.error} rawLog={candidate.rawLog} />
+    );
+    if (!src) return surface || <VideoNodeContent {...props} />;
+    return <div className="relative h-full w-full">
+        <video src={src} controls className="h-full w-full rounded-[18px] bg-black object-contain" data-canvas-video={node.id} data-canvas-no-zoom />
+        {surface && <div className="absolute inset-x-1 bottom-10">{surface}</div>}
+    </div>;
+}
+
 function VideoNodeContent({ node, theme }: NodeContentRendererProps) {
     const { t } = useTranslation();
     if (!node.metadata?.content)
@@ -798,7 +810,7 @@ function ImageContent({
                         className={`pointer-events-none block h-full w-full select-none ${node.metadata?.freeResize ? "object-fill" : "object-contain"}`}
                     />
                 ) : (
-                    <ImageSlotStatus image={primaryImage} />
+                    <ImageSlotStatus image={primaryImage} onRetry={() => primaryImage && onRetryBatchImage?.(primaryImage.id)} />
                 )}
             </div>
             {primaryImage?.status === "error" ? <BatchImageFailureActions placement="left" onRetry={() => onRetryBatchImage?.(primaryImage.id)} onDelete={() => onDeleteBatchImage?.(primaryImage.id)} /> : null}
@@ -879,7 +891,7 @@ function ExpandedImageCard({ node, image, index, scale, onView, onSetPrimary, on
                 onView();
             }}
         >
-            {image.content ? <img src={source} alt={node.title} draggable={false} className="pointer-events-none h-full w-full select-none object-contain" /> : <ImageSlotStatus image={image} />}
+            {image.content ? <img src={source} alt={node.title} draggable={false} className="pointer-events-none h-full w-full select-none object-contain" /> : <ImageSlotStatus image={image} onRetry={onRetry} />}
             {image.content ? (
                 <div className="pointer-events-none absolute inset-x-2 top-2 flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover/node:pointer-events-auto group-hover/node:opacity-100">
                     <button type="button" className="flex h-8 min-w-0 flex-1 items-center justify-center gap-1 rounded-lg border px-1.5 text-[10px] font-medium shadow-[0_6px_18px_rgba(15,23,42,.16)] backdrop-blur-md transition hover:scale-[1.02]" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.activeText }} title={t("common.download")} onClick={(event) => (event.stopPropagation(), onDownload())}>
@@ -917,16 +929,8 @@ function BatchImageFailureActions({ placement, onRetry, onDelete }: { placement:
     );
 }
 
-function ImageSlotStatus({ image }: { image?: CanvasNodeImage }) {
-    const theme = canvasThemes[useThemeStore((state) => state.theme)];
-    const { t } = useTranslation();
-    const failed = image?.status === "error";
-    return (
-        <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-6 text-center" style={{ background: theme.node.fill, color: failed ? theme.node.text : theme.node.activeStroke }}>
-            {failed ? <span className="text-xs leading-5">{image.errorDetails || t("canvas.node.failed")}</span> : <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />}
-            {!failed ? <span className="text-[10px] tracking-[0.2em]">{t("canvas.node.generating")}</span> : null}
-        </div>
-    );
+function ImageSlotStatus({ image, onRetry }: { image?: CanvasNodeImage; onRetry?: () => void }) {
+    return <GenerationProgressSurface status={image?.status === "error" ? "failed" : "running"} progress={image?.progress} error={image?.errorDetails} onRetry={onRetry} />;
 }
 
 function ImageInfoBar({ node }: { node: CanvasNodeData }) {

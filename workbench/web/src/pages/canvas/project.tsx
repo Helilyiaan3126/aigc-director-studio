@@ -1,3 +1,4 @@
+import type { JobProgress } from "@/studio-ext/types";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent as ReactChangeEvent, Dispatch, DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, SetStateAction } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
@@ -360,6 +361,22 @@ function InfiniteCanvasPage() {
         [cleanupAssetImages],
     );
 
+    const reportImageProgress = useCallback((targetId: string, configId?: string, imageId?: string) => (progress: JobProgress) => {
+        setNodes(prev => prev.map(node => {
+            if (node.id === configId && node.type === CanvasNodeType.Config)
+                return { ...node, metadata: { ...node.metadata, progress, status: NODE_STATUS_LOADING, errorDetails: undefined } };
+            if (node.id !== targetId) return node;
+            const images = node.metadata?.images?.map(image => image.id === imageId ? { ...image, progress } : image);
+            return { ...node, metadata: { ...node.metadata, progress, images } };
+        }));
+    }, []);
+
+    const finishConfigProgress = useCallback((configId?: string, errorDetails?: string) => {
+        if (configId) setNodes(prev => prev.map(node => node.id === configId
+            ? { ...node, metadata: { ...node.metadata, progress: undefined, status: errorDetails ? NODE_STATUS_ERROR : NODE_STATUS_SUCCESS, errorDetails } }
+            : node));
+    }, []);
+
     const startGenerationRequest = useCallback((targetNodeId: string, originNodeId: string, runningId = originNodeId, controller = new AbortController()) => {
         const previous = generationRequestsRef.current.get(targetNodeId);
         if (previous?.controller !== controller) previous?.controller.abort();
@@ -394,7 +411,7 @@ function InfiniteCanvasPage() {
                 const generationConfig = buildGenerationConfig(effectiveConfig, node, "video");
                 if (!isAiConfigReady(generationConfig, generationConfig.model)) {
                     if (silent) {
-                        setNodes((prev) => prev.map((item) => (item.id === node.id ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails: t("workbench.configFirst") } } : item)));
+                        setNodes((prev) => prev.map((item) => (item.id === node.id ? { ...item, metadata: { ...item.metadata, progress: undefined, status: NODE_STATUS_ERROR, errorDetails: t("workbench.configFirst") } } : item)));
                         return;
                     }
                     openConfigDialog(true);
@@ -468,9 +485,10 @@ function InfiniteCanvasPage() {
                           ...node,
                           metadata: {
                               ...node.metadata,
+                              progress: undefined,
                               status: NODE_STATUS_IDLE,
                               errorDetails: undefined,
-                              images: node.metadata.images?.map((image) => (image.status === NODE_STATUS_LOADING ? { ...image, status: NODE_STATUS_ERROR, errorDetails: t("common.requestCanceled") } : image)),
+                              images: node.metadata.images?.map((image) => (image.status === NODE_STATUS_LOADING ? { ...image, progress: undefined, status: NODE_STATUS_ERROR, errorDetails: t("common.requestCanceled") } : image)),
                               texts: node.metadata.texts?.map((text) => (text.status === NODE_STATUS_LOADING ? { ...text, status: NODE_STATUS_ERROR, errorDetails: t("common.requestCanceled") } : text)),
                           },
                       }
@@ -2238,17 +2256,20 @@ function InfiniteCanvasPage() {
             setDialogNodeId(childId);
             if (!payload.generate) return;
             setRunningNodeId(childId);
-            const controller = startGenerationRequest(childId, node.id, childId);
+            const configId = findRetrySourceNode(node.id, nodesRef.current, connectionsRef.current)?.id;
+            const controller = startGenerationRequest(childId, configId || node.id, childId);
             try {
-                const [{ dataUrl, id: _imageId, ...studioImage }] = await executeCanvasImageGeneration(generationConfig, prompt, references, { signal: controller.signal, params: node.metadata?.engineParams });
+                const [{ dataUrl, id: _imageId, ...studioImage }] = await executeCanvasImageGeneration(generationConfig, prompt, references, { signal: controller.signal, onProgress: reportImageProgress(childId, configId), params: node.metadata?.engineParams });
                 const uploaded = await uploadImage(dataUrl, { signal: controller.signal });
                 const size = fitNodeSize(uploaded.width, uploaded.height, node.width, node.height);
-                setNodes((prev) => prev.map((item) => (item.id === childId ? { ...item, width: size.width, height: size.height, metadata: { ...item.metadata, ...imageMetadata(uploaded), ...studioImage, prompt, ...generationMetadata } } : item)));
+                setNodes((prev) => prev.map((item) => (item.id === childId ? { ...item, width: size.width, height: size.height, metadata: { ...item.metadata, progress: undefined, ...imageMetadata(uploaded), ...studioImage, prompt, ...generationMetadata } } : item)));
+                finishConfigProgress(configId);
             } catch (error) {
                 if (isGenerationCanceled(error)) return;
                 const errorDetails = error instanceof Error ? error.message : t("canvas.projectPage.maskFailed");
                 message.error(errorDetails);
-                setNodes((prev) => prev.map((item) => (item.id === childId ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails } } : item)));
+                finishConfigProgress(configId, errorDetails);
+                setNodes((prev) => prev.map((item) => (item.id === childId ? { ...item, metadata: { ...item.metadata, progress: undefined, status: NODE_STATUS_ERROR, errorDetails } } : item)));
             } finally {
                 finishGenerationRequest(childId, controller);
                 setRunningNodeId(null);
@@ -2314,21 +2335,24 @@ function InfiniteCanvasPage() {
             setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: node.id, toNodeId: childId }]);
             setSelectedNodeIds(new Set([childId]));
             setDialogNodeId(childId);
-            const controller = startGenerationRequest(childId, node.id, childId);
+            const configId = findRetrySourceNode(node.id, nodesRef.current, connectionsRef.current)?.id;
+            const controller = startGenerationRequest(childId, configId || node.id, childId);
             try {
                 const [{ dataUrl, id: _imageId, ...studioImage }] = await executeCanvasImageGeneration(
                     generationConfig,
                     prompt,
                     [{ id: node.id, name: `${node.title || node.id}.png`, type: node.metadata.mimeType || "image/png", dataUrl: node.metadata.content, storageKey: node.metadata.storageKey, studioAssetRelPath: node.metadata.studioAssetRelPath, studioProjectId: node.metadata.studioProjectId }],
-                    { signal: controller.signal, params: node.metadata?.engineParams },
+                    { signal: controller.signal, onProgress: reportImageProgress(childId, configId), params: node.metadata?.engineParams },
                 );
                 const uploaded = await uploadImage(dataUrl, { signal: controller.signal });
                 const size = fitNodeSize(uploaded.width, uploaded.height, imageConfig.width, imageConfig.height);
-                setNodes((prev) => prev.map((item) => (item.id === childId ? { ...item, width: size.width, height: size.height, metadata: { ...item.metadata, ...imageMetadata(uploaded), ...studioImage, prompt, ...generationMetadata, engineParams: node.metadata?.engineParams } } : item)));
+                setNodes((prev) => prev.map((item) => (item.id === childId ? { ...item, width: size.width, height: size.height, metadata: { ...item.metadata, progress: undefined, ...imageMetadata(uploaded), ...studioImage, prompt, ...generationMetadata, engineParams: node.metadata?.engineParams } } : item)));
+                finishConfigProgress(configId);
             } catch (error) {
                 if (isGenerationCanceled(error)) return;
                 const errorDetails = error instanceof Error ? error.message : t("canvas.projectPage.generationFailed");
-                setNodes((prev) => prev.map((item) => (item.id === childId ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails } } : item)));
+                finishConfigProgress(configId, errorDetails);
+                setNodes((prev) => prev.map((item) => (item.id === childId ? { ...item, metadata: { ...item.metadata, progress: undefined, status: NODE_STATUS_ERROR, errorDetails } } : item)));
             } finally {
                 finishGenerationRequest(childId, controller);
                 setRunningNodeId(null);
@@ -2584,17 +2608,17 @@ function InfiniteCanvasPage() {
                     const fullPrompt = (builtinPanel.promptPrefix || "") + scene;
                     const context = await hydrateNodeGenerationContext(buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, fullPrompt));
                     const refs = context.referenceImages;
-                    const [image] = await executeCanvasImageGeneration({ ...generationConfig, count: "1" }, context.prompt, refs, { signal: controller.signal, params: sourceNode.metadata?.engineParams });
+                    const [image] = await executeCanvasImageGeneration({ ...generationConfig, count: "1" }, context.prompt, refs, { signal: controller.signal, onProgress: reportImageProgress(nodeId), params: sourceNode.metadata?.engineParams });
                     const uploaded = await uploadImage(image.dataUrl, { signal: controller.signal });
                     setNodes((prev) =>
-                        prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, ...imageMetadata(uploaded), studioAssetRelPath: image.studioAssetRelPath, studioProjectId: image.studioProjectId, prompt: scene, model: generationConfig.model, status: NODE_STATUS_SUCCESS, errorDetails: undefined } } : node)),
+                        prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, progress: undefined, ...imageMetadata(uploaded), studioAssetRelPath: image.studioAssetRelPath, studioProjectId: image.studioProjectId, prompt: scene, model: generationConfig.model, status: NODE_STATUS_SUCCESS, errorDetails: undefined } } : node)),
                     );
                     setDialogNodeId(null);
                 } catch (error) {
                     if (!isGenerationCanceled(error)) {
                         const errorDetails = error instanceof Error ? error.message : t("canvas.projectPage.generationFailed");
                         message.error(errorDetails);
-                        setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_ERROR, errorDetails } } : node)));
+                        setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, progress: undefined, status: NODE_STATUS_ERROR, errorDetails } } : node)));
                     }
                 } finally {
                     finishGenerationRequest(nodeId, controller);
@@ -2710,7 +2734,7 @@ function InfiniteCanvasPage() {
                     const projectId = useCanvasStore.getState().studioProjectId || useStudioStore.getState().activeProjectId;
                     const generateImage = async (imageId: string) => {
                         try {
-                            const [image] = await executeCanvasImageGeneration({ ...generationConfig, count: "1" }, effectivePrompt, referenceImages, { signal: controller.signal, params: generationMetadata.engineParams, projectId });
+                            const [image] = await executeCanvasImageGeneration({ ...generationConfig, count: "1" }, effectivePrompt, referenceImages, { signal: controller.signal, onProgress: reportImageProgress(rootId, nodeId, imageId), params: generationMetadata.engineParams, projectId });
                             const uploaded = await uploadImage(image.dataUrl, { signal: controller.signal });
                             const imageSize = fitNodeSize(uploaded.width, uploaded.height, imageConfig.width, imageConfig.height);
                             const item: CanvasNodeImage = { id: imageId, status: NODE_STATUS_SUCCESS, content: uploaded.url, storageKey: uploaded.storageKey, naturalWidth: uploaded.width, naturalHeight: uploaded.height, bytes: uploaded.bytes, mimeType: uploaded.mimeType, studioAssetRelPath: image.studioAssetRelPath, studioProjectId: image.studioProjectId };
@@ -2741,14 +2765,13 @@ function InfiniteCanvasPage() {
                                 }),
                             );
                             hasSuccess = true;
-                            if (isConfigNode) setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS, errorDetails: undefined } } : node)));
                             return true;
                         } catch (error) {
                             if (isGenerationCanceled(error)) return false;
                             const errorDetails = error instanceof Error ? error.message : t("canvas.projectPage.generationFailed");
                             if (!firstError) firstError = errorDetails;
                             hasFailure = true;
-                            setNodes((prev) => prev.map((node) => (node.id === rootId ? { ...node, metadata: { ...node.metadata, images: node.metadata?.images?.map((image) => (image.id === imageId ? { ...image, status: NODE_STATUS_ERROR, errorDetails } : image)) } } : node)));
+                            setNodes((prev) => prev.map((node) => (node.id === rootId ? { ...node, metadata: { ...node.metadata, images: node.metadata?.images?.map((image) => (image.id === imageId ? { ...image, progress: undefined, status: NODE_STATUS_ERROR, errorDetails } : image)) } } : node)));
                         }
                         return false;
                     };
@@ -2771,9 +2794,9 @@ function InfiniteCanvasPage() {
                     setNodes((prev) =>
                         prev.map((node) =>
                             node.id === nodeId && isConfigNode
-                                ? { ...node, metadata: { ...node.metadata, status: hasSuccess ? NODE_STATUS_SUCCESS : NODE_STATUS_ERROR, errorDetails: hasSuccess ? undefined : t("canvas.projectPage.generationFailed") } }
+                                ? { ...node, metadata: { ...node.metadata, progress: undefined, status: hasFailure ? NODE_STATUS_ERROR : NODE_STATUS_SUCCESS, errorDetails: firstError || undefined } }
                                 : node.id === rootId
-                                  ? { ...node, metadata: { ...node.metadata, status: hasSuccess ? NODE_STATUS_SUCCESS : NODE_STATUS_ERROR, errorDetails: hasSuccess ? undefined : t("canvas.projectPage.allFailed") } }
+                                  ? { ...node, metadata: { ...node.metadata, progress: undefined, status: hasSuccess ? NODE_STATUS_SUCCESS : NODE_STATUS_ERROR, errorDetails: hasSuccess ? undefined : firstError } }
                                     : node,
                         ),
                     );
@@ -3046,7 +3069,7 @@ function InfiniteCanvasPage() {
                 hasSavedImageMetadata && savedImageMetadata ? await resolveMetadataReferences(savedImageMetadata) : useReferenceImages ? (context?.referenceImages.length ? context.referenceImages : sourceNodeReferenceImages(sourceNode)) : [];
             if (useReferenceImages && !retryReferenceImages) {
                 message.error(t("canvas.projectPage.referenceMissing"));
-                setNodes((prev) => prev.map((item) => (item.id === node.id ? { ...item, metadata: { ...item.metadata, status: item.metadata?.content ? NODE_STATUS_SUCCESS : NODE_STATUS_ERROR, errorDetails: item.metadata?.content ? undefined : t("canvas.projectPage.referenceMissing"), images: item.metadata?.images?.map((image) => (image.id === imageId ? { ...image, status: NODE_STATUS_ERROR, errorDetails: t("canvas.projectPage.referenceMissing") } : image)) } } : item)));
+                setNodes((prev) => prev.map((item) => (item.id === node.id ? { ...item, metadata: { ...item.metadata, status: item.metadata?.content ? NODE_STATUS_SUCCESS : NODE_STATUS_ERROR, errorDetails: item.metadata?.content ? undefined : t("canvas.projectPage.referenceMissing"), images: item.metadata?.images?.map((image) => (image.id === imageId ? { ...image, progress: undefined, status: NODE_STATUS_ERROR, errorDetails: t("canvas.projectPage.referenceMissing") } : image)) } } : item)));
                 return;
             }
             const retryImages = retryReferenceImages || [];
@@ -3089,7 +3112,7 @@ function InfiniteCanvasPage() {
                 }
 
                 const [image] = await executeCanvasImageGeneration(generationConfig, prompt, useReferenceImages ? retryImages : [], {
-                    signal: controller.signal, params: savedImageMetadata?.engineParams ?? sourceNode.metadata?.engineParams,
+                    signal: controller.signal, onProgress: reportImageProgress(node.id, sourceNode.id, imageId || node.metadata?.primaryImageId), params: savedImageMetadata?.engineParams ?? sourceNode.metadata?.engineParams,
                 });
                 const uploadedImage = await uploadImage(image.dataUrl, { signal: controller.signal });
                 const imageConfig = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
@@ -3118,6 +3141,8 @@ function InfiniteCanvasPage() {
                     : buildImageGenerationMetadata(useReferenceImages ? "edit" : "generation", generationConfig, 1, retryImages);
                 setNodes((prev) =>
                     prev.map((item) => {
+                        if (item.id === sourceNode.id && item.type === CanvasNodeType.Config)
+                            return { ...item, metadata: { ...item.metadata, progress: undefined, status: NODE_STATUS_SUCCESS, errorDetails: undefined } };
                         if (item.id !== node.id) return item;
                         const makePrimary = !imageId || imageId === item.metadata?.primaryImageId || !item.metadata?.content;
                         const edge = imageId ? Math.max(item.width, item.height) : 0;
@@ -3128,6 +3153,7 @@ function InfiniteCanvasPage() {
                             ...(makePrimary ? { width: imageSize.width, height: imageSize.height, ...(imageId ? { position: { x: item.position.x + item.width / 2 - imageSize.width / 2, y: item.position.y + item.height / 2 - imageSize.height / 2 } } : {}) } : {}),
                             metadata: {
                                 ...item.metadata,
+                                progress: undefined,
                                 ...(makePrimary ? { ...imageMetadata(uploadedImage), studioAssetRelPath: image.studioAssetRelPath, studioProjectId: image.studioProjectId } : { status: NODE_STATUS_SUCCESS }),
                                 images: item.metadata?.images?.map((current) => (current.id === retryImage.id ? retryImage : current)),
                                 primaryImageId: makePrimary ? retryImage.id : item.metadata?.primaryImageId,
@@ -3148,13 +3174,15 @@ function InfiniteCanvasPage() {
                                   ...item,
                                   metadata: {
                                       ...item.metadata,
+                                      progress: undefined,
                                       status: item.metadata?.content ? NODE_STATUS_SUCCESS : NODE_STATUS_ERROR,
                                       errorDetails: item.metadata?.content ? undefined : errorDetails,
-                                      images: item.metadata?.images?.map((image) => (image.id === imageId ? { ...image, status: NODE_STATUS_ERROR, errorDetails } : image)),
+                                      images: item.metadata?.images?.map((image) => (image.id === imageId ? { ...image, progress: undefined, status: NODE_STATUS_ERROR, errorDetails } : image)),
                                       ...(isVideoTaskFailed(error) && item.type === CanvasNodeType.Video ? { videoTaskId: undefined } : {}),
                                   },
                               }
-                            : item,
+                            : item.id === sourceNode.id && item.type === CanvasNodeType.Config
+                              ? { ...item, metadata: { ...item.metadata, progress: undefined, status: NODE_STATUS_ERROR, errorDetails } } : item,
                     ),
                 );
             } finally {

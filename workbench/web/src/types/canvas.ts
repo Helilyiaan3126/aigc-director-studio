@@ -1,3 +1,4 @@
+import type { JobProgress } from "@/studio-ext/types";
 export type Position = {
     x: number;
     y: number;
@@ -26,6 +27,7 @@ export type CanvasGenerationMode = "text" | "image" | "video" | "audio";
 export type CanvasImageGenerationType = "generation" | "edit";
 
 export type CanvasNodeImage = {
+    progress?: JobProgress;
     studioAssetRelPath?: string;
     studioProjectId?: string;
     id: string;
@@ -47,6 +49,7 @@ export type CanvasNodeText = {
 };
 
 export type CanvasNodeMetadata = {
+    progress?: JobProgress;
     engineParams?: Record<string, unknown>;
     content?: string;
     composerContent?: string;

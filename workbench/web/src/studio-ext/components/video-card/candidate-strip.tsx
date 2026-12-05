@@ -1,22 +1,20 @@
+import { GenerationProgressSurface } from "@/studio-ext/components/generation-progress-surface";
 import { useEffect, useMemo, useState } from "react";
 import {
-    AlertCircle,
     Archive,
     CheckCircle2,
     ChevronDown,
     ChevronRight,
     Download,
     Eye,
-    FileText,
-    LoaderCircle,
     RotateCcw,
     Sparkles,
     Undo2,
     Wand2,
 } from "lucide-react";
-import { App, Button, Dropdown, Empty, Modal, Progress, Segmented, Tag, Tooltip } from "antd";
+import { App, Button, Dropdown, Empty, Modal, Segmented, Tag, Tooltip } from "antd";
 
-import { pollJobProgress, progressPercent, progressSummary } from "@/studio-ext/job-progress";
+import { pollJobProgress, progressSummary } from "@/studio-ext/job-progress";
 import { projectFileUrl } from "@/studio-ext/api";
 import { useVideoCardsStore } from "@/studio-ext/stores/use-video-cards-store";
 import type { Candidate, VideoCard } from "@/studio-ext/types";
@@ -303,9 +301,7 @@ function CandidateTile({
     const activeRelPath = view2k && has2k && upscale?.outputRelPath ? upscale.outputRelPath : candidate.outputRelPath;
     const videoUrl = activeRelPath ? projectFileUrl(projectId, activeRelPath) : "";
 
-    const isRunning = candidate.status === "queued" || candidate.status === "running";
     const isUpscaling = upscale?.status === "queued" || upscale?.status === "running";
-    const progressPct = progressPercent(candidate.progress);
 
     return (
         <div
@@ -355,35 +351,8 @@ function CandidateTile({
                         controls
                         className={`${compact ? "aspect-video max-h-48" : "aspect-video"} w-full bg-black object-contain`}
                     />
-                ) : isRunning ? (
-                    <div className="flex aspect-video flex-col items-center justify-center gap-2 bg-stone-100 p-4 text-center text-xs text-stone-600 dark:bg-stone-900 dark:text-stone-300">
-                        <LoaderCircle className="size-6 animate-spin" />
-                        <div className="font-medium">
-                            {candidate.progress?.label || candidate.progress?.stage || (candidate.status === "queued" ? "排队中..." : "生成中...")}
-                        </div>
-                        {progressPct !== undefined ? (
-                            <div className="w-48">
-                                <Progress percent={progressPct} size="small" status="active" />
-                            </div>
-                        ) : null}
-                        <div className="flex items-center gap-2 text-[11px] text-stone-500">
-                            {candidate.progress?.currentStep !== undefined && candidate.progress?.totalSteps ? (
-                                <span>
-                                    步数 {candidate.progress.currentStep}/{candidate.progress.totalSteps}
-                                </span>
-                            ) : null}
-                            {candidate.progress?.queuePosition !== undefined && <span>队列位置 {candidate.progress.queuePosition}</span>}
-                            {candidate.progress?.elapsedSec !== undefined ? <span>已耗时 {Math.floor(candidate.progress.elapsedSec)} 秒</span> : null}
-                        </div>
-                    </div>
                 ) : (
-                    <div className="flex aspect-video flex-col items-center justify-center gap-2 bg-red-50/70 p-4 text-center text-xs text-red-600 dark:bg-red-950/20 dark:text-red-300">
-                        <AlertCircle className="size-6" />
-                        <div className="line-clamp-2 max-w-full font-medium">{candidate.error || "生成失败"}</div>
-                        <Button size="small" icon={<FileText className="size-3.5" />} onClick={onOpenLog}>
-                            查看日志
-                        </Button>
-                    </div>
+                    <GenerationProgressSurface status={candidate.status === "completed" ? "failed" : candidate.status} progress={candidate.progress} error={candidate.error} rawLog={candidate.rawLog} onRetry={onReroll} onViewLog={onOpenLog} />
                 )}
             </div>
 

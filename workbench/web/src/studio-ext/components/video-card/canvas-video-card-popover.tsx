@@ -1,3 +1,4 @@
+import { GenerationProgressSurface } from "@/studio-ext/components/generation-progress-surface";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
@@ -23,7 +24,7 @@ import { defaultParamsForSchema, getEngineVideoProfiles, snapH3Frames, validateP
 import { useEngineProfilesStore } from "@/studio-ext/stores/use-engine-profiles-store";
 import { useStudioStore } from "@/studio-ext/stores/use-studio-store";
 import { useVideoCardsStore } from "@/studio-ext/stores/use-video-cards-store";
-import { pollJobProgress, progressSummary } from "@/studio-ext/job-progress";
+import { pollJobProgress } from "@/studio-ext/job-progress";
 import type { Candidate, ProfileSchema, VideoCard } from "@/studio-ext/types";
 import { useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -686,18 +687,8 @@ export function CanvasVideoCardPopover({
                             controls
                             className="aspect-video max-h-36 w-full rounded-lg bg-black object-contain"
                         />
-                    ) : activeCandidate && (activeCandidate.status === "queued" || activeCandidate.status === "running") ? (
-                        <div className="flex items-center gap-2 py-2 text-xs" style={{ color: theme.node.muted }}>
-                            <LoaderCircle className="size-3.5 animate-spin" />
-                            <span>
-                                {progressSummary(activeCandidate.progress, activeCandidate.status === "queued" ? "排队中" : "生成中...")}
-                                {activeCandidate.progress?.currentStep !== undefined && activeCandidate.progress?.totalSteps
-                                    ? ` (${activeCandidate.progress.currentStep}/${activeCandidate.progress.totalSteps})`
-                                    : ""}
-                            </span>
-                        </div>
-                    ) : activeCandidate?.status === "failed" ? (
-                        <div className="truncate text-xs text-red-500">失败：{activeCandidate.error || "未知错误"}</div>
+                    ) : activeCandidate && (activeCandidate.status === "queued" || activeCandidate.status === "running" || activeCandidate.status === "failed") ? (
+                        <GenerationProgressSurface key={activeCandidate.id} variant="inline" status={activeCandidate.status} progress={activeCandidate.progress} error={activeCandidate.error} rawLog={activeCandidate.rawLog} onRetry={() => void handleDispatch(activeCandidate)} />
                     ) : null}
                 </div>
             ) : null}

@@ -1,3 +1,4 @@
+import { GenerationProgressSurface } from "@/studio-ext/components/generation-progress-surface";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
@@ -16,7 +17,7 @@ import {
 import { App, Button, Drawer, Empty, Input, Segmented, Tag, Tooltip } from "antd";
 
 import { projectFileUrl } from "@/studio-ext/api";
-import { pollJobProgress, progressSummary } from "@/studio-ext/job-progress";
+import { pollJobProgress } from "@/studio-ext/job-progress";
 import { CandidateStrip } from "@/studio-ext/components/video-card/candidate-strip";
 import { naturalCompareShotId } from "@/studio-ext/schema-helpers";
 import { useEngineProfilesStore } from "@/studio-ext/stores/use-engine-profiles-store";
@@ -389,6 +390,7 @@ function ShotBoardTile({
 
     const upscale = completedTarget?.upscale;
     const runningCandidate = item.card.candidates.find(c => !c.rejected && (c.status === "running" || c.status === "queued"));
+    const candidate = runningCandidate || item.latestCandidate;
     const upscaleBusy = upscaling || upscale?.status === "queued" || upscale?.status === "running";
     const previewRelPath =
         upscale?.status === "completed" && upscale.outputRelPath
@@ -419,11 +421,14 @@ function ShotBoardTile({
                     <span
                         className={`inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${STATUS_BADGE_CLASS[item.status]}`}
                     >
-                        {item.status === "running" ? progressSummary(runningCandidate?.progress, STATUS_LABEL.running) : STATUS_LABEL[item.status]}
+                        {STATUS_LABEL[item.status]}
                     </span>
                 </div>
             </div>
 
+            {candidate && (candidate.status === "running" || candidate.status === "queued" || candidate.status === "failed") && (
+                <GenerationProgressSurface key={candidate.id} variant="inline" status={candidate.status} progress={candidate.progress} error={candidate.error} />
+            )}
             <div className="relative h-[260px] w-full overflow-hidden bg-stone-950 sm:h-[280px]">
                 {previewRelPath ? (
                     <video

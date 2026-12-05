@@ -1,3 +1,4 @@
+import { GenerationProgressSurface } from "@/studio-ext/components/generation-progress-surface";
 import type { CSSProperties } from "react";
 import { Image as ImageIcon, LoaderCircle, MessageSquare, Music2, Play, Settings2, Square, Video } from "lucide-react";
 import { Button, Segmented } from "antd";
@@ -115,6 +116,17 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, onConfigC
                 )}
             </div>
 
+            {(isRunning || node.metadata?.status === "loading" || node.metadata?.status === "error") && (
+                <div className="mb-2 cursor-default" onMouseDown={(event) => event.stopPropagation()}>
+                    <GenerationProgressSurface
+                        variant="inline"
+                        status={isRunning || node.metadata?.status === "loading" ? "running" : "failed"}
+                        progress={node.metadata?.progress}
+                        error={node.metadata?.errorDetails}
+                        onRetry={() => onGenerate(node.id)}
+                    />
+                </div>
+            )}
             <Button
                 type="primary"
                 className="mt-auto !h-9 !w-full !cursor-pointer !rounded-lg"
