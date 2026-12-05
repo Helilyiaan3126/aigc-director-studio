@@ -81,8 +81,8 @@ manifest() {
   cat <<'MODELS'
 tela diffusion_models/minimax-h3-ref2va-int4.safetensors 11773628456 - sfumato-ai/MiniMax-H3-INT4 dit/minimax-h3-ref2va-int4.safetensors
 tela diffusion_models/minimax-h3-fl2va-int4.safetensors 11776375210 - sfumato-ai/MiniMax-H3-INT4 dit/minimax-h3-fl2va-int4.safetensors
-tela loras/pika_h3_flex_ref2va_v1_bf16.safetensors 1956172304 - @PRIVATE_ASSETS_HF_REPO@ loras/pika_h3_flex_ref2va_v1_bf16.safetensors
-tela vae/minimax_h3_video_vae_int8_convrot.safetensors 2811065184 /.autodl/Comfy-Org/MiniMax-H3/vae/minimax_h3_video_vae_int8_convrot.safetensors Comfy-Org/MiniMax-H3 vae/minimax_h3_video_vae_int8_convrot.safetensors
+tela loras/pika_h3_flex_ref2va_v1_bf16.safetensors 1956172304 /.autodl/18/b6/39/18b639dd4eefb21d416317698978f296 @PRIVATE_ASSETS_HF_REPO@ loras/pika_h3_flex_ref2va_v1_bf16.safetensors
+tela vae/minimax_h3_video_vae_int8_convrot.safetensors 2811065184 /.autodl/15/22/fc/1522fc49e094bb75c704ee519582252d Comfy-Org/MiniMax-H3 vae/minimax_h3_video_vae_int8_convrot.safetensors
 base diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors 20970379616 /.autodl/Comfy-Org/MiniMax-H3/diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors Comfy-Org/MiniMax-H3 diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors
 base diffusion_models/Cobijada_H3_Hybrid_Uncensored_pruned_hybrid_int8_convrot_pruned.safetensors 20970382008 /.autodl/86/77/8a/86778a03dfccf4f3d150e6ec99ae7050 Winnougan/Cobijada_Minimax-H3_Hybrid_Pruned_ComfyUI Cobijada_H3_Hybrid_Uncensored_pruned_hybrid_int8_convrot_pruned.safetensors
 base diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors 20970379616 /.autodl/Comfy-Org/MiniMax-H3/diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors Comfy-Org/MiniMax-H3 diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors

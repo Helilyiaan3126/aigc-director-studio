@@ -221,8 +221,8 @@ elif preset == "tela-w4a8":
     items.extend([
         ("diffusion_models/minimax-h3-ref2va-int4.safetensors", 11773628456, "-", "sfumato-ai/MiniMax-H3-INT4", "dit/minimax-h3-ref2va-int4.safetensors"),
         ("diffusion_models/minimax-h3-fl2va-int4.safetensors", 11776375210, "-", "sfumato-ai/MiniMax-H3-INT4", "dit/minimax-h3-fl2va-int4.safetensors"),
-        ("loras/pika_h3_flex_ref2va_v1_bf16.safetensors", 1956172304, "-", "@PRIVATE_ASSETS_HF_REPO@", "loras/pika_h3_flex_ref2va_v1_bf16.safetensors"),
-        ("vae/minimax_h3_video_vae_int8_convrot.safetensors", 2811065184, "/.autodl/Comfy-Org/MiniMax-H3/vae/minimax_h3_video_vae_int8_convrot.safetensors", "Comfy-Org/MiniMax-H3", "vae/minimax_h3_video_vae_int8_convrot.safetensors"),
+        ("loras/pika_h3_flex_ref2va_v1_bf16.safetensors", 1956172304, "/.autodl/18/b6/39/18b639dd4eefb21d416317698978f296", "@PRIVATE_ASSETS_HF_REPO@", "loras/pika_h3_flex_ref2va_v1_bf16.safetensors"),
+        ("vae/minimax_h3_video_vae_int8_convrot.safetensors", 2811065184, "/.autodl/15/22/fc/1522fc49e094bb75c704ee519582252d", "Comfy-Org/MiniMax-H3", "vae/minimax_h3_video_vae_int8_convrot.safetensors"),
     ])
 elif preset:
     raise SystemExit(f"Unsupported preset: {preset}")
@@ -454,18 +454,35 @@ if [[ -n $tela_spec || -n $gateway_spec ]]; then
   if [[ -n $tela_spec ]]; then
     fetch_spec "$tela_spec" "$staging/input"
     if tar -tzf "$staging/input" >"$staging/list" 2>/dev/null; then
+      if grep -qE '(^/|(^|/)\.\.(/|$))' "$staging/list"; then
+        die 'Unsafe path in tela archive'
+      fi
       member=$(awk -F/ '$NF == "tela" { print }' "$staging/list")
       [[ -n $member && $member != *$'\n'* ]] || die 'Expected one tela executable in archive'
-      tar -xzOf "$staging/input" -- "$member" >"$staging/tela"
+      if grep -q '^bin/tela$' "$staging/list"; then
+        tar -xzf "$staging/input" -C /usr/local
+        ldconfig /usr/local/lib 2>/dev/null || true
+        /usr/local/bin/tela doctor
+        changed_runtime=1
+      else
+        tar -xzOf "$staging/input" -- "$member" >"$staging/tela"
+        chmod 755 "$staging/tela"
+        "$staging/tela" doctor
+        if ! cmp -s "$staging/tela" /usr/local/bin/tela; then
+          install -m 755 "$staging/tela" /usr/local/bin/tela.new
+          mv -f /usr/local/bin/tela.new /usr/local/bin/tela
+          changed_runtime=1
+        fi
+      fi
     else
       mv "$staging/input" "$staging/tela"
-    fi
-    chmod 755 "$staging/tela"
-    "$staging/tela" doctor
-    if ! cmp -s "$staging/tela" /usr/local/bin/tela; then
-      install -m 755 "$staging/tela" /usr/local/bin/tela.new
-      mv -f /usr/local/bin/tela.new /usr/local/bin/tela
-      changed_runtime=1
+      chmod 755 "$staging/tela"
+      "$staging/tela" doctor
+      if ! cmp -s "$staging/tela" /usr/local/bin/tela; then
+        install -m 755 "$staging/tela" /usr/local/bin/tela.new
+        mv -f /usr/local/bin/tela.new /usr/local/bin/tela
+        changed_runtime=1
+      fi
     fi
   fi
   if [[ -n $gateway_spec ]]; then
