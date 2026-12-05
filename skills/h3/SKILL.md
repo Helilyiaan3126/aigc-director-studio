@@ -144,11 +144,17 @@ N/A
 
 当用户让你看画布、改镜头卡、处理批注，或把生图送进视频卡渲染时，按以下顺序操作（详细接口、Codex 生图优先策略与 7 套启用主力 / 19 套配方选型见 [references/workbench-and-profiles.md](references/workbench-and-profiles.md)）：
 
+**画布拓扑先行（工作台生图硬红线）**：凡在工作台执行静态生图、参考改图或批量出片，必须先通过 `workbench_apply_canvas_ops` 将参考图源节点、配置卡或生图卡及上游连线挂入主画布，再按画布规矩触发生成，严禁跳过画布在外部黑箱直出后再倒贴回画布走捷径。仅当用户本人在外部纯 Codex 对话里已经手动生好成图时，才允许把既有成图存入 `STUDIO_ROOT/projects/<projectId>/assets/generated/` 并通过 `metadata.studioAssetRelPath` 贴回画布。
+
 1. **优先走标准 stdio MCP 工具**（若当前客户端无 MCP，改用仓库自带 `node scripts/workbench-cli.mjs ...` 调本地 Bridge `http://127.0.0.1:17373`）。
 2. **先看摘要，不倾倒整张画布**：调用 `workbench_get_digest` 获取当前画布概览、待处理批注和关联镜头卡。
 3. **看局部框选批注必读原图与裁图**：调用 `workbench_get_annotation({ annotationId })`，直接看返回的红框总览图与局部放大图，不要盲猜位置。
 4. **改画布或镜头卡**：
-   - 改节点/连线/排布：调用 `workbench_apply_canvas_ops`，带上当前 `expectedRevision` 和简短中文 `summary`；如果外部 Codex 对话直接生出了图片，存入 `STUDIO_ROOT/projects/<projectId>/assets/generated/` 后通过该方法（`metadata.studioAssetRelPath`）贴回画布；
+   - 改节点/连线/排布：调用 `workbench_apply_canvas_ops`，带上当前 `expectedRevision` 和简短中文 `summary`；如果用户本人在外部纯 Codex 对话里已手动生好图片，才允许存入 `STUDIO_ROOT/projects/<projectId>/assets/generated/` 后通过该方法（`metadata.studioAssetRelPath`）贴回画布；
    - 改视频卡提示词、参考槽或 profile：调用 `workbench_update_video_card`（用户已在「生图」页点「转视频」建好 `fl2va_8step` 首/尾帧卡片时，直接回写三段式提示词即可）。
 5. **改完回写待验收**：调用 `workbench_resolve_annotation`，把状态设为 `awaiting_review`（不要直接标 `resolved`），留给用户在右侧工作台看高亮后点击通过或打回。
 6. **需要持续审片时**：调用 `workbench_wait_for_annotation` 等待下一条批注。
+
+---
+
+> **收尾记录**：实际采用本技能完成交付、纠偏、失败或终止时，由最终交付者按当前技能 ID 与实际版本上报一次 `nmem skills outcome`（或 MCP `report_skill_outcome`）；若用户中途改法后最终交付，须选 `completed_with_deviation` 并写清 `--deviations` 与 `--missing`。
