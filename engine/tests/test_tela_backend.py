@@ -141,6 +141,47 @@ class TelaTests(unittest.TestCase):
                 self.assertEqual((spec["spark"], spec["spark_warmup"], spec["spark_topk"], spec["crf"]),
                                  ("on", 0.17, 0.20, 14))
 
+    def test_fl2va_turbo_profiles(self):
+        first = self.root / "first.png"
+        last = self.root / "last.png"
+        first.write_bytes(b"first")
+        last.write_bytes(b"last")
+        first_abs, last_abs = str(first.resolve()), str(last.resolve())
+        for tier, width, height, square in ((480, 864, 480, 640), (768, 1344, 768, 1024), (1080, 1920, 1088, 1440)):
+            profile = f"tela_fl2va_w4a8_{tier}p"
+            for aspect, dims in (("16:9", (width, height)), ("9:16", (height, width)), ("1:1", (square, square))):
+                shot = compiler.compile_shot(dict(
+                    self.spec, profile=profile, refs={"first_frame": first_abs, "last_frame": last_abs}, aspect=aspect,
+                ))
+                spec = shot["tela_spec"]
+                self.assertEqual((shot["mode"], shot["width"], shot["height"], shot["steps"], shot["sampler"]),
+                                 ("i2va", dims[0], dims[1], 8, "euler"))
+                self.assertEqual((spec["checkpoint"], spec["shift"], spec["cfg"]),
+                                 ("minimax-h3-fl2va-int4.safetensors", "6/3", 1.0))
+                self.assertEqual(spec["quant"], ["dit=w4a8", "attn-dense=fp8", "attn-sparse=fp8",
+                                                 "vae-video-enc=fp16", "vae-video-dec=int8", "text=int8"])
+                self.assertEqual(spec["loras"], ["minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors:1.0:branch"])
+                self.assertEqual(spec["knots"], "1.0,0.976744,0.947368,0.909091,0.857143,0.782609,0.666667,0.461538,0.0")
+                self.assertEqual((spec["first_frame"], spec["last_frame"], spec["refs"]), (first_abs, last_abs, []))
+            first_only = compiler.compile_shot(dict(self.spec, profile=profile, refs={"first_frame": first_abs}))
+            self.assertEqual((first_only["tela_spec"]["first_frame"], first_only["tela_spec"]["last_frame"]),
+                             (first_abs, None))
+            with self.assertRaisesRegex(compiler.CompileError, "首帧"):
+                compiler.compile_shot(dict(self.spec, profile=profile, refs={"last_frame": last_abs}))
+            with self.assertRaisesRegex(compiler.CompileError, "不支持槽位"):
+                compiler.compile_shot(dict(self.spec, profile=profile, refs={"first_frame": first_abs, "image3": last_abs}))
+        cfg = engine_settings.load_engine_config()
+        shot = compiler.compile_shot(dict(
+            self.spec, profile="tela_fl2va_w4a8_768p", refs={"first_frame": first_abs, "last_frame": last_abs},
+        ))
+        tela_runner.execute(shot, cfg)
+        render = [data for route, _, data in self.daemon.calls if route == "/render"][-1]
+        self.assertEqual((render["first_frame"], render["last_frame"], render["sampler"]), (first_abs, last_abs, "euler"))
+        self.assertNotIn("steps", render)
+        self.assertIn("shift=6/3", render["options"])
+        self.assertIn("checkpoint=minimax-h3-fl2va-int4.safetensors", render["options"])
+        self.assertIn("lora=minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors:1.0:branch", render["options"])
+
     def test_ref_size_precedence_and_validation(self):
         image = self.root / "ref.png"
         image.write_bytes(b"ref")

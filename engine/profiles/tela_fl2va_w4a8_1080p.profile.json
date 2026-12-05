@@ -1,0 +1,138 @@
+{
+  "id": "tela_fl2va_w4a8_1080p",
+  "label": "首尾帧 · 1080P 极速版 (Tela W4A8 · 8步)",
+  "mode": "i2va",
+  "kind": "video",
+  "backend": "tela",
+  "default_target": "local:tela",
+  "enabled": false,
+  "pro_enabled": true,
+  "max_refs": 2,
+  "presets": {
+    "16:9": [
+      1920,
+      1088
+    ],
+    "9:16": [
+      1088,
+      1920
+    ],
+    "1:1": [
+      1440,
+      1440
+    ]
+  },
+  "tela": {
+    "checkpoint": "minimax-h3-fl2va-int4.safetensors",
+    "quant": [
+      "dit=w4a8",
+      "attn-dense=fp8",
+      "attn-sparse=fp8",
+      "vae-video-enc=fp16",
+      "vae-video-dec=int8",
+      "text=int8"
+    ],
+    "loras": [
+      "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors:1.0:branch"
+    ],
+    "sampler": "euler",
+    "steps": 8,
+    "knots": "1.0,0.976744,0.947368,0.909091,0.857143,0.782609,0.666667,0.461538,0.0",
+    "cfg": 1.0,
+    "shift": "6/3",
+    "spark": "on",
+    "spark_warmup": 0.17,
+    "spark_topk": 0.2,
+    "step_cache": "off",
+    "crf": 14,
+    "pix_fmt": "yuv420p",
+    "vram_budget": "auto",
+    "preload_codecs": "auto"
+  },
+  "order": 6,
+  "summary": "Tela W4A8 + 8步 FL2VA 加速 · 1080P 极速高清首尾帧（纯首尾帧，严格 32 倍数分辨率）",
+  "steps": 8,
+  "sampler": "euler",
+  "fps": 24,
+  "default_duration_sec": 8,
+  "uses_speed_slider": false,
+  "supports_keyframe_guides": false,
+  "default_upscale_2k": false,
+  "tags": [
+    "tela",
+    "w4a8",
+    "fl2va",
+    "turbo"
+  ],
+  "slots": [
+    {
+      "key": "first_frame",
+      "label": "首帧图",
+      "mediaType": "image",
+      "required": true,
+      "maxCount": 1,
+      "description": "必填：锁定视频开场第一帧"
+    },
+    {
+      "key": "last_frame",
+      "label": "尾帧图",
+      "mediaType": "image",
+      "required": false,
+      "maxCount": 1,
+      "description": "可选：锁定视频结尾帧，不填则仅锁首帧"
+    }
+  ],
+  "params": [
+    {
+      "key": "aspect",
+      "label": "画幅比例",
+      "type": "select",
+      "options": [
+        "16:9",
+        "9:16",
+        "1:1"
+      ],
+      "default": "16:9"
+    },
+    {
+      "key": "duration_sec",
+      "label": "时长（秒）",
+      "type": "number",
+      "min": 2,
+      "max": 15,
+      "step": 1,
+      "default": 8
+    },
+    {
+      "key": "seed",
+      "label": "随机种子",
+      "type": "number",
+      "min": 0,
+      "max": 2147483647,
+      "step": 1,
+      "default": 2026112201
+    },
+    {
+      "key": "steps",
+      "label": "采样步数",
+      "type": "number",
+      "default": 8,
+      "locked": true
+    },
+    {
+      "key": "sampler",
+      "label": "采样器",
+      "type": "text",
+      "default": "euler",
+      "locked": true
+    }
+  ],
+  "hints": {
+    "forbiddenPhrases": [],
+    "frameGrid": "17k+5",
+    "fps": 24,
+    "minFrames": 39,
+    "maxFrames": 362,
+    "promptLanguage": "zh"
+  }
+}

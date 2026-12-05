@@ -197,6 +197,7 @@ class ProfileSchemaTests(unittest.TestCase):
             "fl2va_anime2d_768p",
         }
         expected_ids.update(f"tela_w4a8_pika_{tier}p" for tier in (480, 768, 1080))
+        expected_ids.update(f"tela_fl2va_w4a8_{tier}p" for tier in (480, 768, 1080))
         expected_ids.update({"hybrid_cobijada_768p", "tela_t2v_int8", "tela_fl2va_int8", "tela_ref2va_int8"})
         self.assertEqual(expected_ids, set(by_id))
 
