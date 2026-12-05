@@ -1,3 +1,5 @@
+import { getNodePluginId, listNodeDefinitions, useNodeRegistryVersion } from "@/lib/canvas/node-registry";
+import { getNodeSpec } from "@/constant/canvas";
 import { buildImageToolbarTools, type ImageToolHandlers } from "@/components/canvas/canvas-image-toolbar-tools";
 import { resolveCanvasNodeRole } from "@/lib/canvas/node-role";
 import type { CanvasNodeToolbarItem } from "@/types/canvas-plugin";
@@ -17,7 +19,6 @@ import {
     Copy,
     Crop,
     Eye,
-    EyeOff,
     FolderOpen,
     GalleryHorizontal,
     GalleryHorizontalEnd,
@@ -34,7 +35,7 @@ import { useTranslation } from "react-i18next";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { captureVideoFrame, type VideoFramePosition } from "@/lib/canvas/canvas-video-frame";
 import { useThemeStore } from "@/stores/use-theme-store";
-import { CanvasNodeType, type CanvasNodeData, type ContextMenuState } from "@/types/canvas";
+import { CanvasNodeType, type CanvasNodeData, type ContextMenuState, type Position, type CanvasGenerationMode } from "@/types/canvas";
 import { useAnnotationsStore } from "../../stores/use-annotations-store";
 import { useStudioStore } from "../../stores/use-studio-store";
 import type { AnnotationAnchor } from "../../types";
@@ -81,6 +82,12 @@ type WorkbenchContextMenuProps = NodeMenuActions & {
     onOpenQuickAnnotate: (anchor: AnnotationAnchor, x: number, y: number) => void;
     onOpenRegionAnnotate: (imageSrc: string, baseAnchor: ImageRegionBaseAnchor, mode: "staged" | "direct") => void;
     onTranslateText: (text: string, x: number, y: number, nodeId?: string) => void;
+    onCreateAt: (type: string, position: Position, mode?: CanvasGenerationMode) => void;
+    onPasteAt: (position: Position) => void;
+    onImportAt: (position: Position) => void;
+    onSelectAll: () => void;
+    hasNodes: boolean;
+    onFit: () => void;
     onArrangeStageLayout: () => void;
 };
 
@@ -154,11 +161,13 @@ function MenuButton({
     icon,
     label,
     onClick,
+    disabled,
     danger = false,
 }: {
     icon: ReactNode;
     label: string;
     onClick?: () => void;
+    disabled?: boolean;
     danger?: boolean;
 }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
@@ -166,7 +175,8 @@ function MenuButton({
     return (
         <button
             type="button"
-            className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs transition-colors hover:bg-black/5 dark:hover:bg-white/10"
+            disabled={disabled}
+            className="flex w-full disabled:opacity-40 items-center gap-2 px-3 py-1.5 text-left text-xs transition-colors hover:bg-black/5 dark:hover:bg-white/10"
             style={{ color: danger ? "#f87171" : theme.node.text }}
             onClick={onClick}
         >
@@ -254,11 +264,14 @@ export function WorkbenchContextMenu({
     onOpenQuickAnnotate,
     onOpenRegionAnnotate,
     onTranslateText,
+    onCreateAt, onPasteAt, onImportAt, onSelectAll, hasNodes, onFit,
     onArrangeStageLayout,
     ...nodeActions
 }: WorkbenchContextMenuProps) {
     const { message } = App.useApp();
     const { t } = useTranslation();
+    const [more, setMore] = useState(false);
+    useNodeRegistryVersion();
     const showResolved = useAnnotationsStore((s) => s.showResolved);
     const setShowResolved = useAnnotationsStore((s) => s.setShowResolved);
 
@@ -342,6 +355,32 @@ export function WorkbenchContextMenu({
         }
     };
 
+    if (menu.type === "canvas") {
+        const point = { x: menu.worldX, y: menu.worldY };
+        const action = (label: string, run: () => void, icon?: ReactNode) =>
+            <MenuButton key={label} label={label} icon={icon} onClick={() => { onClose(); run(); }} />;
+        const create = (label: string, type: string, mode?: CanvasGenerationMode) => action(label, () => onCreateAt(type, point, mode));
+        const heading = (title: string) => <div className="px-3 py-1 text-[11px] opacity-60">{title}</div>;
+        return <ContextMenuShell x={menu.x} y={menu.y} onClose={onClose}>
+            {heading("在此新建")}
+            {create("新建文本", "text")}{create("新建生图卡", "config", "image")}{create("新建镜头卡", "video", "video")}
+            {action("导入本地素材…", () => onImportAt(point))}
+            <MenuButton label={more ? "更多节点 ▾" : "更多节点 ▸"} icon={null} onClick={() => setMore(!more)} />
+            {more && <div className="ml-3 max-h-44 overflow-y-auto border-l">
+                {create("图片位", "image")}{create("视频素材位", "video")}{create("音频位", "audio")}{create("分组框", "group")}
+                {create("文本生成", "config", "text")}{create("音频生成", "config", "audio")}
+                {listNodeDefinitions().filter(d => d.showInCreateMenu !== false && getNodePluginId(d.type) !== "builtin").map(d => create(getNodeSpec(d.type).title, d.type))}
+            </div>}
+            <MenuDivider />{heading("剪贴板与选择")}{action("粘贴到此处", () => onPasteAt(point))}
+            <MenuButton label="全选节点" disabled={!hasNodes} icon={null} onClick={() => { onClose(); onSelectAll(); }} />
+            {projectId && <><MenuDivider />{heading("审片批注")}
+                {action("此处钉批注", () => onOpenQuickAnnotate(buildDefaultAnchor(), menu.x, menu.y))}
+                {action(showResolved ? "隐藏已完成批注" : "显示已完成批注", () => setShowResolved(!showResolved))}
+            </>}
+            <MenuDivider />{heading("视图与排版")}
+            {projectId && action("自动分阶段摆盘", onArrangeStageLayout)}{action("居中适配全图", onFit)}
+        </ContextMenuShell>;
+    }
     return (
         <ContextMenuShell x={menu.x} y={menu.y} onClose={onClose}>
             {projectId && menu.type !== "connection" ? (
@@ -429,80 +468,54 @@ export function WorkbenchContextMenu({
 
             {targetNode && menu.type === "node" && <NodeActions key={targetNode.id} node={targetNode} actions={nodeActions} onClose={onClose} />}
 
-            {menu.type === "canvas" ? (
+            <MenuDivider />
+            {canCaptureVideoFrame ? (
                 <>
+                    <MenuButton
+                        icon={<BetweenHorizontalStart className="size-4" />}
+                        label={t("canvas.videoFrames.first")}
+                        onClick={() => onCaptureVideoFrame("first")}
+                    />
+                    <MenuButton
+                        icon={<GalleryHorizontalEnd className="size-4" />}
+                        label={t("canvas.videoFrames.last")}
+                        onClick={() => onCaptureVideoFrame("last")}
+                    />
+                    <MenuButton
+                        icon={<GalleryHorizontal className="size-4" />}
+                        label={t("canvas.videoFrames.current")}
+                        onClick={() => onCaptureVideoFrame("current")}
+                    />
                     <MenuDivider />
-                    <MenuButton
-                        icon={<LayoutGrid className="size-4" />}
-                        label="自动分阶段摆盘"
-                        onClick={() => {
-                            onClose();
-                            onArrangeStageLayout();
-                        }}
-                    />
-                    <MenuButton
-                        icon={showResolved ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-                        label={showResolved ? "隐藏已完成批注" : "显示已完成批注"}
-                        onClick={() => {
-                            setShowResolved(!showResolved);
-                            onClose();
-                        }}
-                    />
                 </>
             ) : null}
-
-            {menu.type !== "canvas" ? (
-                <>
-                    <MenuDivider />
-                    {canCaptureVideoFrame ? (
-                        <>
-                            <MenuButton
-                                icon={<BetweenHorizontalStart className="size-4" />}
-                                label={t("canvas.videoFrames.first")}
-                                onClick={() => onCaptureVideoFrame("first")}
-                            />
-                            <MenuButton
-                                icon={<GalleryHorizontalEnd className="size-4" />}
-                                label={t("canvas.videoFrames.last")}
-                                onClick={() => onCaptureVideoFrame("last")}
-                            />
-                            <MenuButton
-                                icon={<GalleryHorizontal className="size-4" />}
-                                label={t("canvas.videoFrames.current")}
-                                onClick={() => onCaptureVideoFrame("current")}
-                            />
-                            <MenuDivider />
-                        </>
-                    ) : null}
-                    {menu.type === "node" && canGroup ? (
-                        <MenuButton
-                            icon={<Group className="size-4" />}
-                            label={t("canvas.nodeToolbar.group")}
-                            onClick={onGroup}
-                        />
-                    ) : null}
-                    {menu.type === "node" && canUngroup ? (
-                        <MenuButton
-                            icon={<Ungroup className="size-4" />}
-                            label={t("canvas.nodeToolbar.ungroup")}
-                            onClick={onUngroup}
-                        />
-                    ) : null}
-                    {menu.type === "node" ? (
-                        <MenuButton
-                            icon={<Plus className="size-4" />}
-                            label={t("canvas.controls.duplicate")}
-                            onClick={onDuplicate}
-                        />
-                    ) : null}
-                    <MenuButton
-                        icon={<Trash2 className="size-4" />}
-                        label={t("canvas.controls.delete")}
-                        onClick={onDelete}
-                        danger
-                    />
-                </>
+            {menu.type === "node" && canGroup ? (
+                <MenuButton
+                    icon={<Group className="size-4" />}
+                    label={t("canvas.nodeToolbar.group")}
+                    onClick={onGroup}
+                />
             ) : null}
+            {menu.type === "node" && canUngroup ? (
+                <MenuButton
+                    icon={<Ungroup className="size-4" />}
+                    label={t("canvas.nodeToolbar.ungroup")}
+                    onClick={onUngroup}
+                />
+            ) : null}
+            {menu.type === "node" ? (
+                <MenuButton
+                    icon={<Plus className="size-4" />}
+                    label={t("canvas.controls.duplicate")}
+                    onClick={onDuplicate}
+                />
+            ) : null}
+            <MenuButton
+                icon={<Trash2 className="size-4" />}
+                label={t("canvas.controls.delete")}
+                onClick={onDelete}
+                danger
+            />
         </ContextMenuShell>
     );
 }

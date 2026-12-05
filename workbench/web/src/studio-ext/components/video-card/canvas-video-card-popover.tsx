@@ -34,11 +34,15 @@ import { useThemeStore } from "@/stores/use-theme-store";
 import { DraftAutoSaveController, type DraftSaveStatus } from "./draft-autosave";
 import { FrozenRunDrawer } from "./frozen-run-drawer";
 import { SchemaParamControls } from "./schema-param-controls";
-import { SchemaSlotGrid } from "./schema-slot-grid";
+import { SchemaSlotGrid, type UpstreamImageAsset } from "./schema-slot-grid";
 import { extractCloudModelName, isCloudModelId, VideoCardModelPicker } from "./video-card-model-picker";
 import { runCloudVideoCardDispatch } from "./video-card-workbench-panel";
 
 export type CanvasVideoCardPopoverProps = {
+    variant?: "drawer" | "popover";
+    upstreamImageAssets?: UpstreamImageAsset[];
+    onUpstreamImported?: (nodeId: string, relPath: string) => void;
+    onSyncSlotAssetToCanvas?: (relPath: string, slotLabel: string) => void;
     cardId?: string;
     projectId?: string | null;
     nodeId?: string;
@@ -50,6 +54,10 @@ export type CanvasVideoCardPopoverProps = {
 
 export function CanvasVideoCardPopover({
     cardId,
+    variant = "popover",
+    upstreamImageAssets,
+    onUpstreamImported,
+    onSyncSlotAssetToCanvas,
     projectId: propProjectId,
     initialPrompt = "",
     onCardLinked,
@@ -111,12 +119,13 @@ export function CanvasVideoCardPopover({
         }
         setExpanded(next);
     };
-    const widthClass = expanded ? "w-[1040px] max-w-[92vw]" : "w-[760px] max-w-[90vw]";
+    const widthClass = variant === "drawer" ? "w-full" : expanded ? "w-[1040px] max-w-[92vw]" : "w-[760px] max-w-[90vw]";
     const promptSize = expanded ? { minRows: 8 } : { minRows: 5, maxRows: 10 };
-    const closeButton = <Button type="text" size="small" aria-label="关闭视频卡" icon={<X className="size-4" />} onClick={onClose} />;
+    const closeButton = variant !== "drawer" && <Button type="text" size="small" aria-label="关闭视频卡" icon={<X className="size-4" />} onClick={onClose} />;
     const [showZhSplit, setShowZhSplit] = useState(false);
     const [showSlots, setShowSlots] = useState(true);
     const [dispatching, setDispatching] = useState(false);
+    const [adopting, setAdopting] = useState(false);
     const [creating, setCreating] = useState(false);
     const [selectedCandidateId, setSelectedCandidateId] = useState<string | null>(null);
     const [frozenCandidate, setFrozenCandidate] = useState<Candidate | null>(null);
@@ -412,6 +421,14 @@ export function CanvasVideoCardPopover({
                 <Button size="small" type="primary" icon={<Plus className="size-3.5" />} disabled={loadingLinkedCard} loading={creating} onClick={() => void handleCreateAndBind()}>
                     创建并绑定视频卡
                 </Button>
+                {!loadingLinkedCard && cardsProjectId === projectId && cards.length > 0 &&
+                    <select className="max-w-32 text-xs" aria-label="绑定已有镜头卡" value="" onChange={event => {
+                        const selected = cards.find(c => c.id === event.target.value && c.projectId === projectId);
+                        if (selected) onCardLinked?.(selected);
+                    }}>
+                        <option value="" disabled>绑定已有镜头卡…</option>
+                        {cards.filter(c => c.projectId === projectId).map(c => <option key={c.id} value={c.id}>{c.shotId} {c.title}</option>)}
+                    </select>}
                 {closeButton}
             </div>
         );
@@ -420,7 +437,7 @@ export function CanvasVideoCardPopover({
     return (
         <div
             data-canvas-no-zoom
-            className={`${widthClass} space-y-2.5 rounded-2xl border p-3 shadow-2xl backdrop-blur`}
+            className={`${widthClass} space-y-2.5 p-3 ${variant === "drawer" ? "" : "rounded-2xl border shadow-2xl backdrop-blur"}`}
             style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
             onMouseDown={(e) => e.stopPropagation()}
             onPointerDown={(e) => e.stopPropagation()}
@@ -488,7 +505,7 @@ export function CanvasVideoCardPopover({
                         <ExternalLink className="size-3" />
                         大屏精调
                     </button>
-                    <button
+                    {variant !== "drawer" && <button
                         type="button"
                         aria-expanded={expanded}
                         onClick={toggleExpanded}
@@ -501,7 +518,7 @@ export function CanvasVideoCardPopover({
                     >
                         {expanded ? <Minimize2 className="size-3" /> : <Maximize2 className="size-3" />}
                         {expanded ? "收起紧凑" : "展开全览"}
-                    </button>
+                    </button>}
                     {closeButton}
                 </div>
             </div>
@@ -595,7 +612,7 @@ export function CanvasVideoCardPopover({
                             style={{ borderColor: theme.node.stroke, color: theme.node.text }}
                         >
                             <SlidersHorizontal className="size-3 shrink-0" />
-                            <span className="truncate">{paramSummary}</span>
+                            <span className="truncate" title={paramSummary}>高级参数</span>
                         </button>
                     </Popover>
 
@@ -638,6 +655,9 @@ export function CanvasVideoCardPopover({
             {/* Mini Dynamic Slots */}
             {showSlots ? (
                 <SchemaSlotGrid
+                    upstreamImageAssets={upstreamImageAssets}
+                    onUpstreamImported={onUpstreamImported}
+                    onSyncSlotAssetToCanvas={onSyncSlotAssetToCanvas}
                     compact
                     cardId={card?.id}
                     projectId={projectId}
@@ -693,15 +713,23 @@ export function CanvasVideoCardPopover({
                                 <Button
                                     size="small"
                                     type={card.adoptedCandidateId === activeCandidate.id ? "primary" : "text"}
-                                    disabled={activeCandidate.status !== "completed" || activeCandidate.rejected || card.adoptedCandidateId === activeCandidate.id}
+                                    loading={adopting}
+                                    disabled={!activeCandidate.outputRelPath || activeCandidate.status !== "completed" || activeCandidate.rejected || card.adoptedCandidateId === activeCandidate.id}
                                     icon={<CheckCircle2 className="size-3" />}
                                     onClick={async () => {
-                                        const updated = await adoptCandidate(projectId, card.id, activeCandidate.id);
-                                        onCandidateAdopted?.(updated, activeCandidate);
-                                        message.success("已采用定稿");
+                                        setAdopting(true);
+                                        try {
+                                            const updated = await adoptCandidate(projectId, card.id, activeCandidate.id);
+                                            onCandidateAdopted?.(updated, activeCandidate);
+                                            message.success("已采纳成片");
+                                        } catch (error) {
+                                            message.error(error instanceof Error ? error.message : "采纳失败");
+                                        } finally {
+                                            setAdopting(false);
+                                        }
                                     }}
                                 >
-                                    {card.adoptedCandidateId === activeCandidate.id ? "已定稿" : "采用"}
+                                    {card.adoptedCandidateId === activeCandidate.id ? "已采纳" : "采纳"}
                                 </Button>
                                 <Button
                                     size="small"

@@ -7,7 +7,12 @@ import { partitionCardSlots, resolveCardSlotBindings, type ResolvedCardSlot } fr
 import { useProjectAssetsStore } from "@/studio-ext/stores/use-project-assets-store";
 import type { ProfileSchema, ProfileSlotSchema, ProjectAsset } from "@/studio-ext/types";
 
+export type UpstreamImageAsset = { nodeId: string; title: string; relPath?: string; url: string };
+
 type SchemaSlotGridProps = {
+    upstreamImageAssets?: UpstreamImageAsset[];
+    onUpstreamImported?: (nodeId: string, relPath: string) => void;
+    onSyncSlotAssetToCanvas?: (relPath: string, slotLabel: string) => void;
     projectId: string;
     cardId?: string;
     schema?: ProfileSchema | null;
@@ -52,6 +57,9 @@ export function SchemaSlotGrid({
     isCloudMode = false,
     videoMode,
     onChange,
+    upstreamImageAssets = [],
+    onUpstreamImported,
+    onSyncSlotAssetToCanvas,
     compact = false,
 }: SchemaSlotGridProps) {
     const { message } = App.useApp();
@@ -90,8 +98,42 @@ export function SchemaSlotGrid({
 
     const bindSlot = (slotKey: string, relPath: string) => {
         onChange({ ...slots, [slotKey]: relPath });
+        const slot = resolvedSlots.find(s => s.key === slotKey);
+        if (slot?.mediaType === "image") onSyncSlotAssetToCanvas?.(relPath, slot.label);
     };
 
+    const currentBindings = useRef({ slots, resolvedSlots, onChange, projectId, cardId });
+    currentBindings.current = { slots, resolvedSlots, onChange, projectId, cardId };
+    const mounted = useRef(false);
+    useEffect(() => {
+        mounted.current = true;
+        return () => { mounted.current = false; };
+    }, []);
+    const [importing, setImporting] = useState(false);
+    const bindUpstream = async (asset: UpstreamImageAsset, key: string) => {
+        if (asset.relPath) {
+            onChange({ ...slots, [key]: asset.relPath });
+            return;
+        }
+        setImporting(true);
+        try {
+            const response = await fetch(asset.url);
+            if (!response.ok) throw new Error("无法读取画布图片");
+            const blob = await response.blob();
+            const ext = blob.type.split("/")[1]?.split("+")[0] || "png";
+            const imported = await uploadAsset(projectId, "assets", `canvas-${asset.nodeId}.${ext}`, blob);
+            onUpstreamImported?.(asset.nodeId, imported.relPath);
+            const latest = currentBindings.current;
+            if (mounted.current && latest.cardId === cardId && latest.projectId === projectId &&
+                latest.resolvedSlots.some(s => s.key === key && s.mediaType === "image") && latest.slots[key] === slots[key]) {
+                latest.onChange({ ...latest.slots, [key]: imported.relPath });
+            }
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "绑定画布参考失败");
+        } finally {
+            if (mounted.current) setImporting(false);
+        }
+    };
     const clearSlot = (slotKey: string) => {
         const next = { ...slots };
         delete next[slotKey];
@@ -256,6 +298,17 @@ export function SchemaSlotGrid({
 
     return (
         <div className="space-y-3">
+            {upstreamImageAssets.length > 0 && <div className="space-y-1 text-xs">
+                <strong>画布已连入参考（{upstreamImageAssets.length}）</strong>
+                <div className="flex flex-wrap gap-1">{upstreamImageAssets.map(asset =>
+                    <label key={asset.nodeId} className="inline-flex max-w-full items-center gap-1 rounded border px-2 py-1">
+                        <img className="size-5 rounded object-cover" src={asset.url} alt="" /><span className="max-w-24 truncate">{asset.title}</span>
+                        <select value="" disabled={importing} aria-label={`将${asset.title}绑定到槽位`} onChange={e => void bindUpstream(asset, e.target.value)}>
+                            <option value="" disabled>绑定到…</option>
+                            {resolvedSlots.filter(s => s.mediaType === "image").map(s => <option key={s.key} value={s.key}>{s.label}</option>)}
+                        </select>
+                    </label>)}</div>
+            </div>}
             {guideSlots.length > 0 ? (
                 <div className="space-y-1.5 rounded-xl border border-cyan-200/80 bg-cyan-50/20 p-2.5 dark:border-cyan-900/50 dark:bg-cyan-950/10">
                     <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] font-medium text-cyan-800 dark:text-cyan-300">

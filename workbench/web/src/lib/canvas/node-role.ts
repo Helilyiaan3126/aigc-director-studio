@@ -1,4 +1,4 @@
-import type { CanvasGenerationMode, CanvasNodeData } from "@/types/canvas";
+import type { CanvasConnection, CanvasGenerationMode, CanvasNodeData } from "@/types/canvas";
 import type { CanvasTheme } from "../canvas-theme";
 
 export type CanvasNodeVisualRole = "asset" | "generator" | "shot" | "group" | "plugin";
@@ -11,7 +11,7 @@ type RoleInfo = {
     isImageDraft: boolean;
 };
 
-const modeLabels = { image: "生图卡", video: "视频生成", text: "文本生成", audio: "音频生成" };
+const modeLabels = { image: "生图卡", video: "生视频卡", text: "文本生成", audio: "音频生成" };
 
 export function resolveCanvasNodeRole({ type, metadata }: Pick<CanvasNodeData, "type" | "metadata">): RoleInfo {
     switch (type) {
@@ -19,10 +19,10 @@ export function resolveCanvasNodeRole({ type, metadata }: Pick<CanvasNodeData, "
             return { role: "group", label: "分组", accentSide: "none", isImageDraft: false };
         case "config": {
             const mode = metadata?.generationMode || "image";
-            return { role: "generator", mode, label: modeLabels[mode], accentSide: "top", isImageDraft: false };
+            return { role: mode === "video" ? "shot" : "generator", mode, label: modeLabels[mode], accentSide: "left", isImageDraft: false };
         }
         case "video":
-            if (metadata?.studioCardId) return { role: "shot", label: "镜头卡", accentSide: "left", isImageDraft: false };
+            if (metadata?.studioCardId || (metadata?.generationMode === "video" && !metadata.content?.trim() && !metadata.studioAssetRelPath && !metadata.storageKey && !metadata.sourceShotNodeId)) return { role: "shot", label: "生视频卡", accentSide: "left", isImageDraft: false };
             return { role: "asset", label: "视频", accentSide: "none", isImageDraft: false };
         case "image":
             return {
@@ -39,4 +39,17 @@ export function resolveCanvasNodeRole({ type, metadata }: Pick<CanvasNodeData, "
 
 export function getNodeRoleColor(role: CanvasNodeVisualRole, theme: CanvasTheme): string {
     return theme.role[role === "plugin" ? "asset" : role];
+}
+
+export function findShotOutput(shotId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
+    const videos = nodes.filter(node => node.type === "video" && resolveCanvasNodeRole(node).role === "asset");
+    const marked = videos.find(node => node.metadata?.sourceShotNodeId === shotId);
+    if (marked) return marked;
+    const targets = new Set(connections.filter(edge => edge.fromNodeId === shotId).map(edge => edge.toNodeId));
+    return videos.find(node => !node.metadata?.sourceShotNodeId && targets.has(node.id));
+}
+
+export function findSlotImage(projectId: string, relPath: string, nodes: CanvasNodeData[]) {
+    return nodes.find(node => node.type === "image" && node.metadata?.studioAssetRelPath === relPath &&
+        (!node.metadata.studioProjectId || node.metadata.studioProjectId === projectId));
 }
