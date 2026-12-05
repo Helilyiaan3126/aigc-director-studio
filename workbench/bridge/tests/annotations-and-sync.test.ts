@@ -390,4 +390,21 @@ describe("Studio Bridge Annotations, Realtime SSE & Sync", () => {
         await assert.rejects(() => fs.access(overviewAbs));
         await assert.rejects(() => fs.access(cropAbs));
     });
+    test("text selection preserves offsets and surrounding context through the detail route", async () => {
+        const url = "/api/projects/clean-proj/annotations";
+        const anchor = { kind: "text_selection", nodeId: "text-1", field: "content", selectedText: " 字 ",
+            startOffset: 2, endOffset: 5, contextBefore: "之前", contextAfter: "之后" };
+        const create = (patch: Record<string, unknown>) => apiJson<{ annotation: WorkbenchAnnotation }>(
+            bridgeUrl, url, { method: "POST", body: JSON.stringify({ anchor: { ...anchor, ...patch }, content: "改一下" }) });
+        const created = await create({});
+        assert.equal(created.status, 201);
+        const detail = await apiJson<WorkbenchAnnotationDetail>(bridgeUrl, url + "/" + created.data.annotation.id);
+        assert.equal(detail.status, 200);
+        assert.deepEqual(detail.data.annotation.anchor, anchor);
+        for (const patch of [{ startOffset: undefined }, { endOffset: undefined }, { startOffset: -1 },
+            { endOffset: 2 }, { startOffset: 1.5 }, { selectedText: "  " }]) {
+            assert.equal((await create(patch)).status, 400);
+        }
+    });
+
 });

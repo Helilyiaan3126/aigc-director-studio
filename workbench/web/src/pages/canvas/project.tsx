@@ -1,3 +1,4 @@
+import { captureTextSelectionFromEvent, type CapturedText } from "@/studio-ext/utils/text-selection-capture";
 import type { JobProgress } from "@/studio-ext/types";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent as ReactChangeEvent, Dispatch, DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, SetStateAction } from "react";
@@ -276,7 +277,7 @@ function InfiniteCanvasPage() {
     const [mouseWorld, setMouseWorld] = useState<Position>({ x: 0, y: 0 });
     const [selectionBox, setSelectionBox] = useState<SelectionBox | null>(null);
     const [contextMenu, setContextMenu] = useState<CanvasContextMenuState | null>(null);
-    const [contextMenuSelectedText, setContextMenuSelectedText] = useState("");
+    const [contextMenuSelectedText, setContextMenuSelectedText] = useState<CapturedText | null>(null);
     const [quickAnnotate, setQuickAnnotate] = useState<{
         open: boolean;
         x: number;
@@ -2544,7 +2545,7 @@ function InfiniteCanvasPage() {
             if ((event.target as HTMLElement).closest("[data-node-id]")) return;
             event.preventDefault();
             const world = screenToCanvas(event.clientX, event.clientY);
-            const selected = window.getSelection()?.toString().trim() || "";
+            const selected = captureTextSelectionFromEvent(event.target);
             setContextMenuSelectedText(selected);
             setContextMenu({ type: "canvas", x: event.clientX, y: event.clientY, worldX: world.x, worldY: world.y });
         },
@@ -3580,7 +3581,7 @@ function InfiniteCanvasPage() {
         if (event.shiftKey) return;
         event.preventDefault();
         event.stopPropagation();
-        const selected = window.getSelection()?.toString().trim() || "";
+        const selected = captureTextSelectionFromEvent(event.target);
         setContextMenuSelectedText(selected);
         setSelectedNodeIds((current) => (current.has(nodeId) ? current : new Set([nodeId])));
         setSelectedConnectionId(null);
@@ -3669,7 +3670,7 @@ function InfiniteCanvasPage() {
     return (
         <main className="flex h-full min-h-0 overflow-hidden" style={{ background: theme.canvas.background, color: theme.node.text }}>
             <CanvasSidePanel nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={focusNode} onPreviewNode={setPreviewNodeId} onHoverNode={setHoverPreviewNodeId} onInsertAsset={handleAssetInsert} />
-            <section className="relative min-w-0 flex-1 overflow-hidden">
+            <section data-annotation-canvas={projectId} className="relative min-w-0 flex-1 overflow-hidden">
                 <CanvasTopBar
                     canvasId={projectId}
                     title={currentProject?.title || t("canvas.projectPage.untitledCanvas")}
@@ -3733,7 +3734,7 @@ function InfiniteCanvasPage() {
                                     if (event.shiftKey) return;
                                     event.preventDefault();
                                     event.stopPropagation();
-                                    setContextMenuSelectedText("");
+                                    setContextMenuSelectedText(null);
                                     setSelectedConnectionId(connection.id);
                                     setSelectedNodeIds(new Set());
                                     setContextMenu({ type: "connection", x: event.clientX, y: event.clientY, connectionId: connection.id });
@@ -3932,7 +3933,7 @@ function InfiniteCanvasPage() {
                         studioRoot={studioRoot}
                         canvasId={projectId}
                         targetNode={contextMenuNode}
-                        selectedText={contextMenuSelectedText}
+                        selection={contextMenuSelectedText}
                         canCaptureVideoFrame={contextMenuNode?.type === CanvasNodeType.Video && Boolean(contextMenuNode.metadata?.content)}
                         canGroup={contextMenu.type === "node" && canGroupSelection}
                         canUngroup={contextMenu.type === "node" && canUngroupSelection}

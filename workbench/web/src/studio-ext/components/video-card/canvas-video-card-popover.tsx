@@ -477,6 +477,8 @@ export function CanvasVideoCardPopover({
                     </div>
                     <Input.TextArea
                         rows={showZhSplit ? 3 : 2}
+                        data-card-id={card?.id}
+                        data-annotation-field="promptPrimary"
                         value={promptPrimary}
                         placeholder="输入直接送入引擎的生成正文..."
                         onChange={(e) => {
@@ -494,6 +496,8 @@ export function CanvasVideoCardPopover({
                         </div>
                         <Input.TextArea
                             rows={3}
+                            data-card-id={card?.id}
+                            data-annotation-field="promptZhNote"
                             value={promptZhNote}
                             placeholder="中文对照 / 导演备注..."
                             onChange={(e) => {

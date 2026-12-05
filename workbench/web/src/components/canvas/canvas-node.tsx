@@ -1,3 +1,5 @@
+import { useAnnotationsStore } from "@/studio-ext/stores/use-annotations-store";
+import { resolveTextAnnotationRanges, splitTextWithHighlights } from "@/studio-ext/utils/text-selection-highlights";
 import { projectFileUrl, studioApi } from "@/studio-ext/api";
 import { pollJobProgress } from "@/studio-ext/job-progress";
 import { useVideoCardsStore } from "@/studio-ext/stores/use-video-cards-store";
@@ -66,6 +68,7 @@ type CanvasNodeProps = {
 type NodeContentRendererProps = {
     node: CanvasNodeData;
     theme: (typeof canvasThemes)[keyof typeof canvasThemes];
+    isSelected: boolean;
     isEditingContent: boolean;
     textareaRef: React.RefObject<HTMLTextAreaElement | null>;
     isBatchRoot: boolean;
@@ -214,7 +217,7 @@ export const CanvasNode = React.memo(function CanvasNode({
 
         const handleOutsidePointerDown = (event: PointerEvent) => {
             const target = event.target;
-            if (!(target instanceof Node)) return;
+            if (!(target instanceof Node) || (target instanceof Element && target.closest("[data-annotation-floating]"))) return;
             if (isEditingContent && textareaRef.current?.contains(target)) return;
 
             setIsEditingContent(false);
@@ -401,13 +404,14 @@ export const CanvasNode = React.memo(function CanvasNode({
                     style={
                         {
                             background: isGroup ? "transparent" : hasImageContent || hasVideoContent || transparentBg ? "transparent" : theme.node.fill,
-                            pointerEvents: contentInteractive ? undefined : "none",
+                            pointerEvents: contentInteractive || (data.type === CanvasNodeType.Text && isSelected) ? undefined : "none",
                         } as React.CSSProperties
                     }
                 >
                     <NodeContent
                         node={data}
                         theme={theme}
+                        isSelected={isSelected}
                         isEditingContent={isEditingContent}
                         textareaRef={textareaRef}
                         isBatchRoot={isBatchRoot}
@@ -523,7 +527,7 @@ function MissingPluginContent({ theme, type }: Pick<NodeContentRendererProps, "t
     );
 }
 
-function TextContent({ node, theme, isEditingContent, textareaRef, mentionReferences, batchExpanded, onContentChange, onStopEditing, onToggleBatch, onSetBatchPrimary }: NodeContentRendererProps) {
+function TextContent({ node, theme, isSelected, isEditingContent, textareaRef, mentionReferences, batchExpanded, onContentChange, onStopEditing, onToggleBatch, onSetBatchPrimary }: NodeContentRendererProps) {
     const { t } = useTranslation();
     const fontSize = node.metadata?.fontSize || 14;
     const textStyle = { fontSize: `${fontSize}px`, lineHeight: `${Math.round(fontSize * 1.65)}px`, color: theme.node.text, boxSizing: "border-box" } as React.CSSProperties;
@@ -533,6 +537,10 @@ function TextContent({ node, theme, isEditingContent, textareaRef, mentionRefere
     const primaryTextId = node.metadata?.primaryTextId || texts[0]?.id;
     const primaryText = texts.find((text) => text.id === primaryTextId);
     const content = primaryText?.content || node.metadata?.content || "";
+    const annotations = useAnnotationsStore(s => s.annotations);
+    const showResolved = useAnnotationsStore(s => s.showResolved);
+    const focus = useAnnotationsStore(s => s.setFocusedAnnotationId);
+    const ranges = resolveTextAnnotationRanges(content, annotations.filter(a => showResolved || a.status !== "resolved"), { nodeId: node.id, field: "content" });
     const paddingClass = isBatchRoot ? "px-4 pb-4 pt-14" : "p-4";
 
     return (
@@ -552,7 +560,10 @@ function TextContent({ node, theme, isEditingContent, textareaRef, mentionRefere
                         references={mentionReferences}
                         highlightLabels={false}
                         onChange={(value) => onContentChange(node.id, value)}
-                        onBlur={onStopEditing}
+                        data-annotation-field="content"
+                        onBlur={event => {
+                            if (!(event.relatedTarget instanceof Element && event.relatedTarget.closest("[data-annotation-floating]"))) onStopEditing();
+                        }}
                         onKeyDown={(event) => {
                             if (event.key === "Escape") onStopEditing();
                         }}
@@ -562,7 +573,23 @@ function TextContent({ node, theme, isEditingContent, textareaRef, mentionRefere
                     />
                 ) : content ? (
                     <div className={`thin-scrollbar block h-full w-full overflow-y-auto whitespace-pre-wrap break-words bg-transparent font-mono ${paddingClass}`} style={textStyle} onWheel={(event) => event.stopPropagation()}>
-                        {content}
+                        <div
+                            data-text-node-content={node.id}
+                            data-annotation-field="content"
+                            className={isSelected ? "min-h-full select-text cursor-text" : undefined}
+                            onMouseDown={event => { if (isSelected) event.stopPropagation(); }}
+                        >
+                            {splitTextWithHighlights(content, ranges).map(segment => segment.primaryAnnotationId ? (
+                                <mark key={segment.start}
+                                    className="bg-amber-200/75 text-stone-950 underline decoration-amber-600/80 decoration-2 underline-offset-2 dark:bg-amber-500/30 dark:text-amber-50 dark:decoration-amber-400 cursor-pointer rounded-sm px-0.5"
+                                    onClick={event => {
+                                        event.stopPropagation();
+                                        if (window.getSelection()?.isCollapsed) focus(segment.primaryAnnotationId);
+                                    }}>
+                                    {segment.text}<span data-annotation-chip className="select-none align-super text-[9px]">#{segment.primaryAnnotationId}</span>
+                                </mark>
+                            ) : segment.text)}
+                        </div>
                     </div>
                 ) : primaryText ? (
                     <TextSlotStatus text={primaryText} />

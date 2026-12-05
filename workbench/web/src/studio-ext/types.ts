@@ -378,6 +378,11 @@ export type AnnotationAnchor =
           cardId?: string;
           field?: string;
           selectedText: string;
+          nodeTitle?: string;
+          startOffset?: number;
+          endOffset?: number;
+          contextBefore?: string;
+          contextAfter?: string;
       };
 
 export type AnnotationStatus =

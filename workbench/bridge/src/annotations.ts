@@ -79,6 +79,19 @@ function validateAnchor(anchor: AnnotationAnchor): AnnotationAnchor {
     if (!anchor || typeof anchor !== "object" || !VALID_ANCHOR_KINDS.has(anchor.kind)) {
         throw new HttpError(400, "无效的批注锚点 anchor.kind");
     }
+    if (anchor.kind === "text_selection") {
+        const { selectedText, startOffset, endOffset } = anchor;
+        if (typeof selectedText !== "string" || !selectedText.trim()) {
+            throw new HttpError(400, "请选择批注文字");
+        }
+        if (startOffset !== undefined || endOffset !== undefined) {
+            if (typeof startOffset !== "number" || typeof endOffset !== "number" ||
+                !Number.isInteger(startOffset) || !Number.isInteger(endOffset) ||
+                startOffset < 0 || startOffset >= endOffset) {
+                throw new HttpError(400, "无效的划词起止位置");
+            }
+        }
+    }
     if (anchor.kind === "image_region") {
         const r = anchor.rect;
         if (

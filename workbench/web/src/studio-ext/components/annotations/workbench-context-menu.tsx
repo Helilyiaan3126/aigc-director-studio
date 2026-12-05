@@ -1,3 +1,5 @@
+import { captureTextSelectionFromEvent, type CapturedText } from "../../utils/text-selection-capture";
+import { TextSelectionPill } from "./text-selection-pill";
 import { useEffect, useState, type ReactNode } from "react";
 import { App } from "antd";
 import {
@@ -46,7 +48,7 @@ type WorkbenchContextMenuProps = {
     studioRoot: string;
     canvasId: string;
     targetNode: CanvasNodeData | null;
-    selectedText?: string;
+    selection?: CapturedText | null;
     canCaptureVideoFrame: boolean;
     canGroup?: boolean;
     canUngroup?: boolean;
@@ -97,6 +99,7 @@ function ContextMenuShell({
 
     return (
         <div
+            data-annotation-floating
             className="fixed z-[105] min-w-52 overflow-hidden rounded-xl border py-1 shadow-2xl"
             style={{
                 left: pos.left,
@@ -150,7 +153,7 @@ export function WorkbenchContextMenu({
     studioRoot,
     canvasId,
     targetNode,
-    selectedText,
+    selection,
     canCaptureVideoFrame,
     canGroup,
     canUngroup,
@@ -171,16 +174,8 @@ export function WorkbenchContextMenu({
     const showResolved = useAnnotationsStore((s) => s.showResolved);
     const setShowResolved = useAnnotationsStore((s) => s.setShowResolved);
 
+    const selectedText = selection?.selectedText;
     const buildDefaultAnchor = (): AnnotationAnchor => {
-        if (selectedText?.trim()) {
-            return {
-                kind: "text_selection",
-                canvasId,
-                ...(targetNode ? { nodeId: targetNode.id } : {}),
-                ...(targetNode?.metadata?.studioCardId ? { cardId: targetNode.metadata.studioCardId } : {}),
-                selectedText: selectedText.trim(),
-            };
-        }
         if (menu.type === "node" && targetNode) {
             return {
                 kind: "node",
@@ -263,9 +258,17 @@ export function WorkbenchContextMenu({
         <ContextMenuShell x={menu.x} y={menu.y} onClose={onClose}>
             {projectId ? (
                 <>
+                    {selection && menu.type === "node" && (
+                        <MenuButton icon={<Pin className="size-4" />} label="批注选中文字" onClick={() => {
+                            const { rect, ...span } = selection;
+                            onClose();
+                            onOpenQuickAnnotate({ ...span, kind: "text_selection", canvasId, nodeId: menu.nodeId,
+                                nodeTitle: targetNode?.title, cardId: span.cardId ?? targetNode?.metadata?.studioCardId }, rect.left, rect.bottom, "staged");
+                        }} />
+                    )}
                     <MenuButton
                         icon={<Pin className="size-4" />}
-                        label="钉批注（暂存）"
+                        label={menu.type === "node" ? "批注整个节点" : "此处钉批注"}
                         onClick={() => {
                             const anchor = buildDefaultAnchor();
                             onClose();
@@ -484,7 +487,8 @@ export function GlobalWorkbenchContextMenu() {
         const handleContextMenu = (event: MouseEvent) => {
             if (event.shiftKey || event.defaultPrevented) return;
             const target = event.target as HTMLElement | null;
-            const selectedText = readSelectedTextFromEvent(target);
+            const selection = captureTextSelectionFromEvent(target);
+            const selectedText = selection?.selectedText || readSelectedTextFromEvent(target);
 
             const isEditable = Boolean(
                 target?.closest("input, textarea, [contenteditable='true']"),
@@ -539,10 +543,11 @@ export function GlobalWorkbenchContextMenu() {
                 }
             }
 
-            if (!anchor && selectedText && bridgeOnline && activeProjectId) {
+            if (selectedText && bridgeOnline && activeProjectId) {
+                const { rect: _rect, ...span } = selection || {};
                 anchor = {
                     kind: "text_selection",
-                    selectedText,
+                    ...span, selectedText,
                 };
             }
 
@@ -576,6 +581,11 @@ export function GlobalWorkbenchContextMenu() {
 
     return (
         <>
+            {bridgeOnline && activeProjectId && <TextSelectionPill
+                onAnnotate={(anchor, x, y) => setQuickAnnotate({ open: true, x, y, anchor, mode: "staged" })}
+                onTranslate={(text, x, y) => setTranslateState({ open: true, text, x, y })}
+                onCheckForbidden={handleCheckForbidden}
+            />}
             {menu ? (
                 <ContextMenuShell x={menu.x} y={menu.y} onClose={() => setMenu(null)}>
                     {bridgeOnline && activeProjectId && menu.anchor ? (

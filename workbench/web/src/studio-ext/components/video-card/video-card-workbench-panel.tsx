@@ -501,6 +501,8 @@ export function VideoCardWorkbenchPanel({ projectId, card }: VideoCardWorkbenchP
                         </div>
                         <Input.TextArea
                             rows={5}
+                            data-card-id={card?.id}
+                            data-annotation-field="promptPrimary"
                             value={draft.promptPrimary}
                             onChange={(e) => patchDraft({ promptPrimary: e.target.value })}
                             placeholder="填写直接送入引擎/模型的权威提示词..."
@@ -516,6 +518,8 @@ export function VideoCardWorkbenchPanel({ projectId, card }: VideoCardWorkbenchP
                         </div>
                         <Input.TextArea
                             rows={5}
+                            data-card-id={card?.id}
+                            data-annotation-field="promptZhNote"
                             value={draft.promptZhNote}
                             onChange={(e) => patchDraft({ promptZhNote: e.target.value })}
                             placeholder={isZhNativeProfile ? "可选：补充导演分镜意图、表演备注..." : "填写中文对照或导演审阅备注..."}

@@ -88,6 +88,7 @@ export function QuickAnnotationPopover({
 
     return (
         <div
+            data-annotation-floating
             ref={containerRef}
             className="fixed z-[110] w-80 rounded-2xl border p-3 shadow-2xl"
             style={{
@@ -114,6 +115,9 @@ export function QuickAnnotationPopover({
                     <X className="size-3.5" />
                 </button>
             </div>
+            {anchor.kind === "text_selection" && (
+                <blockquote className="mb-2 line-clamp-3 whitespace-pre-wrap break-words border-l-2 border-amber-500 pl-2 text-xs">{anchor.selectedText}</blockquote>
+            )}
             <Input.TextArea
                 autoFocus
                 rows={3}
