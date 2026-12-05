@@ -1,3 +1,4 @@
+import { isAnnotationOpen } from "@/studio-ext/utils/annotation-commands";
 import { useAnnotationsStore } from "@/studio-ext/stores/use-annotations-store";
 import { resolveTextAnnotationRanges, splitTextWithHighlights } from "@/studio-ext/utils/text-selection-highlights";
 import { projectFileUrl, studioApi } from "@/studio-ext/api";
@@ -540,7 +541,7 @@ function TextContent({ node, theme, isSelected, isEditingContent, textareaRef, m
     const annotations = useAnnotationsStore(s => s.annotations);
     const showResolved = useAnnotationsStore(s => s.showResolved);
     const focus = useAnnotationsStore(s => s.setFocusedAnnotationId);
-    const ranges = resolveTextAnnotationRanges(content, annotations.filter(a => showResolved || a.status !== "resolved"), { nodeId: node.id, field: "content" });
+    const ranges = resolveTextAnnotationRanges(content, annotations.filter(a => showResolved || isAnnotationOpen(a.status)), { nodeId: node.id, field: "content" });
     const paddingClass = isBatchRoot ? "px-4 pb-4 pt-14" : "p-4";
 
     return (

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { App, Button, Input } from "antd";
-import { Copy, Pin, Send, X } from "lucide-react";
+import { Copy, Pin, X } from "lucide-react";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -16,7 +16,6 @@ type QuickAnnotationPopoverProps = {
     projectId: string;
     canvasId?: string;
     anchor: AnnotationAnchor | null;
-    initialMode?: "staged" | "direct";
     onClose: () => void;
     onSubmitted?: (annotation: WorkbenchAnnotation, mode: "staged" | "direct") => void;
 };
@@ -28,7 +27,6 @@ export function QuickAnnotationPopover({
     projectId,
     canvasId,
     anchor,
-    initialMode = "staged",
     onClose,
     onSubmitted,
 }: QuickAnnotationPopoverProps) {
@@ -75,7 +73,7 @@ export function QuickAnnotationPopover({
                 await copyTextToClipboard(cmd);
                 message.success(`已创建批注 #${created.id} 并复制派单口令`);
             } else {
-                message.success(`已暂存批注 #${created.id}`);
+                message.success(`已保存批注 #${created.id}`);
             }
             onSubmitted?.(created, mode);
             onClose();
@@ -123,12 +121,9 @@ export function QuickAnnotationPopover({
                 rows={3}
                 value={content}
                 onChange={(e) => setContent(e.target.value)}
-                placeholder={
-                    initialMode === "direct"
-                        ? "输入批注内容，回车提交（Ctrl+Enter 直接复制派单口令）"
-                        : "输入批注内容，Enter 暂存，Ctrl+Enter 存并复制口令"
-                }
+                placeholder="输入批注，Enter 保存，Ctrl+Enter 存并复制口令"
                 onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing) return;
                     if (e.key === "Escape") {
                         e.preventDefault();
                         onClose();
@@ -141,24 +136,24 @@ export function QuickAnnotationPopover({
                     }
                     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                         e.preventDefault();
-                        void submit(initialMode);
+                        void submit("staged");
                     }
                 }}
             />
             <div className="mt-2.5 flex items-center justify-end gap-2">
                 <Button
                     size="small"
-                    type={initialMode === "staged" ? "primary" : "default"}
+                    type="primary"
                     loading={submitting}
                     disabled={!content.trim()}
                     onClick={() => void submit("staged")}
                 >
-                    暂存批注
+                    保存批注
                 </Button>
                 <Button
                     size="small"
-                    type={initialMode === "direct" ? "primary" : "default"}
-                    icon={initialMode === "direct" ? <Copy className="size-3" /> : <Send className="size-3" />}
+                    type="text"
+                    icon={<Copy className="size-3" />}
                     loading={submitting}
                     disabled={!content.trim()}
                     onClick={() => void submit("direct")}

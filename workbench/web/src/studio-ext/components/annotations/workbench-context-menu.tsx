@@ -16,7 +16,6 @@ import {
     LayoutGrid,
     Pin,
     Plus,
-    Send,
     ShieldAlert,
     Trash2,
     Ungroup,
@@ -58,7 +57,7 @@ type WorkbenchContextMenuProps = {
     onGroup?: () => void;
     onUngroup?: () => void;
     onDelete: () => void;
-    onOpenQuickAnnotate: (anchor: AnnotationAnchor, x: number, y: number, mode: "staged" | "direct") => void;
+    onOpenQuickAnnotate: (anchor: AnnotationAnchor, x: number, y: number) => void;
     onOpenRegionAnnotate: (imageSrc: string, baseAnchor: ImageRegionBaseAnchor, mode: "staged" | "direct") => void;
     onTranslateText: (text: string, x: number, y: number, nodeId?: string) => void;
     onCheckForbidden: (text: string) => void;
@@ -256,14 +255,14 @@ export function WorkbenchContextMenu({
 
     return (
         <ContextMenuShell x={menu.x} y={menu.y} onClose={onClose}>
-            {projectId ? (
+            {projectId && menu.type !== "connection" ? (
                 <>
                     {selection && menu.type === "node" && (
                         <MenuButton icon={<Pin className="size-4" />} label="批注选中文字" onClick={() => {
                             const { rect, ...span } = selection;
                             onClose();
                             onOpenQuickAnnotate({ ...span, kind: "text_selection", canvasId, nodeId: menu.nodeId,
-                                nodeTitle: targetNode?.title, cardId: span.cardId ?? targetNode?.metadata?.studioCardId }, rect.left, rect.bottom, "staged");
+                                nodeTitle: targetNode?.title, cardId: span.cardId ?? targetNode?.metadata?.studioCardId }, rect.left, rect.bottom);
                         }} />
                     )}
                     <MenuButton
@@ -272,16 +271,7 @@ export function WorkbenchContextMenu({
                         onClick={() => {
                             const anchor = buildDefaultAnchor();
                             onClose();
-                            onOpenQuickAnnotate(anchor, menu.x, menu.y, "staged");
-                        }}
-                    />
-                    <MenuButton
-                        icon={<Send className="size-4" />}
-                        label="批注并复制派单口令"
-                        onClick={() => {
-                            const anchor = buildDefaultAnchor();
-                            onClose();
-                            onOpenQuickAnnotate(anchor, menu.x, menu.y, "direct");
+                            onOpenQuickAnnotate(anchor, menu.x, menu.y);
                         }}
                     />
                 </>
@@ -368,7 +358,7 @@ export function WorkbenchContextMenu({
                     />
                     <MenuButton
                         icon={showResolved ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-                        label={showResolved ? "隐藏已解决批注" : "显示已解决批注"}
+                        label={showResolved ? "隐藏已完成批注" : "显示已完成批注"}
                         onClick={() => {
                             setShowResolved(!showResolved);
                             onClose();
@@ -468,8 +458,7 @@ export function GlobalWorkbenchContextMenu() {
         x: number;
         y: number;
         anchor: AnnotationAnchor | null;
-        mode: "staged" | "direct";
-    }>({ open: false, x: 0, y: 0, anchor: null, mode: "staged" });
+    }>({ open: false, x: 0, y: 0, anchor: null });
     const [regionAnnotate, setRegionAnnotate] = useState<{
         open: boolean;
         imageSrc: string;
@@ -488,6 +477,7 @@ export function GlobalWorkbenchContextMenu() {
             if (event.shiftKey || event.defaultPrevented) return;
             const target = event.target as HTMLElement | null;
             const selection = captureTextSelectionFromEvent(target);
+            if (target instanceof HTMLInputElement && target.type === "password") return;
             const selectedText = selection?.selectedText || readSelectedTextFromEvent(target);
 
             const isEditable = Boolean(
@@ -582,7 +572,7 @@ export function GlobalWorkbenchContextMenu() {
     return (
         <>
             {bridgeOnline && activeProjectId && <TextSelectionPill
-                onAnnotate={(anchor, x, y) => setQuickAnnotate({ open: true, x, y, anchor, mode: "staged" })}
+                onAnnotate={(anchor, x, y) => setQuickAnnotate({ open: true, x, y, anchor })}
                 onTranslate={(text, x, y) => setTranslateState({ open: true, text, x, y })}
                 onCheckForbidden={handleCheckForbidden}
             />}
@@ -592,7 +582,7 @@ export function GlobalWorkbenchContextMenu() {
                         <>
                             <MenuButton
                                 icon={<Pin className="size-4" />}
-                                label="钉批注（暂存）"
+                                label={menu.anchor.kind === "text_selection" ? "批注选中文字" : "钉批注"}
                                 onClick={() => {
                                     const current = menu;
                                     setMenu(null);
@@ -601,22 +591,6 @@ export function GlobalWorkbenchContextMenu() {
                                         x: current.x,
                                         y: current.y,
                                         anchor: current.anchor,
-                                        mode: "staged",
-                                    });
-                                }}
-                            />
-                            <MenuButton
-                                icon={<Send className="size-4" />}
-                                label="批注并复制派单口令"
-                                onClick={() => {
-                                    const current = menu;
-                                    setMenu(null);
-                                    setQuickAnnotate({
-                                        open: true,
-                                        x: current.x,
-                                        y: current.y,
-                                        anchor: current.anchor,
-                                        mode: "direct",
                                     });
                                 }}
                             />
@@ -692,7 +666,6 @@ export function GlobalWorkbenchContextMenu() {
                         y={quickAnnotate.y}
                         projectId={activeProjectId}
                         anchor={quickAnnotate.anchor}
-                        initialMode={quickAnnotate.mode}
                         onClose={() => setQuickAnnotate((s) => ({ ...s, open: false }))}
                     />
                     <ImageRegionAnnotator

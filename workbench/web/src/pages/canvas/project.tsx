@@ -283,8 +283,7 @@ function InfiniteCanvasPage() {
         x: number;
         y: number;
         anchor: AnnotationAnchor | null;
-        mode: "staged" | "direct";
-    }>({ open: false, x: 0, y: 0, anchor: null, mode: "staged" });
+    }>({ open: false, x: 0, y: 0, anchor: null });
     const [regionAnnotate, setRegionAnnotate] = useState<{
         open: boolean;
         imageSrc: string;
@@ -1386,7 +1385,6 @@ function InfiniteCanvasPage() {
                     x: event.clientX,
                     y: event.clientY,
                     anchor: { kind: "canvas_point", canvasId: projectId, x: world.x, y: world.y },
-                    mode: "staged",
                 });
                 setPinMode(false);
                 return;
@@ -1465,7 +1463,6 @@ function InfiniteCanvasPage() {
                             nodeTitle: target.title,
                             nodeType: target.type,
                         },
-                        mode: "staged",
                     });
                 }
                 setPinMode(false);
@@ -3957,8 +3954,8 @@ function InfiniteCanvasPage() {
                             }
                             setContextMenu(null);
                         }}
-                        onOpenQuickAnnotate={(anchor, x, y, mode) =>
-                            setQuickAnnotate({ open: true, x, y, anchor, mode })
+                        onOpenQuickAnnotate={(anchor, x, y) =>
+                            setQuickAnnotate({ open: true, x, y, anchor })
                         }
                         onOpenRegionAnnotate={(imageSrc, baseAnchor, mode) =>
                             setRegionAnnotate({ open: true, imageSrc, baseAnchor, mode })
@@ -3980,7 +3977,6 @@ function InfiniteCanvasPage() {
                             projectId={studioTargetProjectId}
                             canvasId={projectId}
                             anchor={quickAnnotate.anchor}
-                            initialMode={quickAnnotate.mode}
                             onClose={() => setQuickAnnotate((s) => ({ ...s, open: false }))}
                         />
                         <ImageRegionAnnotator
