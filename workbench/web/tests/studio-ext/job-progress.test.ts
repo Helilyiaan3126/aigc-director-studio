@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { progressPercent, progressSummary } from "../../src/studio-ext/job-progress.ts";
+import { remainingSteps, codexStageInfo, formatElapsedCompact, progressDetailParts, progressPercent, progressSummary } from "../../src/studio-ext/job-progress.ts";
 import { targetOptions } from "../../src/studio-ext/workflows-helpers.ts";
 
 test("uses reported percent before step ratio and preserves zero", () => {
@@ -19,4 +19,14 @@ test("local GPU options follow live configuration and labels", () => {
     ]);
     assert.ok(!targetOptions("image", targets).some(o => o.value.startsWith("local:")));
     assert.ok(!targetOptions("video", []).some(o => o.value.startsWith("local:")));
+});
+
+test("formats reported stages, steps, queue and elapsed time", () => {
+    assert.equal(remainingSteps(), undefined);
+    assert.equal(remainingSteps({ currentStep: 6, totalSteps: 5 }), 0);
+    assert.deepEqual(codexStageInfo("done"), { index: 5, total: 5 });
+    assert.equal(codexStageInfo("unknown"), undefined);
+    assert.equal(formatElapsedCompact(72), "1m 12s");
+    assert.deepEqual(progressDetailParts({ stage: "planning", elapsedSec: 0 }), ["阶段 3/5", "已耗时 0s"]);
+    assert.deepEqual(progressDetailParts({ currentStep: 0, totalSteps: 5, stage: "planning", queuePosition: 2 }), ["步数 0/5", "剩 5 步", "队列第 2 位"]);
 });
