@@ -139,7 +139,7 @@ function normalizeProfile(raw: Partial<Omit<ProfileSchema, "backend">> & { backe
         notes: raw.notes,
         id: String(raw.id || ""),
         label: String(raw.label || raw.id || ""),
-        backend: raw.backend === "cloud" || raw.backend === "remote_http" ? "cloud" : "local",
+        backend: raw.backend === "tela" ? "tela" : raw.backend === "cloud" || raw.backend === "remote_http" ? "cloud" : "local",
         mode: String(raw.mode || "ref2va"),
         kind: raw.kind === "image" || raw.kind === "upscale" ? raw.kind : "video",
         steps: typeof raw.steps === "number" ? raw.steps : 8,

@@ -40,6 +40,12 @@ from review_store import (
 WEB_INDEX = ENGINE_ROOT / "web" / "index.html"
 
 
+def _visible_workflows(rows, cfg):
+    if cfg.get("STUDIO_EDITION") == "pro" and cfg.get("LOCAL_TELA_ENABLED"):
+        return rows
+    return [row for row in rows if row.get("backend") != "tela"]
+
+
 def _busy_cloud_slots(cfg):
     busy = active_slots()
     for job in list_jobs(limit=None):
@@ -137,7 +143,8 @@ class H3Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/profiles":
-            self._send_json({"profiles": list_profiles(include_disabled=True if query.get("scope") == ["all"] else None)})
+            profiles = list_profiles(include_disabled=True if query.get("scope") == ["all"] else None)
+            self._send_json({"profiles": _visible_workflows(profiles, load_engine_config())})
             return
 
         if path == "/api/batches":
@@ -203,9 +210,12 @@ class H3Handler(BaseHTTPRequestHandler):
             if body is not None and not isinstance(body, dict):
                 raise ValueError("请求体必须为对象")
             if method == "GET" and not tail:
-                result = {"ok": True, "edition": cfg.get("STUDIO_EDITION", "friend"), "workflows": workflows.list_workflows()}
+                result = {"ok": True, "edition": cfg.get("STUDIO_EDITION", "friend"), "workflows": _visible_workflows(workflows.list_workflows(), cfg)}
             elif method == "GET" and len(tail) == 1:
-                result = {"ok": True, **workflows.get_workflow(tail[0])}
+                workflow = workflows.get_workflow(tail[0])
+                if not _visible_workflows([workflow["workflow"]], cfg):
+                    raise FileNotFoundError()
+                result = {"ok": True, **workflow}
             elif method == "POST" and (tail == ["preflight-all"] or len(tail) == 2 and tail[1] == "preflight"):
                 ids = []
                 draft_graph = body.get("graph") if isinstance(body.get("graph"), dict) else None

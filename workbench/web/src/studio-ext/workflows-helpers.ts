@@ -2,14 +2,25 @@ import type { ComputeTargetInfo, WorkflowRecord } from "./types";
 export const labels: Record<string, string> = {
     auto: "跟随工作流默认",
     "local:video": "本机 8188（视频）",
+    "local:tela": "本机 Tela（极速直跑）",
     "local:image": "本机 8189（生图）",
     "cloud:auto": "云端 · 智能调度",
     "cloud:primary": "云端 · 主实例",
     "cloud:backup": "云端 · 备用实例",
 };
-export function targetOptions(kind?: string, targets?: ComputeTargetInfo[]) {
+export function targetOptions(
+    kind?: string,
+    targetsOrBackend?: ComputeTargetInfo[] | string,
+    backendArg?: string,
+) {
+    const targets = Array.isArray(targetsOrBackend) ? targetsOrBackend : undefined;
+    const backend = typeof targetsOrBackend === "string" ? targetsOrBackend : backendArg;
     return Object.entries(labels)
-        .filter(([id]) => !kind || !id.startsWith("local:") || id === (kind === "image" ? "local:image" : "local:video"))
+        .filter(([id]) =>
+            backend === "tela"
+                ? id === "auto" || id === "local:tela"
+                : !kind || !id.startsWith("local:") || id === (kind === "image" ? "local:image" : "local:video"),
+        )
         .filter(([id]) => !targets || !id.startsWith("local:") || targets.some(t => t.id === id && t.configured))
         .map(([value, label]) => ({ value, label: targets?.find(t => t.id === value)?.label || label }));
 }

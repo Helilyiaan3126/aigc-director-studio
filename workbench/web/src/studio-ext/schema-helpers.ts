@@ -30,6 +30,63 @@ export function getEngineVideoProfiles(profiles: ProfileSchema[]) {
     return profiles.filter((profile) => profile.kind !== "image");
 }
 
+export const DEFAULT_TURBO_VIDEO_PROFILE_ID = "tela_w4a8_pika_480p";
+export const FALLBACK_VIDEO_PROFILE_ID = "cloud_u32_768p";
+
+export function pickDefaultVideoProfile(profiles: ProfileSchema[]) {
+    const video = getEngineVideoProfiles(profiles);
+    return video.find(p => p.id === DEFAULT_TURBO_VIDEO_PROFILE_ID)
+        ?? video.find(p => p.id === FALLBACK_VIDEO_PROFILE_ID)
+        ?? video[0];
+}
+
+export function isTelaProfile(schema?: Pick<ProfileSchema, "backend" | "default_target"> | null) {
+    return schema?.backend === "tela" || schema?.default_target === "local:tela";
+}
+
+export function reconcileParamsForSchema(prevParams: Record<string, unknown>, nextSchema?: ProfileSchema | null) {
+    if (!nextSchema) return { ...prevParams };
+    const params = defaultParamsForSchema(nextSchema);
+    for (const param of nextSchema.params) {
+        const value = prevParams[param.key];
+        if (param.locked || value === undefined) continue;
+        switch (param.type) {
+            case "select":
+                if (param.options?.some(option => option === value)) params[param.key] = value;
+                break;
+            case "number": {
+                const n = typeof value === "string" && value.trim() ? Number(value) : value;
+                if (typeof n === "number" && Number.isFinite(n) && n >= (param.min ?? -Infinity) && n <= (param.max ?? Infinity)) params[param.key] = n;
+                break;
+            }
+            case "boolean":
+                params[param.key] = Boolean(value);
+                break;
+            case "text":
+                if (typeof value === "string") params[param.key] = value;
+                break;
+        }
+    }
+    const target = prevParams.compute_target;
+    if (typeof target === "string" && target.trim()) {
+        const compatible = isTelaProfile(nextSchema) ? target === "local:tela" || target === "auto" : target !== "local:tela";
+        params.compute_target = compatible ? target : "auto";
+    }
+    return params;
+}
+
+export function reconcileSlotsForSchema(prevSlots: Record<string, string>, nextSchema?: ProfileSchema | null) {
+    if (!nextSchema?.slots.length) return { slots: { ...prevSlots }, removedKeys: [] };
+    const allowed = new Set(nextSchema.slots.map(slot => slot.key));
+    const slots: Record<string, string> = {};
+    const removedKeys: string[] = [];
+    for (const [key, path] of Object.entries(prevSlots)) {
+        if (allowed.has(key)) slots[key] = path;
+        else if (path) removedKeys.push(key);
+    }
+    return { slots, removedKeys };
+}
+
 export function getEngineWorkflowStatus(profiles: ProfileSchema[], engineHealthy: boolean) {
     const hasProfiles = profiles.length > 0;
     return {

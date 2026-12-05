@@ -41,7 +41,7 @@ import { deleteStoredMedia, resolveMediaUrl } from "@/services/file-storage";
 import { resolveImageUrl, ensureImagePreview, getImagePreviewRevision, previewUrlFor, subscribeImagePreviews, uploadImage } from "@/services/image-storage";
 import { createVideoGenerationTask, pollVideoGenerationTask, storeGeneratedVideo, type VideoGenerationTask } from "@/services/api/video";
 import { VideoCardWorkbenchPanel } from "@/studio-ext/components/video-card/video-card-workbench-panel";
-import { defaultParamsForSchema, getEngineVideoProfiles, naturalCompareShotId } from "@/studio-ext/schema-helpers";
+import { defaultParamsForSchema, FALLBACK_VIDEO_PROFILE_ID, pickDefaultVideoProfile, naturalCompareShotId } from "@/studio-ext/schema-helpers";
 import { useEngineProfilesStore } from "@/studio-ext/stores/use-engine-profiles-store";
 import { useProjectAssetsStore } from "@/studio-ext/stores/use-project-assets-store";
 import { selectActiveProject, useStudioStore } from "@/studio-ext/stores/use-studio-store";
@@ -201,11 +201,10 @@ function StudioVideoWorkbench({ projectId }: { projectId: string }) {
     const handleCreateCard = async (initialPrompt = "", autoDispatch = false) => {
         setCreating(true);
         try {
-            const videoProfiles = getEngineVideoProfiles(profiles);
-            const defaultSchema = videoProfiles.find((p) => p.id === "cloud_u32_768p") || videoProfiles[0];
+            const defaultSchema = pickDefaultVideoProfile(profiles);
             const created = await createCard(projectId, {
                 title: initialPrompt.trim().slice(0, 18) || `视频卡 ${cards.length + 1}`,
-                profileId: defaultSchema?.id || "cloud_u32_768p",
+                profileId: defaultSchema?.id || FALLBACK_VIDEO_PROFILE_ID,
                 promptPrimary: initialPrompt.trim(),
                 promptZhNote: "",
                 slots: {},
@@ -434,7 +433,7 @@ function CloudFallbackVideoPage({
     const processedCommandRef = useRef(0);
     const agentTaskIdRef = useRef<string | undefined>(undefined);
 
-    const model = effectiveConfig.videoModel || effectiveConfig.model;
+    const model = effectiveConfig.videoModel;
     const canGenerate = Boolean(prompt.trim());
 
     useEffect(() => {

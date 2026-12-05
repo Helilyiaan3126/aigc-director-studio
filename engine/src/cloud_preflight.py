@@ -259,19 +259,14 @@ def _resolve_targets(
     all_profiles = load_profiles(include_disabled=True)
     items: list[tuple[str, dict[str, Any], dict[str, Any] | None]] = []
 
-    if not targets:
-        selected = load_profiles(include_disabled=include_disabled)
-        for pid, pdata in selected.items():
-            tpl_path = compiler.PROFILES_DIR / pdata["template"]
-            graph = json.loads(tpl_path.read_text(encoding="utf-8").lstrip("\ufeff"))
-            items.append((pid, graph, build_profile_schema(pdata)))
-        return items
-
-    for raw in targets:
-        if raw in all_profiles:
-            pdata = all_profiles[raw]
-            tpl_path = compiler.PROFILES_DIR / pdata["template"]
-            graph = json.loads(tpl_path.read_text(encoding="utf-8").lstrip("\ufeff"))
+    selected = all_profiles if targets else load_profiles(include_disabled=include_disabled)
+    for raw in targets or selected:
+        if raw in selected:
+            pdata = selected[raw]
+            graph = {}
+            if pdata.get("backend") != "tela":
+                tpl_path = compiler.PROFILES_DIR / pdata["template"]
+                graph = json.loads(tpl_path.read_text(encoding="utf-8-sig"))
             items.append((raw, graph, build_profile_schema(pdata)))
         else:
             fp = Path(raw)
@@ -298,7 +293,28 @@ def run_preflight(
         schema = build_profile_schema(draft_manifest) if isinstance(draft_manifest, dict) and draft_manifest.get("id") and draft_manifest.get("label") else None
         items = [(str(name), draft_graph, schema)]
     else:
-        items = _resolve_targets(list(targets or []), include_disabled=include_all)
+        items = _resolve_targets(list(targets or []), include_disabled=include_all or target == "local:tela")
+    from compute_targets import tela_available
+    tela_results = [dict(target=name, backend="tela", ok=tela_available(active_cfg), missing_nodes=[],
+                         note="Tela 独立后端，跳过 ComfyUI 节点检查")
+                    for name, _, schema in items if schema and schema.get("backend") == "tela"]
+    items = [item for item in items if (item[2] or {}).get("backend") != "tela"]
+    if target == "local:tela":
+        import shutil
+        import re
+        profiles = load_profiles(include_disabled=True)
+        directory = active_cfg.get("TELA_MODELS")
+        for row in tela_results:
+            settings = profiles.get(row["target"], {}).get("tela", {})
+            names = [settings.get("checkpoint"), *settings.get("loras", [])]
+            paths = [re.sub(r":-?[0-9.]+(?::(?:fold|branch|ref))?$", "", n) for n in names if n]
+            row["binaryReady"] = bool(shutil.which(active_cfg.get("TELA_BIN") or ""))
+            row["missing_models"] = [p for p in paths if not directory or not (Path(directory) / p).is_file()
+                                     and not any(x.is_file() for x in Path(directory).rglob(Path(p).name))]
+            row["ok"] = row["ok"] and row["binaryReady"] and not row["missing_models"]
+    if target == "local:tela" or (tela_results and not items):
+        return dict(ok=bool(tela_results) and all(r["ok"] for r in tela_results), reachable=None,
+                    source="Tela 配置检查", maskedHost="", results=tela_results)
     live_url, source_desc = resolve_target_comfy_url(active_cfg, target, explicit_url)
     if not live_url:
         return {
@@ -306,7 +322,7 @@ def run_preflight(
             "reachable": False,
             "source": source_desc,
             "maskedHost": "",
-            "results": [],
+            "results": tela_results,
         }
 
     trusted_urls = {str(active_cfg.get(key) or "").rstrip("/") for key in ("REMOTE_COMFY_PRIMARY_URL", "REMOTE_COMFY_BACKUP_URL")}
@@ -320,10 +336,10 @@ def run_preflight(
             "reachable": False,
             "source": f"{source_desc} 未启动或无法连通",
             "maskedHost": mask_host(live_url),
-            "results": [],
+            "results": tela_results,
         }
-    results: list[dict[str, Any]] = []
-    all_ok = True
+    results = tela_results
+    all_ok = all(r["ok"] for r in results)
     for name, graph, schema in items:
         res = validate_graph_against_object_info(graph, obj_info, profile_schema=schema)
         if not res["ok"]:

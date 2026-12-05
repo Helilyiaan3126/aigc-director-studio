@@ -1,4 +1,5 @@
 """Schedule shots independently per GPU and recover submitted prompts on restart."""
+import tela_runner
 import threading
 import time
 from contextlib import contextmanager
@@ -17,6 +18,7 @@ _ACTIVE_LANES = set()
 _RUNNING_JOBS = set()
 _LAST_PROFILE = {}
 _LAST_LOCAL_LANE = None
+_LAST_TELA_URL = ""
 _started = False
 
 
@@ -90,12 +92,11 @@ def _free_local_endpoint(url, cfg):
 
 
 def _execute(job_id, shot, cfg, binding):
-    global _LAST_LOCAL_LANE
+    global _LAST_LOCAL_LANE, _LAST_TELA_URL
     started = (binding or {}).get("progress_started", time.time())
 
     def report(state):
         update_job(job_id, {"progress": dict(state, elapsed_sec=round(max(0, time.time() - started), 1))})
-
     if binding:
         slot = binding["endpoint_slot"]
         target = slot if binding.get("is_local") else "cloud:" + slot
@@ -129,7 +130,19 @@ def _execute(job_id, shot, cfg, binding):
                 if not binding:
                     previous = _LAST_PROFILE.get(lane)
                     if local and cfg.get("LOCAL_GPU_SHARED", True) and _LAST_LOCAL_LANE and _LAST_LOCAL_LANE != lane:
-                        _free_local_endpoint(local_url(cfg, _LAST_LOCAL_LANE), cfg)
+                        if _LAST_LOCAL_LANE == "local:tela":
+                            if _LAST_TELA_URL:
+                                try:
+                                    tela_runner.free_vram(_LAST_TELA_URL, cfg)
+                                except ConnectionRefusedError:
+                                    pass  # The previous daemon has already exited.
+                        else:
+                            _free_local_endpoint(local_url(cfg, _LAST_LOCAL_LANE), cfg)
+                    if lane == "local:tela":
+                        _LAST_LOCAL_LANE = lane
+                        _LAST_TELA_URL = url if cfg.get("TELA_EXEC_MODE", "serve") == "serve" else ""
+                        return tela_runner.execute(shot, cfg, progress_cb=lambda msg: report(
+                            {"stage": "rendering", "message": msg}))
                     binding = submit(shot, cfg, lambda state: update_job(job_id, {"remote": state}),
                                      target_slot=slot, target_url=url, is_local=local, progress_cb=report,
                                      free_before_submit=local and previous is not None and previous != shot["profile"])

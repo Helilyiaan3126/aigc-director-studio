@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { RefreshCw, Settings } from "lucide-react";
 import { App, Button, Select, Tag, Tooltip } from "antd";
 
-import { getEngineVideoProfiles, getEngineWorkflowStatus, isEngineImageModel } from "@/studio-ext/schema-helpers";
+import { getEngineVideoProfiles, getEngineWorkflowStatus, isTelaProfile, isEngineImageModel } from "@/studio-ext/schema-helpers";
 import { useEngineProfilesStore } from "@/studio-ext/stores/use-engine-profiles-store";
 import { useStudioStore } from "@/studio-ext/stores/use-studio-store";
 import type { ProfileSchema } from "@/studio-ext/types";
@@ -70,14 +70,15 @@ export function VideoCardModelPicker({ value, onChange, compact = false, classNa
     const options = useMemo(() => {
         const engineOpts = profiles.map((p) => {
             
-            const isRemote = !p.default_target?.startsWith("local:") && p.backend !== "local";
+            const tela = isTelaProfile(p);
+            const isRemote = !tela && !p.default_target?.startsWith("local:") && p.backend !== "local";
             return {
                 value: p.id,
                 label: (
                     <div className="flex items-center justify-between gap-2">
                         <span className="truncate">{p.label || p.id}</span>
                         <Tag className="!m-0 shrink-0 !text-[10px]" color={isRemote ? "blue" : "green"}>
-                            {isRemote ? "云端显卡" : "本机"}
+                            {isRemote ? "云端显卡" : tela ? "本机 · Tela" : "本机"}
                         </Tag>
                     </div>
                 ),

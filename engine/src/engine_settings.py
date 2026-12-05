@@ -1,6 +1,7 @@
 import json
 import os
 import sys
+import shutil
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -68,6 +69,28 @@ def load_engine_config():
             cfg[key] = ""
         else:
             cfg[key] = (raw or default).rstrip("/")
+    def setting(key, default=""):
+        value = env.get(key, cfg.get(key, default))
+        return str(value if value is not None else "").strip()
+
+    binary = setting("TELA_BIN")
+    url = setting("LOCAL_TELA_URL")
+    flag = setting("LOCAL_TELA_ENABLED").lower()
+    enabled = flag in ("1", "true", "yes", "on") if flag else bool(binary or url)
+    enabled = enabled and cfg["STUDIO_EDITION"] == "pro" and url.lower() not in ("off", "none", "disabled")
+    cfg.update(LOCAL_TELA_ENABLED=enabled, TELA_BIN=(binary or shutil.which("tela") or "") if enabled else "",
+               LOCAL_TELA_URL=(url or "http://127.0.0.1:8765").rstrip("/") if enabled else "",
+               TELA_MODELS=setting("TELA_MODELS") if enabled else "", TELA_EXEC_MODE=setting("TELA_EXEC_MODE", "serve").lower(),
+               TELA_VRAM_BUDGET=setting("TELA_VRAM_BUDGET", "auto"), TELA_PIX_FMT=setting("TELA_PIX_FMT", "yuv420p"),
+               TELA_PRELOAD_CODECS=setting("TELA_PRELOAD_CODECS", "auto").lower())
+    if cfg["TELA_PRELOAD_CODECS"] not in ("auto", "on", "off"):
+        cfg["TELA_PRELOAD_CODECS"] = "auto"
+    try:
+        cfg["TELA_CRF"] = int(setting("TELA_CRF", "16"))
+    except ValueError:
+        cfg["TELA_CRF"] = 16
+    if cfg["TELA_EXEC_MODE"] not in ("serve", "cli"):
+        cfg["TELA_EXEC_MODE"] = "serve"
     raw_shared = str(env.get("LOCAL_GPU_SHARED") or cfg.get("LOCAL_GPU_SHARED") or "true").strip().lower()
     cfg["LOCAL_GPU_SHARED"] = raw_shared not in ("0", "false", "no", "off")
     key = "AUTODL_EXTRA_INSTANCES_JSON"

@@ -1,0 +1,292 @@
+"""Offline Tela integration tests. All services bind to ephemeral loopback ports."""
+import json
+import os
+import socket
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest.mock import patch
+
+import test_profile_schema as fixtures
+import cloud_preflight
+import compiler
+import engine_settings
+import executors
+import review_store
+import server
+import tela_runner
+import workflow_manager
+
+
+class MockTela(BaseHTTPRequestHandler):
+    def reply(self, data):
+        raw = json.dumps(data).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self):
+        self.server.calls.append((self.path, self.headers.get("Authorization"), None))
+        self.reply(dict(ready=True, gpu="mock", vram_free_mb=100, vram_total_mb=200))
+
+    def do_POST(self):
+        raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        data = json.loads(raw) if raw else None
+        self.server.calls.append((self.path, self.headers.get("Authorization"), data))
+        if self.path == "/render":
+            Path(data["out"]).write_bytes(b"video")
+        self.reply(dict(ok=True, frames=73, wall_ms=25, cache_hit=False, vram_free_mb=100))
+
+    def log_message(self, *args):
+        pass
+
+
+class TelaTests(unittest.TestCase):
+    _http = fixtures.ProfileSchemaTests._http
+    _start_test_server = fixtures.ProfileSchemaTests._start_test_server
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(dir=fixtures.ENGINE_ROOT)
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.daemon = ThreadingHTTPServer(("127.0.0.1", 0), MockTela)
+        self.daemon.calls = []
+        threading.Thread(target=lambda: self.daemon.serve_forever(.01), daemon=True).start()
+        self.addCleanup(lambda: (self.daemon.shutdown(), self.daemon.server_close()))
+        self.url = f"http://127.0.0.1:{self.daemon.server_port}"
+        self.enter(patch.dict(os.environ, STUDIO_EDITION="pro", LOCAL_TELA_ENABLED="true",
+                              LOCAL_TELA_URL=self.url, TELA_EXEC_MODE="serve", TELA_BIN="",
+                              LOCAL_COMFY_IMAGE_URL="off", LOCAL_COMFY_VIDEO_URL="off", AUTODL_TOKEN=""))
+        self.enter(patch.object(review_store, "JOBS_DIR", self.root / "jobs"))
+        self.enter(patch.object(review_store, "BATCHES_DIR", self.root / "batches"))
+        self.enter(patch.object(executors, "_LAST_LOCAL_LANE", None))
+        self.enter(patch.object(executors, "_LAST_TELA_URL", ""))
+        self.spec = dict(project_id="project", shot_id="shot", output_dir=str(self.root),
+                         profile="tela_t2v_int8", prompt_zh="窗外的雨慢慢停了。", frames=72)
+
+    def enter(self, ctx):
+        value = ctx.start()
+        self.addCleanup(ctx.stop)
+        return value
+
+    def test_friend_and_implicit_opt_in(self):
+        _, api = self._start_test_server()
+        with patch.dict(os.environ, STUDIO_EDITION="friend", TELA_BIN=sys.executable):
+            cfg = engine_settings.load_engine_config()
+            self.assertFalse(cfg["LOCAL_TELA_ENABLED"])
+            self.assertNotIn("local:tela", [row["id"] for row in self._http(api, "GET", "/api/targets")[2]["targets"]])
+            for path, key in [("/api/profiles?scope=all", "profiles"), ("/api/workflows", "workflows")]:
+                rows = self._http(api, "GET", path)[2][key]
+                self.assertFalse(any(r["backend"] == "tela" for r in rows))
+            with self.assertRaisesRegex(compiler.CompileError, "Tela"):
+                compiler.compile_shot(self.spec)
+            with self.assertRaisesRegex(ValueError, "Tela"):
+                tela_runner.execute({}, cfg)
+        for url, binary, expected in [("", "", False), ("off", "", False), (self.url, "", True),
+                                      ("", sys.executable, True)]:
+            with patch.dict(os.environ, LOCAL_TELA_ENABLED="", LOCAL_TELA_URL=url, TELA_BIN=binary):
+                self.assertEqual(engine_settings.load_engine_config()["LOCAL_TELA_ENABLED"], expected)
+
+    def test_compile_profiles_and_inputs(self):
+        image = self.root / "参考图.png"
+        image.write_bytes(b"png")
+        for name, mode, refs in [("t2v", "t2v", []), ("fl2va", "i2va", [str(image)]),
+                                 ("ref2va", "ref2va", [str(image) + ":0.92mp"])]:
+            shot = compiler.compile_shot(dict(self.spec, profile=f"tela_{name}_int8", refs=refs, steps=4))
+            s = shot["tela_spec"]
+            self.assertEqual((shot["graph"], s["mode"], s["steps"], s["frames"]), ({}, mode, 4, 73))
+            if refs:
+                self.assertEqual(shot["input_files"][0]["sha256"], compiler._sha256_short(image))
+            if mode == "ref2va":
+                self.assertEqual(s["refs"], refs)
+        for changes in [dict(upscale_2k=True), dict(width=800, height=601),
+                        dict(profile="tela_ref2va_int8"), dict(profile="tela_fl2va_int8")]:
+            with self.assertRaises(compiler.CompileError):
+                compiler.compile_shot(dict(self.spec, **changes))
+        match_shot = compiler.compile_shot(dict(self.spec, profile="tela_ref2va_int8", refs=[str(image)], ref_size="match"))
+        self.assertEqual(match_shot["tela_spec"]["refs"], [str(image.resolve())])
+        with patch.object(tela_runner, "_total_ram_gb", return_value=32.0):
+            self.assertEqual(tela_runner._resolve_preload_codecs({"preload_codecs": "auto"}), "off")
+        with patch.object(tela_runner, "_total_ram_gb", return_value=64.0):
+            self.assertEqual(tela_runner._resolve_preload_codecs({"preload_codecs": "auto"}), "on")
+        self.assertEqual(tela_runner._resolve_preload_codecs({"preload_codecs": "on"}), "on")
+        with patch.object(tela_runner.os, "name", "nt"), patch.object(tela_runner, "_total_vram_mb", return_value=16376):
+            self.assertEqual(tela_runner._resolve_vram_budget({"vram_budget": "auto"}), "12gb")
+            self.assertEqual(tela_runner._resolve_vram_budget({"vram_budget": "16gb"}), "16gb")
+        with patch.object(tela_runner.os, "name", "nt"), patch.object(tela_runner, "_total_vram_mb", return_value=24564):
+            self.assertEqual(tela_runner._resolve_vram_budget({"vram_budget": "auto"}), "auto")
+        with patch.object(tela_runner.os, "name", "posix"), patch.object(tela_runner, "_total_vram_mb", return_value=16376):
+            self.assertEqual(tela_runner._resolve_vram_budget({"vram_budget": "auto"}), "auto")
+        a = compiler.compile_shot(self.spec)
+        b = compiler.compile_shot(dict(self.spec, spark="off"))
+        self.assertNotEqual(a["compile_hash"], b["compile_hash"])
+
+    def test_turbo_profiles(self):
+        image = self.root / "reference.png"
+        image.write_bytes(b"reference")
+        for tier, width, height, square in ((480, 864, 480, 640), (768, 1344, 768, 1024), (1080, 1920, 1088, 1440)):
+            for aspect, dims in (("16:9", (width, height)), ("9:16", (height, width)), ("1:1", (square, square))):
+                profile = f"tela_w4a8_pika_{tier}p"
+                shot = compiler.compile_shot(dict(self.spec, profile=profile, refs=[str(image)], aspect=aspect))
+                spec = shot["tela_spec"]
+                self.assertEqual((shot["width"], shot["height"]), dims)
+                self.assertEqual(spec["quant"], ["dit=w4a8", "attn-dense=fp8", "attn-sparse=fp8",
+                                                 "vae-video-enc=fp16", "vae-video-dec=int8", "text=int8"])
+                self.assertEqual(spec["loras"], ["pika_h3_flex_ref2va_v1_bf16.safetensors:1.0:branch"])
+                self.assertEqual(spec["knots"], "1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0")
+                self.assertEqual((spec["spark"], spec["spark_warmup"], spec["spark_topk"], spec["crf"]),
+                                 ("on", 0.17, 0.20, 14))
+
+    def test_ref_size_precedence_and_validation(self):
+        image = self.root / "ref.png"
+        image.write_bytes(b"ref")
+        path = str(image.resolve())
+        spec = dict(self.spec, profile="tela_w4a8_pika_480p", refs=[path])
+        for value, suffix in [("match", ""), ("max", ":2.0mp"), ("1.6", ":1.6mp"),
+                              ("0.92mp", ":0.92mp"), ("768x1024", ":768x1024")]:
+            shot = compiler.compile_shot(dict(spec, ref_image_size=value))
+            self.assertEqual(shot["tela_spec"]["refs"], [path + suffix])
+        shot = compiler.compile_shot(dict(spec, refs=[path + ":match", path, path, path],
+                                          ref_size="max", ref_image_size="1.6"))
+        self.assertEqual(shot["tela_spec"]["refs"], [path] + [path + ":2.0mp"] * 3)
+        self.assertTrue(any("max" in w for w in shot["warnings"]))
+        for value in ["original", "0mp", "1280x720"]:
+            with self.assertRaisesRegex(compiler.CompileError, "参考图尺寸"):
+                compiler.compile_shot(dict(spec, refs=[path + ":" + value]))
+
+    def test_knots_exclude_steps_from_cli_and_serve(self):
+        cfg = engine_settings.load_engine_config()
+        for knots, count in (("", 8), ("1.0,0.5,0.0", 2)):
+            shot = compiler.compile_shot(dict(self.spec, knots=knots))
+            self.assertEqual(shot["steps"], count)
+            command = tela_runner._command("render", shot["tela_spec"], dict(cfg, TELA_BIN="tela"))
+            self.assertEqual("--steps" in command, not knots)
+            tela_runner.execute(shot, cfg)
+            render = [data for route, _, data in self.daemon.calls if route == "/render"][-1]
+            self.assertEqual("steps" in render, not knots)
+            if knots:
+                self.assertIn("knots=" + knots, render["options"])
+
+    def test_http_review_render_and_discovery(self):
+        _, api = self._start_test_server()
+        for route in ("/api/targets?probe=1", "/api/health"):
+            rows = self._http(api, "GET", route)[2]["targets"]
+            tela = next(row for row in rows if row["id"] == "local:tela")
+            self.assertTrue(tela["telaReady"])
+            self.assertEqual((tela["gpu"], tela["vramFreeMb"], tela["vramTotalMb"]), ("mock", 100, 200))
+        code, _, batch = self._http(api, "POST", "/api/compile", self.spec)
+        self.assertEqual(code, 201)
+        route = "/api/batches/" + batch["batch_id"]
+        self.assertEqual(self._http(api, "POST", route + "/run", {})[0], 409)
+        self.assertEqual(self._http(api, "POST", route + "/approve", {})[0], 200)
+        with patch.object(server, "enqueue_job", executors.run_job):
+            code, _, job = self._http(api, "POST", route + "/run", {})
+        self.assertEqual(code, 202)
+        self.assertEqual(review_store.get_job(job["job_id"])["status"], "done")
+        rec = json.loads((self.root / "shot_receipt.json").read_text(encoding="utf8"))
+        self.assertEqual(Path(rec["video_path"]).read_bytes(), b"video")
+        self.assertEqual(rec["tela_metrics"], dict(wall_ms=25, frames=73, cache_hit=False))
+        render_req = next(data for route, _, data in self.daemon.calls if route == "/render")
+        self.assertEqual(Path(render_req["out"]).name, "out.mp4")
+        self.assertTrue(all(auth is None for _, auth, _ in self.daemon.calls))
+
+    def test_cli_prompt_file_and_loras(self):
+        script = self.root / "fake.py"
+        script.write_text("""import json, sys
+from pathlib import Path
+args = sys.argv[1:]
+prompt = args[args.index('--prompt') + 1]
+assert prompt.startswith('@')
+loras = [args[i+1] for i, arg in enumerate(args) if arg == '--lora']
+Path(args[args.index('-o')+1]).write_text(json.dumps([Path(prompt[1:]).read_text(encoding='utf8'),loras]))
+print('[tela:perf] dit_ms=12.5', file=sys.stderr)
+""", encoding="utf8")
+        shot = compiler.compile_shot(dict(self.spec, loras=["first:1", "second:0.5"]))
+        cfg = dict(engine_settings.load_engine_config(), TELA_BIN=sys.executable, TELA_EXEC_MODE="cli")
+        run = tela_runner.subprocess.run
+        with patch.object(tela_runner.subprocess, "run", side_effect=lambda args, **kw: run(
+                [args[0], str(script), *args[1:]], **kw)):
+            rec = tela_runner.execute(shot, cfg)
+        self.assertEqual(json.loads(Path(rec["video_path"]).read_text()), [self.spec["prompt_zh"],
+                                                                          ["none", "first:1", "second:0.5"]])
+        self.assertEqual(rec["tela_metrics"]["dit_ms"], 12.5)
+        self.assertTrue(Path(rec["receipt_path"]).is_file())
+
+    def test_workflow_and_preflight(self):
+        workflow = next(w for w in workflow_manager.list_workflows() if w["id"] == self.spec["profile"])
+        self.assertEqual((workflow["template"], workflow["node_types"], workflow["node_count"]), (None, ["TelaEngine"], 0))
+        with self.assertRaisesRegex(ValueError, "节点"):
+            workflow_manager.update_workflow(workflow["id"], {"graph": {}})
+        with patch.object(cloud_preflight, "fetch_object_info", side_effect=AssertionError):
+            self.assertTrue(cloud_preflight.run_preflight([workflow["id"]])["ok"])
+            cfg = dict(engine_settings.load_engine_config(), TELA_MODELS=str(self.root), TELA_BIN=sys.executable)
+            self.assertFalse(cloud_preflight.run_preflight([workflow["id"]], target="local:tela", cfg=cfg)["ok"])
+            (self.root / workflow["model_refs"][0]).touch()
+            self.assertTrue(cloud_preflight.run_preflight([workflow["id"]], target="local:tela", cfg=cfg)["ok"])
+
+    def test_managed_serve_reuse_switch_and_exit(self):
+        script = self.root / "daemon.py"
+        script.write_text("""from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+import sys
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b'{"ready":true}')
+addr = sys.argv[sys.argv.index('--listen') + 1]
+ThreadingHTTPServer(('127.0.0.1', int(addr.split(':')[-1])), Handler).serve_forever()
+""", encoding="utf8")
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            url = "http://127.0.0.1:" + str(sock.getsockname()[1])
+        spec = compiler.compile_shot(self.spec)["tela_spec"]
+        cfg = dict(engine_settings.load_engine_config(), TELA_BIN=sys.executable, tela_start_timeout=5)
+        manager = tela_runner.TelaServerManager()
+        self.addCleanup(manager.stop_managed)
+        popen = tela_runner.subprocess.Popen
+        with patch.object(tela_runner.subprocess, "Popen", side_effect=lambda args, **kw: popen(
+                [args[0], str(script), *args[1:]], **kw)) as started:
+            self.assertIsNotNone(manager.ensure(url, spec, cfg))
+            first = manager.process
+            self.assertIsNone(manager.ensure(url, spec, cfg))
+            self.assertIsNotNone(manager.ensure(url, dict(spec, steps=7), cfg))
+            self.assertIsNotNone(first.poll())
+            self.assertEqual(started.call_count, 2)
+            second = manager.process
+            manager.stop_managed()
+            self.assertIsNotNone(second.poll())
+
+    def test_shared_gpu_handoff(self):
+        cfg = dict(engine_settings.load_engine_config(), LOCAL_GPU_SHARED=True, LOCAL_COMFY_VIDEO_URL=self.url)
+        video = dict(compute_target="local:video", profile="comfy", backend="remote_http")
+        tela = compiler.compile_shot(self.spec)
+        hold = threading.Event()
+        entered_video = threading.Event()
+
+        def collect(*args, **kwargs):
+            entered_video.set()
+            self.assertTrue(hold.wait(2))
+            return {}
+
+        self.enter(patch.object(executors, "update_job"))
+        self.enter(patch.object(executors, "submit", return_value={}))
+        self.enter(patch.object(executors, "collect", side_effect=collect))
+        self.enter(patch.object(executors, "_LAST_PROFILE", {}))
+        from concurrent.futures import ThreadPoolExecutor, TimeoutError
+        with ThreadPoolExecutor(2) as pool:
+            first = pool.submit(executors._execute, "a", video, cfg, None)
+            self.assertTrue(entered_video.wait(1))
+            second = pool.submit(executors._execute, "b", tela, cfg, None)
+            with self.assertRaises(TimeoutError):
+                second.result(timeout=.1)
+            hold.set()
+            first.result()
+            second.result()
+        executors._execute("c", video, cfg, None)
+        self.assertEqual([data for route, _, data in self.daemon.calls if route == "/free"],
+                         [{"unload_models": True, "free_memory": True}, None])
+

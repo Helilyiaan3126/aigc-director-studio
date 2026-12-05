@@ -5,6 +5,9 @@ import {
     CODEX_IMAGE_MODEL_ID,
     CODEX_IMAGE_PROFILE_ID,
     defaultParamsForSchema,
+    pickDefaultVideoProfile,
+    reconcileParamsForSchema,
+    reconcileSlotsForSchema,
     ENGINE_IMAGE_PREFIX,
     extractEngineProfileId,
     getEngineImageJobTerminalError,
@@ -39,6 +42,30 @@ it("uses distinct image model IDs and leaves video and upscale workflows in the 
     assert.equal(isEngineImageModel(undefined), false);
     assert.deepEqual(getEngineImageProfiles(profiles), [image]);
     assert.deepEqual(getEngineVideoProfiles(profiles), [video, upscale]);
+});
+
+it("selects Turbo when installed and U32 in Friend", () => {
+    const image = makeProfile({ kind: "image" });
+    const turbo = makeProfile({ id: "tela_w4a8_pika_480p" });
+    const u32 = makeProfile({ id: "cloud_u32_768p" });
+    assert.equal(pickDefaultVideoProfile([image, u32, turbo]), turbo);
+    assert.equal(pickDefaultVideoProfile([makeProfile({}), u32]), u32);
+    assert.equal(pickDefaultVideoProfile([image]), undefined);
+});
+
+it("reconciles settings and reference bindings when changing video profiles", () => {
+    const tela = makeProfile({ backend: "tela", params: [
+        { key: "steps", label: "Steps", type: "number", locked: true, default: 4 },
+        { key: "sampler", label: "Sampler", type: "text", locked: true, default: "pika" },
+        { key: "ref_image_size", label: "Ref", type: "select", options: ["match"], default: "match" },
+    ], slots: [{ key: "image1", label: "Reference", mediaType: "image", required: false, maxCount: 1 }] });
+    assert.deepEqual(reconcileParamsForSchema({ upscale_2k: true, steps: 8, sampler: "euler",
+        compute_target: "cloud:auto", ref_image_size: "1.6" }, tela),
+        { steps: 4, sampler: "pika", compute_target: "auto", ref_image_size: "match" });
+    assert.equal(reconcileParamsForSchema({ compute_target: "local:tela" }, tela).compute_target, "local:tela");
+    assert.equal(reconcileParamsForSchema({ compute_target: "local:tela" }, makeProfile({})).compute_target, "auto");
+    assert.deepEqual(reconcileSlotsForSchema({ image1: "ref.png", first_frame: "a.png", last_frame: "b.png" }, tela),
+        { slots: { image1: "ref.png" }, removedKeys: ["first_frame", "last_frame"] });
 });
 
 function makeProfile(overrides: Partial<ProfileSchema>): ProfileSchema {

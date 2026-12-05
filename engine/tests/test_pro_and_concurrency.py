@@ -89,6 +89,7 @@ class ProTests(unittest.TestCase):
 
     def comfy(self):
         srv = self.serve(ExtendedComfy)
+        srv.free_body = None
         srv.calls, srv.uploads, srv.graphs = [], [], {}
         srv.video, srv.history_status, srv.on_history = False, [], None
         srv.fail_upload, srv.drop_response = None, False
