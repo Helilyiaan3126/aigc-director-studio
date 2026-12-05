@@ -8,7 +8,8 @@ export const local = path.join(repo,'.env.local');
 export const win = process.platform === 'win32';
 export const template = path.join(repo,'.env.example');
 const readEnv = file => fs.existsSync(file) ? parseEnv(fs.readFileSync(file,'utf8')) : {};
-export const env = {...readEnv(template), ...readEnv(local), ...process.env, PYTHONUTF8:'1', PYTHONIOENCODING:'utf-8'};
+const localEnv = readEnv(local);
+export const env = {...readEnv(template), ...localEnv, ...process.env, ...(localEnv.STUDIO_ROOT ? {STUDIO_ROOT: localEnv.STUDIO_ROOT} : {}), PYTHONUTF8:'1', PYTHONIOENCODING:'utf-8'};
 export const bridgeUrl = env.WORKBENCH_BRIDGE_URL || 'http://127.0.0.1:'+(env.WORKBENCH_BRIDGE_PORT || 17373);
 export function physical(p) {
   if(fs.existsSync(p)) return fs.realpathSync(p);
