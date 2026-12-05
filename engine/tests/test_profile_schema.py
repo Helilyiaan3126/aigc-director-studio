@@ -167,6 +167,11 @@ class ProfileSchemaTests(unittest.TestCase):
                 "h3_image_edit",
             ],
         )
+        with mock.patch.dict("os.environ", STUDIO_EDITION="pro", LOCAL_TELA_ENABLED="true"):
+            shot = compiler.compile_shot(dict(project_id="p", shot_id="s", output_dir=str(self.tmp_out),
+                                              prompt_zh="柔光", refs=[str(self._make_dummy_png("turbo.png"))]),
+                                         profiles_dir=self._orig_profiles_dir)
+            self.assertEqual(shot["profile"], "tela_w4a8_pika_480p")
         profiles = compiler.list_profiles(self._orig_profiles_dir, include_disabled=True)
         by_id = {p["id"]: p for p in profiles}
 
@@ -190,6 +195,7 @@ class ProfileSchemaTests(unittest.TestCase):
             "moss_image_anime_t2i",
             "fl2va_anime2d_768p",
         }
+        expected_ids.update(f"tela_w4a8_pika_{tier}p" for tier in (480, 768, 1080))
         expected_ids.update({"hybrid_cobijada_768p", "tela_t2v_int8", "tela_fl2va_int8", "tela_ref2va_int8"})
         self.assertEqual(expected_ids, set(by_id))
 
@@ -255,6 +261,10 @@ class ProfileSchemaTests(unittest.TestCase):
                     self.assertEqual(g["20"]["class_type"], "ki_MiniMaxH3ReferenceToVideo")
                     self.assertEqual(g["20"]["inputs"]["ref_image_size"], expected_u32_ref_defaults[pid])
                     self.assertEqual(g["20"]["inputs"]["reference_fps"], 24)
+                elif p["backend"] == "tela":
+                    self.assertEqual(ref_size_param["options"], ["match", "0.92mp", "1.5mp", "max"])
+                    self.assertEqual(ref_size_param["default"], "match")
+                    self.assertFalse(p["supports_keyframe_guides"])
                 else:
                     self.assertEqual(ref_size_param["options"], ["match", "max"])
                     self.assertEqual(ref_size_param["default"], "match")
@@ -858,6 +868,7 @@ class ProfileSchemaTests(unittest.TestCase):
             self.assertEqual(run_res["batch_id"], batch_id)
             mock_enqueue.assert_called_once_with(run_res["job_id"])
 
+    @mock.patch.dict("os.environ", STUDIO_EDITION="friend", LOCAL_TELA_ENABLED="true")
     def test_u32_default_routing_overrides_square_upscale_and_preflight(self) -> None:
         first = str(self._make_dummy_png("u32_first.png"))
 

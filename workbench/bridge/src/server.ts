@@ -835,7 +835,18 @@ export function createBridgeServer(options: BridgeServerOptions) {
                 }
                 if (method === "POST" && sub.length === 1) {
                     const body = await readJsonBody<Partial<VideoCard>>(req);
-                    const result = await createCard(projectDir, projectId, body);
+                    let defaultProfileId = "cloud_u32_768p";
+                    if (typeof body.profileId !== "string" || !body.profileId.trim()) {
+                        try {
+                            const videos = (await engineClient.getProfiles()).filter(p => p.kind === "video");
+                            defaultProfileId = videos.find(p => p.id === "tela_w4a8_pika_480p")?.id
+                                ?? videos.find(p => p.id === "cloud_u32_768p")?.id
+                                ?? videos[0]?.id ?? defaultProfileId;
+                        } catch {
+                            // 离线时仍可创建视频卡。
+                        }
+                    }
+                    const result = await createCard(projectDir, projectId, body, defaultProfileId);
                     eventBus.publish(projectId, "card.updated", {
                         projectId,
                         cardId: result.card.id,

@@ -129,6 +129,7 @@ export async function createCard(
     projectDir: string,
     projectId: string,
     payload: Partial<VideoCard> = {},
+    defaultProfileId = "cloud_u32_768p",
 ): Promise<{ card: VideoCard }> {
     let id: string;
     if (typeof payload.id === "string" && payload.id.trim()) {
@@ -161,7 +162,7 @@ export async function createCard(
         profileId:
             typeof payload.profileId === "string" && payload.profileId.trim()
                 ? payload.profileId.trim()
-                : "cloud_u32_768p",
+                : defaultProfileId,
         promptPrimary: typeof payload.promptPrimary === "string" ? payload.promptPrimary : "",
         promptZhNote: typeof payload.promptZhNote === "string" ? payload.promptZhNote : "",
         slots: rawSlots,
@@ -417,6 +418,7 @@ function buildShotSpec(
     if (params.frames !== undefined) spec.frames = params.frames;
     if (params.width !== undefined) spec.width = params.width;
     if (params.height !== undefined) spec.height = params.height;
+    if (params.ref_size !== undefined) spec.ref_size = params.ref_size;
     if (params.ref_image_size !== undefined) spec.ref_image_size = params.ref_image_size;
     if (params.upscale_2k !== undefined) spec.upscale_2k = params.upscale_2k;
     if (params.motion_repair_strength !== undefined) spec.motion_repair_strength = params.motion_repair_strength;

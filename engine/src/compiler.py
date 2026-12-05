@@ -224,10 +224,10 @@ def _derive_params(
             "key": "ref_image_size",
             "label": "参考图尺寸（max 会大幅增加耗时）",
             "type": "select",
-            "options": ["match", "max"],
+            "options": ["match", "0.92mp", "1.5mp", "max"] if profile.get("backend") == "tela" else ["match", "max"],
             "default": "match",
         })
-    if default_upscale_2k or "default_upscale_2k" in profile:
+    if profile.get("backend") != "tela" and (default_upscale_2k or "default_upscale_2k" in profile):
         params.append({
             "key": "upscale_2k",
             "label": "顺手 2K 超分",
@@ -402,6 +402,8 @@ def resolve_dimensions(
     key = (aspect or (_default_aspect(profile, kind) if kind == "image" else "16:9")).strip()
     if key not in presets:
         raise CompileError([f"profile '{profile['id']}' 不支持画幅 '{key}'，可选: {list(presets.keys())}"])
+    if profile.get("backend") == "tela" and any(n % 32 for n in presets[key]):
+        raise CompileError(["Tela 分辨率必须是 32 的倍数"])
     return presets[key]
 
 
@@ -714,7 +716,20 @@ def _append_upscale(graph, template_path, width, height, prefix):
     relay["14"]["inputs"]["filename_prefix"] = prefix + "_2k"
 
 
-def _compile_tela(profile, spec, refs, files, errors):
+def default_video_profile_id(profiles, cfg=None):
+    cfg = load_engine_config() if cfg is None else cfg
+    turbo = "tela_w4a8_pika_480p"
+    if (cfg.get("STUDIO_EDITION") == "pro" and cfg.get("LOCAL_TELA_ENABLED")
+            and turbo in profiles and profiles[turbo].get("pro_enabled") is not False):
+        return turbo
+    cloud = "cloud_u32_768p"
+    if cloud in profiles:
+        return cloud
+    return next((pid for pid, p in profiles.items() if _profile_kind(p) == "video"
+                 and p.get("backend") != "tela"), cloud)
+
+
+def _compile_tela(profile, spec, refs, files, errors, warnings):
     cfg = load_engine_config()
     defaults = dict(sampler="euler", steps=8, cfg=1.0, shift="6/3", knots=None, spark="on",
                     spark_topk=None, spark_warmup=None, step_cache="off", step_cache_thresh=None,
@@ -731,6 +746,14 @@ def _compile_tela(profile, spec, refs, files, errors):
     for slot in ("first_frame", "last_frame"):
         if spec.get(slot):
             bindings[slot] = str(spec[slot])
+    default_size = next((p["default"] for p in profile.get("params", [])
+                         if p["key"] == "ref_image_size"), "match")
+    global_size = next(
+        (v for v in (spec.get("ref_size"), spec.get("ref_image_size"), default_size)
+         if v is not None and str(v).strip() != ""),
+        "match",
+    )
+    uses_max = False
     for slot, raw in bindings.items():
         if profile["mode"] == "i2va":
             slot = {"image1": "first_frame", "image2": "last_frame"}.get(slot, slot)
@@ -739,7 +762,7 @@ def _compile_tela(profile, spec, refs, files, errors):
         if not allowed:
             errors.append(f"Tela {profile['mode']} 不支持槽位 {slot}")
             continue
-        match = re.search(r":(match|[0-9.]+mp|[0-9]+x[0-9]+)$", raw) if not anchor else None
+        match = re.search(r":([^:\\/]*)$", raw) if not anchor else None
         path = Path(raw[:match.start()] if match else raw)
         if not path.is_file() or path.suffix.lower() not in VALID_IMAGE_EXTS:
             errors.append(f"参考图不存在或格式不支持: {path}")
@@ -749,10 +772,21 @@ def _compile_tela(profile, spec, refs, files, errors):
         if anchor:
             result[slot] = source
         else:
-            size = match.group(1) if match else spec.get("ref_size")
-            if size and not re.fullmatch(r"match|(?:[0-9]+(?:[.][0-9]+)?)mp|[0-9]+x[0-9]+", str(size)):
-                errors.append("Tela ref_size 需要 match、0.92mp 或宽x高")
+            raw_size = match.group(1) if match else global_size
+            size = "" if raw_size is None else str(raw_size).strip()
+            if size == "max":
+                uses_max = True
+                size = "2.0mp"
+            elif size not in ("", "match"):
+                mp = re.fullmatch(r"([0-9]+(?:[.][0-9]+)?)(?:mp)?", size)
+                dims = re.fullmatch(r"([0-9]+)x([0-9]+)", size)
+                if mp and float(mp[1]) > 0:
+                    size = mp[1] + "mp"
+                elif not dims or any(int(n) <= 0 or int(n) % 32 for n in dims.groups()):
+                    errors.append(f"Tela 参考图尺寸 '{size}' 无效，请使用 match、max、正数 MP 或宽高均为 32 倍数的 WxH")
             result["refs"].append(source + (f":{size}" if size and size != "match" else ""))
+    if uses_max and len(result["refs"]) > 3:
+        warnings.append("超过 3 张参考图且使用 max 会增加显存占用和编码耗时，建议使用 match")
     if profile["mode"] == "i2va" and not result["first_frame"]:
         errors.append("Tela 首帧必须提供")
     if profile["mode"] == "ref2va" and not 1 <= len(result["refs"]) <= 9:
@@ -771,7 +805,7 @@ def compile_shot(spec: dict[str, Any], profiles_dir: Path | None = None) -> dict
 
     project_id = str(spec.get("project_id") or "").strip()
     shot_id = str(spec.get("shot_id") or "").strip()
-    profile_id = str(spec.get("profile") or "cloud_u32_768p").strip()
+    profile_id = str(spec.get("profile") or "").strip() or default_video_profile_id(profiles, load_engine_config())
 
     if not project_id:
         errors.append("缺少必填字段: project_id")
@@ -852,10 +886,12 @@ def compile_shot(spec: dict[str, Any], profiles_dir: Path | None = None) -> dict
 
         norm_refs = _normalize_refs(spec.get("refs"))
         if backend == "tela":
-            tela_spec = _compile_tela(profile, spec, norm_refs, input_files, errors)
+            tela_spec = _compile_tela(profile, spec, norm_refs, input_files, errors, warnings)
             tela_spec.update(width=width, height=height, frames=frames, seed=seed,
                              prompt=spec.get("prompt", prompt_exec), mode=mode)
             steps = tela_spec["steps"]
+            if "steps" not in spec and isinstance(tela_spec["knots"], str) and tela_spec["knots"]:
+                steps = len(tela_spec["knots"].split(",")) - 1
         elif mode == "ref2va":
             supports_guides = bool(profile.get("supports_keyframe_guides")) or any(
                 s.get("key") in ("first_frame", "last_frame") for s in (profile.get("slots") or [])

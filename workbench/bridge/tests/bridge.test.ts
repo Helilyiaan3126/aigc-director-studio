@@ -1163,7 +1163,7 @@ describe("Studio Bridge Vertical Slice (Issues 01–07)", () => {
                 title: "参数与断线测试",
                 profileId: "fl2va_anime2d_768p",
                 promptPrimary: "武术动作测试",
-                params: { compute_target: "cloud-primary", anime_strength: 0.6, wushu_strength: 0.4 },
+                params: { compute_target: "cloud-primary", anime_strength: 0.6, wushu_strength: 0.4, ref_image_size: "match", ref_size: "1.6" },
             }),
         });
         assert.equal(vidCard.status, 201);
@@ -1176,6 +1176,8 @@ describe("Studio Bridge Vertical Slice (Issues 01–07)", () => {
         assert.equal(vidDispatch.status, 200);
         const vidSpec = fakeEngine.state.batches.get(vidDispatch.data.candidate.engineBatchId!)?.spec;
         assert.equal(vidSpec?.compute_target, "cloud-primary");
+        assert.equal(vidSpec?.ref_image_size, "match");
+        assert.equal(vidSpec?.ref_size, "1.6");
         assert.equal(vidSpec?.anime_strength, 0.6);
         assert.equal(vidSpec?.wushu_strength, 0.4);
 
@@ -1236,6 +1238,25 @@ describe("Studio Bridge Vertical Slice (Issues 01–07)", () => {
         assert.equal(upSync.status, 200);
         assert.equal(upSync.data.candidate.upscale?.status, "failed");
         assert.match(upSync.data.candidate.upscale?.error || "", /待确认/);
+    });
+
+    test("creates cards with the preferred available video profile", async () => {
+        const profiles = fakeEngine.state.profiles;
+        const original = [...profiles];
+        try {
+            for (const id of ["cloud_u32_768p", "tela_w4a8_pika_480p"]) {
+                profiles.push({ ...original[0], id, backend: id.startsWith("tela") ? "tela" : "cloud" });
+                const refreshed = await apiJson<{ profiles: ProfileSchema[] }>(bridgeUrl, "/api/engine/profiles?refresh=1");
+                assert.equal(refreshed.data.profiles.find(p => p.id === id)?.backend, profiles.at(-1)?.backend);
+                const result = await apiJson<{ card: VideoCard }>(bridgeUrl, "/api/projects/demo-film/cards", {
+                    method: "POST", body: JSON.stringify({}),
+                });
+                assert.equal(result.status, 201);
+                assert.equal(result.data.card.profileId, id);
+            }
+        } finally {
+            profiles.splice(0, profiles.length, ...original);
+        }
     });
 });
 

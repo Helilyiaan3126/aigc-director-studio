@@ -280,7 +280,7 @@ export type ProfileSchema = {
     notes?: string;
     id: string;
     label: string;
-    backend: "local" | "cloud";
+    backend: "local" | "cloud" | "tela";
     mode: string;
     kind: "video" | "image" | "upscale";
     steps: number;

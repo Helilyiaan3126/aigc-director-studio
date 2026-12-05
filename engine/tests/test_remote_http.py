@@ -286,7 +286,7 @@ class RemoteTests(unittest.TestCase):
 
     def test_profile_files_are_portable(self):
         files = sorted((ROOT / "profiles").glob("*"))
-        self.assertEqual(len(files), 41)
+        self.assertEqual(len(files), 44)
         for f in files:
             text = f.read_text(encoding="utf-8")
             self.assertNotRegex(text.lower(), r"(?:[a-z]:[/\\]|https?://|/root/|/home/|/content/|autodl[_]token)")

@@ -7,7 +7,7 @@ import { nanoid } from "nanoid";
 import { readFileAsDataUrl } from "@/lib/image-utils";
 import { createVideoGenerationTask, waitForVideoGenerationTask } from "@/services/api/video";
 import { frozenBlobUrl, projectFileUrl } from "@/studio-ext/api";
-import { defaultParamsForSchema, getEngineVideoProfiles } from "@/studio-ext/schema-helpers";
+import { reconcileParamsForSchema, reconcileSlotsForSchema, getEngineVideoProfiles } from "@/studio-ext/schema-helpers";
 import { useEngineProfilesStore } from "@/studio-ext/stores/use-engine-profiles-store";
 import { useVideoCardsStore } from "@/studio-ext/stores/use-video-cards-store";
 import type { Candidate, ProfileSchema, VideoCard } from "@/studio-ext/types";
@@ -303,8 +303,10 @@ export function VideoCardWorkbenchPanel({ projectId, card }: VideoCardWorkbenchP
     const isCloud = isCloudModelId(draft.profileId, profiles);
 
     const handleModelChange = (nextProfileId: string, schema?: ProfileSchema) => {
-        const nextParams = schema ? { ...defaultParamsForSchema(schema), ...draft.params } : draft.params;
-        patchDraft({ profileId: nextProfileId, params: nextParams }, true);
+        const nextParams = reconcileParamsForSchema(draft.params, schema);
+        const { slots, removedKeys } = reconcileSlotsForSchema(draft.slots, schema);
+        patchDraft({ profileId: nextProfileId, params: nextParams, slots }, true);
+        if (removedKeys.length) message.info(`已清除不兼容的素材槽位：${removedKeys.join("、")}`);
     };
 
     const executeDispatch = async (rerollFromCandidate?: Candidate) => {

@@ -125,6 +125,52 @@ class TelaTests(unittest.TestCase):
         b = compiler.compile_shot(dict(self.spec, spark="off"))
         self.assertNotEqual(a["compile_hash"], b["compile_hash"])
 
+    def test_turbo_profiles(self):
+        image = self.root / "reference.png"
+        image.write_bytes(b"reference")
+        for tier, width, height, square in ((480, 864, 480, 640), (768, 1344, 768, 1024), (1080, 1920, 1088, 1440)):
+            for aspect, dims in (("16:9", (width, height)), ("9:16", (height, width)), ("1:1", (square, square))):
+                profile = f"tela_w4a8_pika_{tier}p"
+                shot = compiler.compile_shot(dict(self.spec, profile=profile, refs=[str(image)], aspect=aspect))
+                spec = shot["tela_spec"]
+                self.assertEqual((shot["width"], shot["height"]), dims)
+                self.assertEqual(spec["quant"], ["dit=w4a8", "attn-dense=fp8", "attn-sparse=fp8",
+                                                 "vae-video-enc=fp16", "vae-video-dec=int8", "text=int8"])
+                self.assertEqual(spec["loras"], ["pika_h3_flex_ref2va_v1_bf16.safetensors:1.0:branch"])
+                self.assertEqual(spec["knots"], "1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0")
+                self.assertEqual((spec["spark"], spec["spark_warmup"], spec["spark_topk"], spec["crf"]),
+                                 ("on", 0.17, 0.20, 14))
+
+    def test_ref_size_precedence_and_validation(self):
+        image = self.root / "ref.png"
+        image.write_bytes(b"ref")
+        path = str(image.resolve())
+        spec = dict(self.spec, profile="tela_w4a8_pika_480p", refs=[path])
+        for value, suffix in [("match", ""), ("max", ":2.0mp"), ("1.6", ":1.6mp"),
+                              ("0.92mp", ":0.92mp"), ("768x1024", ":768x1024")]:
+            shot = compiler.compile_shot(dict(spec, ref_image_size=value))
+            self.assertEqual(shot["tela_spec"]["refs"], [path + suffix])
+        shot = compiler.compile_shot(dict(spec, refs=[path + ":match", path, path, path],
+                                          ref_size="max", ref_image_size="1.6"))
+        self.assertEqual(shot["tela_spec"]["refs"], [path] + [path + ":2.0mp"] * 3)
+        self.assertTrue(any("max" in w for w in shot["warnings"]))
+        for value in ["original", "0mp", "1280x720"]:
+            with self.assertRaisesRegex(compiler.CompileError, "参考图尺寸"):
+                compiler.compile_shot(dict(spec, refs=[path + ":" + value]))
+
+    def test_knots_exclude_steps_from_cli_and_serve(self):
+        cfg = engine_settings.load_engine_config()
+        for knots, count in (("", 8), ("1.0,0.5,0.0", 2)):
+            shot = compiler.compile_shot(dict(self.spec, knots=knots))
+            self.assertEqual(shot["steps"], count)
+            command = tela_runner._command("render", shot["tela_spec"], dict(cfg, TELA_BIN="tela"))
+            self.assertEqual("--steps" in command, not knots)
+            tela_runner.execute(shot, cfg)
+            render = [data for route, _, data in self.daemon.calls if route == "/render"][-1]
+            self.assertEqual("steps" in render, not knots)
+            if knots:
+                self.assertIn("knots=" + knots, render["options"])
+
     def test_http_review_render_and_discovery(self):
         _, api = self._start_test_server()
         for route in ("/api/targets?probe=1", "/api/health"):

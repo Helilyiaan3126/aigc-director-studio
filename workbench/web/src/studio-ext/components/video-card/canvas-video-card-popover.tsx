@@ -19,7 +19,7 @@ import { Alert, App, Button, Input, Popover, Tag, Tooltip } from "antd";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { projectFileUrl } from "@/studio-ext/api";
-import { defaultParamsForSchema, getEngineVideoProfiles, snapH3Frames, validatePromptAgainstSchema } from "@/studio-ext/schema-helpers";
+import { defaultParamsForSchema, FALLBACK_VIDEO_PROFILE_ID, pickDefaultVideoProfile, reconcileParamsForSchema, reconcileSlotsForSchema, getEngineVideoProfiles, snapH3Frames, validatePromptAgainstSchema } from "@/studio-ext/schema-helpers";
 import { useEngineProfilesStore } from "@/studio-ext/stores/use-engine-profiles-store";
 import { useStudioStore } from "@/studio-ext/stores/use-studio-store";
 import { useVideoCardsStore } from "@/studio-ext/stores/use-video-cards-store";
@@ -298,10 +298,10 @@ export function CanvasVideoCardPopover({
         if (!projectId) return;
         setCreating(true);
         try {
-            const defaultSchema = profiles.find((p) => p.id === "cloud_u32_768p") || profiles[0];
+            const defaultSchema = pickDefaultVideoProfile(profiles);
             const created = await createCard(projectId, {
                 title: initialPrompt.slice(0, 16) || "画布视频卡",
-                profileId: defaultSchema?.id || "cloud_u32_768p",
+                profileId: defaultSchema?.id || FALLBACK_VIDEO_PROFILE_ID,
                 promptPrimary: initialPrompt,
                 promptZhNote: "",
                 slots: {},
@@ -521,7 +521,11 @@ export function CanvasVideoCardPopover({
                         className="min-w-[180px] max-w-[260px]"
                         value={profileId}
                         onChange={(nextId, schema) => {
-                            const nextParams = schema ? { ...defaultParamsForSchema(schema), ...params } : params;
+                            const nextParams = reconcileParamsForSchema(params, schema);
+                            const { slots: nextSlots, removedKeys } = reconcileSlotsForSchema(slots, schema);
+                            setSlots(nextSlots);
+                            stateRef.current.slots = nextSlots;
+                            if (removedKeys.length) message.info(`已清除不兼容的素材槽位：${removedKeys.join("、")}`);
                             setProfileId(nextId);
                             setParams(nextParams);
                             stateRef.current.profileId = nextId;

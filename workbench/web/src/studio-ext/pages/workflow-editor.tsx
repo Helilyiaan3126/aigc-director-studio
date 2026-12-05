@@ -60,7 +60,8 @@ export function WorkflowEditor({ detail, close, saved }: { detail: WorkflowDetai
     const [raw, setRaw] = useState(JSON.stringify(detail.graph, null, 2));
     const [params, setParams] = useState(JSON.stringify(form.params ?? [], null, 2));
     const [presets, setPresets] = useState<Array<[string, string]>>(() => normalizePresetEntries(detail.manifest.presets));
-    const [target, setTarget] = useState("local:video");
+    const isTela = detail.manifest.backend === "tela" || detail.workflow.default_target === "local:tela";
+    const [target, setTarget] = useState(isTela ? "local:tela" : "local:video");
     const [result, setResult] = useState<WorkflowPreflightResult>();
     const [error, setError] = useState("");
     const [busy, setBusy] = useState(false);
@@ -99,7 +100,7 @@ export function WorkflowEditor({ detail, close, saved }: { detail: WorkflowDetai
             const normalizedPresets = Object.fromEntries(
                 presets.map(([k, v]) => [k.trim(), v.trim().replace(/\s*[x×]\s*/gi, "x")]),
             );
-            await studioApi.updateWorkflow(detail.workflow.id, { manifest: { ...form, params: definitions, presets: normalizedPresets }, graph });
+            await studioApi.updateWorkflow(detail.workflow.id, { manifest: { ...form, params: definitions, presets: normalizedPresets }, ...(isTela ? {} : { graph }) });
             await saved();
             close();
         });
@@ -167,6 +168,7 @@ export function WorkflowEditor({ detail, close, saved }: { detail: WorkflowDetai
                     { key: "base", label: "基础与发布配置", children: fields },
                     {
                         key: "graph",
+                        disabled: isTela,
                         label: "工作流节点图升级",
                         children: (
                             <div className="space-y-4">

@@ -119,6 +119,8 @@ def _command(command, spec, cfg):
     if not cfg.get("TELA_BIN"):
         raise ValueError("请配置 Tela 可执行文件 TELA_BIN")
     effective = dict(spec, vram_budget=_resolve_vram_budget(spec))
+    if effective.get("knots"):
+        effective.pop("steps", None)
     args = [cfg["TELA_BIN"], command]
     if cfg.get("TELA_MODELS"):
         args.extend(("--models", cfg["TELA_MODELS"]))
@@ -256,6 +258,8 @@ def execute(shot, cfg, progress_cb=None):
                           "frames", "seed", "cfg", "sampler", "steps", "audio", "ref_cache", "vram_budget",
                           "crf", "pix_fmt")
                 payload = {k: spec[k] for k in fields if spec.get(k) is not None}
+                if spec.get("knots"):
+                    payload.pop("steps", None)
                 payload["vram_budget"] = _resolve_vram_budget(spec)
                 # Tela accepts engine-level overrides through its options array.
                 flags = _options(spec, ("checkpoint", "shift", "knots", "spark", "spark_topk",

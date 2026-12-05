@@ -6,7 +6,7 @@ import { Alert, Input, InputNumber, Select, Switch, Tag } from "antd";
 
 import { VideoSettingsPanel } from "@/components/video-settings-panel";
 import { canvasThemes } from "@/lib/canvas-theme";
-import { snapH3Frames, validatePromptAgainstSchema } from "@/studio-ext/schema-helpers";
+import { isTelaProfile, snapH3Frames, validatePromptAgainstSchema } from "@/studio-ext/schema-helpers";
 import type { ProfileParamSchema, ProfileSchema } from "@/studio-ext/types";
 import { useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -86,8 +86,8 @@ export function SchemaParamControls({
             {schema ? (
                 <>
                     {edition === "pro" && schema.id !== "codex_builtin_image" && <label className="grid gap-1 text-xs">执行显卡
-                        <Select value={String(params.compute_target ?? "auto")} onChange={value => setParam("compute_target", value)}
-                            options={targetOptions(schema.kind).map(o => {
+                        <Select value={isTelaProfile(schema) && params.compute_target !== "local:tela" ? "auto" : String(params.compute_target ?? "auto")} onChange={value => setParam("compute_target", value)}
+                            options={targetOptions(schema.kind, isTelaProfile(schema) ? "tela" : undefined).map(o => {
                                 const status = targetStatus(targets.find(t => t.id === o.value));
                                 return { ...o, label: o.value.endsWith("auto") ? o.label : <span><span style={{color:status === "在线" ? "green" : status === "忙碌" ? "orange" : "gray"}}>●</span> {o.label} · {status}</span> };
                             })}/>

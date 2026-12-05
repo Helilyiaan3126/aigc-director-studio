@@ -2,14 +2,15 @@ import type { ComputeTargetInfo, WorkflowRecord } from "./types";
 export const labels: Record<string, string> = {
     auto: "跟随工作流默认",
     "local:video": "本机 8188（视频）",
+    "local:tela": "本机 Tela（极速直跑）",
     "local:image": "本机 8189（生图）",
     "cloud:auto": "云端 · 智能调度",
     "cloud:primary": "云端 · 主实例",
     "cloud:backup": "云端 · 备用实例",
 };
-export function targetOptions(kind?: string) {
+export function targetOptions(kind?: string, backend?: string) {
     return Object.entries(labels)
-        .filter(([id]) => !kind || !id.startsWith("local:") || id === (kind === "image" ? "local:image" : "local:video"))
+        .filter(([id]) => backend === "tela" ? id === "auto" || id === "local:tela" : !kind || !id.startsWith("local:") || id === (kind === "image" ? "local:image" : "local:video"))
         .map(([value, label]) => ({ value, label }));
 }
 export function targetStatus(target?: ComputeTargetInfo) {

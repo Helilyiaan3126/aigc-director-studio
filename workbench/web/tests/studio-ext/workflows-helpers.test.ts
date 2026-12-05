@@ -11,6 +11,9 @@ it("defaults release branches to friend and offers only unmounted local branches
 import { releaseGroup, targetOptions, targetStatus } from "../../src/studio-ext/workflows-helpers.ts";
 
 it("offers the matching local GPU alongside every cloud destination", () => {
+    const tela = { value: "local:tela", label: "本机 Tela（极速直跑）" };
+    assert.deepEqual(targetOptions("video", "tela"), [{ value: "auto", label: "跟随工作流默认" }, tela]);
+    assert.deepEqual(targetOptions(undefined).find(option => option.value === tela.value), tela);
     for (const kind of ["image", "video", "upscale"]) {
         const values = targetOptions(kind).map((o) => o.value);
         assert.deepEqual(values, ["auto", kind === "image" ? "local:image" : "local:video", "cloud:auto", "cloud:primary", "cloud:backup"]);

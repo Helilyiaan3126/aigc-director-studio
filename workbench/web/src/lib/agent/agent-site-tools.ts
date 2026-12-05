@@ -189,7 +189,7 @@ function runImageWorkbench(input: SiteToolInput, navigate: NavigateFunction) {
 
 function getVideoConfig() {
     const { config } = useConfigStore.getState();
-    const model = config.videoModel || config.model;
+    const model = config.videoModel;
     return {
         current: {
             model,
