@@ -18,9 +18,6 @@ import { CanvasTextSettingsPopover } from "./canvas-text-settings-popover";
 import { CanvasNodeType, type CanvasGenerationMode, type CanvasNodeData } from "@/types/canvas";
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { CanvasNodeReferenceBar } from "./canvas-node-reference-bar";
-import { projectFileUrl } from "@/studio-ext/api";
-import { useStudioStore } from "@/studio-ext/stores/use-studio-store";
-import { CanvasVideoCardPopover } from "@/studio-ext/components/video-card/canvas-video-card-popover";
 
 export type CanvasNodeGenerationMode = CanvasGenerationMode;
 
@@ -36,17 +33,14 @@ type CanvasNodePromptPanelProps = {
     connectedNodes?: CanvasNodeData[];
     onDisconnectReference?: (fromNodeId: string, toNodeId: string) => void;
     onStartReferenceSelection?: (nodeId: string) => void;
-    onImageSettingsOpenChange?: (open: boolean) => void;
     modeOverride?: CanvasNodeGenerationMode; // Plugin nodes set their generation type through useBuiltinPanel.mode.
 };
 
-export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, onConfigChange, onGenerate, onStop, mentionReferences = [], connectedNodes = [], onDisconnectReference, onStartReferenceSelection, onImageSettingsOpenChange, modeOverride }: CanvasNodePromptPanelProps) {
+export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, onConfigChange, onGenerate, onStop, mentionReferences = [], connectedNodes = [], onDisconnectReference, onStartReferenceSelection, modeOverride }: CanvasNodePromptPanelProps) {
     const { t } = useTranslation();
     const globalConfig = useEffectiveConfig();
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
-    const activeProjectId = useStudioStore((state) => state.activeProjectId);
-    const bridgeOnline = useStudioStore((state) => state.bridgeOnline);
     const mode = modeOverride ?? defaultMode(node.type);
     const config = buildNodeConfig(globalConfig, node, mode);
     const hasTextContent = node.type === CanvasNodeType.Text && Boolean(node.metadata?.content?.trim());
@@ -61,51 +55,9 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [node.id]);
 
-    if (mode === "video" && bridgeOnline && activeProjectId) {
-        return (
-            <div
-                data-canvas-no-zoom
-                className="w-[540px] max-w-[85vw] rounded-2xl border p-3 shadow-2xl backdrop-blur"
-                style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
-                onMouseDown={(event) => event.stopPropagation()}
-                onPointerDown={(event) => event.stopPropagation()}
-                onWheel={(event) => event.stopPropagation()}
-            >
-                <CanvasVideoCardPopover
-                    cardId={node.metadata?.studioCardId}
-                    projectId={node.metadata?.studioProjectId || activeProjectId}
-                    nodeId={node.id}
-                    initialPrompt={node.metadata?.prompt || ""}
-                    onCardLinked={(card) =>
-                        onConfigChange(node.id, {
-                            studioCardId: card.id,
-                            studioProjectId: card.projectId,
-                            prompt: card.promptPrimary,
-                            promptZhNote: card.promptZhNote,
-                            model: card.profileId,
-                        })
-                    }
-                    onCandidateAdopted={(card, candidate) => {
-                        if (candidate.outputRelPath) {
-                            onConfigChange(node.id, {
-                                content: projectFileUrl(card.projectId, candidate.outputRelPath),
-                                studioAssetRelPath: candidate.outputRelPath,
-                                status: "success",
-                                studioCardId: card.id,
-                                studioProjectId: card.projectId,
-                                prompt: card.promptPrimary,
-                                promptZhNote: card.promptZhNote,
-                            });
-                        }
-                    }}
-                />
-            </div>
-        );
-    }
-
     const updatePrompt = (value: string) => {
         setPrompt(value);
-        if (isEditingExistingContent) onConfigChange(node.id, { composerContent: value });
+        if (isEditingExistingContent || node.metadata?.composerContent !== undefined) onConfigChange(node.id, { composerContent: value });
         else onPromptChange(node.id, value);
     };
 
@@ -122,7 +74,7 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
     return (
         <div
             data-canvas-no-zoom
-            className="rounded-2xl border p-3 shadow-2xl backdrop-blur"
+            className="w-[600px] rounded-2xl border p-3 shadow-2xl backdrop-blur"
             style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
@@ -149,14 +101,13 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
                         <>
                             <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model, engineParams: undefined })} capability="image" includeEngineProfiles onMissingConfig={() => openConfigDialog(true)} className="max-w-[190px]" />
                             {isEngineImageModel(config.model) ? (
-                                <EngineImageSettingsPopover model={config.model} params={node.metadata?.engineParams} prompt={prompt} onChange={(engineParams) => onConfigChange(node.id, { engineParams })} onOpenChange={onImageSettingsOpenChange} />
+                                <EngineImageSettingsPopover model={config.model} params={node.metadata?.engineParams} onChange={(engineParams) => onConfigChange(node.id, { engineParams })} />
                             ) : <CanvasImageSettingsPopover
                                 config={config}
                                 placement="topLeft"
                                 buttonClassName="!h-10 !max-w-[170px] !justify-start !rounded-full !px-3"
                                 onConfigChange={(key, value) => onConfigChange(node.id, key === "count" ? { count: Number(value) || 1 } : { [key]: value })}
                                 onMissingConfig={() => openConfigDialog(true)}
-                                onOpenChange={onImageSettingsOpenChange}
                             />}
                         </>
                     ) : mode === "video" ? (

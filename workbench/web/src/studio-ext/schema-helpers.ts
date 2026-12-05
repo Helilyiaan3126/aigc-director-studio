@@ -106,20 +106,6 @@ export function snapH3Frames(durationSec?: number, fps = 24): { frames: number; 
     };
 }
 
-export function validatePromptAgainstSchema(promptPrimary: string, promptZhNote: string, schema?: ProfileSchema | null): string[] {
-    if (!schema) return [];
-    const warnings: string[] = [];
-    const phrases = schema.hints?.forbiddenPhrases || [];
-    if (phrases.length) {
-        const combined = `${promptPrimary}\n${promptZhNote}`.toLowerCase();
-        const hits = phrases.filter((phrase) => combined.includes(phrase.toLowerCase()));
-        if (hits.length) {
-            warnings.push(`当前工作流 (${schema.id}) 启用了速度控制，禁止出现慢动作词：${hits.join("、")}`);
-        }
-    }
-    return warnings;
-}
-
 export type ResolvedCardSlot = ProfileSlotSchema & {
     boundRelPath?: string;
     missingOnDisk: boolean;

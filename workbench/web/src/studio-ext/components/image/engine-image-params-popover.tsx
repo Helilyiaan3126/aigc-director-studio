@@ -6,10 +6,9 @@ import { defaultParamsForSchema, extractEngineProfileId } from "@/studio-ext/sch
 import { useEngineProfilesStore } from "@/studio-ext/stores/use-engine-profiles-store";
 import { SchemaParamControls } from "../video-card/schema-param-controls";
 
-export function EngineImageSettingsPopover({ model, params, prompt, onChange, onOpenChange, compact = false }: {
+export function EngineImageSettingsPopover({ model, params, onChange, onOpenChange, compact = false }: {
     model: string;
     params?: Record<string, unknown>;
-    prompt: string;
     onChange: (params: Record<string, unknown>) => void;
     onOpenChange?: (open: boolean) => void;
     compact?: boolean;
@@ -26,7 +25,7 @@ export function EngineImageSettingsPopover({ model, params, prompt, onChange, on
             content={
                 <div className="max-h-[55dvh] w-72 max-w-[calc(100vw-48px)] overflow-y-auto" data-canvas-no-zoom onWheel={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
                     {schema ? (
-                        <SchemaParamControls schema={schema} params={{ ...defaultParamsForSchema(schema), ...params }} promptPrimary={prompt} promptZhNote="" onChange={onChange} compact />
+                        <SchemaParamControls schema={schema} params={{ ...defaultParamsForSchema(schema), ...params }} onChange={onChange} compact />
                     ) : "工作流参数暂不可用"}
                 </div>
             }

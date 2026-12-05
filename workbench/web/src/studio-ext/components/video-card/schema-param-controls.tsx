@@ -2,11 +2,11 @@ import { useMemo } from "react";
 import { useStudioStore } from "@/studio-ext/stores/use-studio-store";
 import { targetOptions, targetStatus } from "@/studio-ext/workflows-helpers";
 import { Lock } from "lucide-react";
-import { Alert, Input, InputNumber, Select, Switch, Tag } from "antd";
+import { Input, InputNumber, Select, Switch, Tag } from "antd";
 
 import { VideoSettingsPanel } from "@/components/video-settings-panel";
 import { canvasThemes } from "@/lib/canvas-theme";
-import { isTelaProfile, snapH3Frames, validatePromptAgainstSchema } from "@/studio-ext/schema-helpers";
+import { isTelaProfile, snapH3Frames } from "@/studio-ext/schema-helpers";
 import type { ProfileParamSchema, ProfileSchema } from "@/studio-ext/types";
 import { useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -14,8 +14,6 @@ import { useThemeStore } from "@/stores/use-theme-store";
 type SchemaParamControlsProps = {
     schema?: ProfileSchema | null;
     params: Record<string, unknown>;
-    promptPrimary: string;
-    promptZhNote: string;
     isCloudMode?: boolean;
     onChange: (nextParams: Record<string, unknown>) => void;
     compact?: boolean;
@@ -24,8 +22,6 @@ type SchemaParamControlsProps = {
 export function SchemaParamControls({
     schema,
     params,
-    promptPrimary,
-    promptZhNote,
     isCloudMode = false,
     onChange,
     compact = false,
@@ -36,11 +32,6 @@ export function SchemaParamControls({
     const refreshTargets = useStudioStore(s => s.refreshTargets);
     const theme = canvasThemes[useThemeStore((s) => s.theme)];
     const effectiveConfig = useEffectiveConfig();
-
-    const warnings = useMemo(
-        () => validatePromptAgainstSchema(promptPrimary, promptZhNote, schema),
-        [promptPrimary, promptZhNote, schema],
-    );
 
     const frameSnapInfo = useMemo(() => {
         if (!schema || schema.hints?.frameGrid !== "17k+5") return null;
@@ -77,13 +68,6 @@ export function SchemaParamControls({
 
     return (
         <div className="space-y-3" onMouseDown={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
-            {warnings.length ? (
-                <div className="space-y-1.5">
-                    {warnings.map((msg) => (
-                        <Alert key={msg} type="warning" showIcon title={msg} className="!py-1.5 !text-xs" />
-                    ))}
-                </div>
-            ) : null}
 
             {schema ? (
                 <>

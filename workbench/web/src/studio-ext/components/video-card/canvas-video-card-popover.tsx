@@ -7,20 +7,23 @@ import {
     CheckCircle2,
     ChevronDown,
     ChevronUp,
+    ExternalLink,
     Eye,
     LoaderCircle,
     Maximize2,
+    Minimize2,
+    X,
     Play,
     Plus,
     RefreshCw,
     SlidersHorizontal,
     Undo2,
 } from "lucide-react";
-import { Alert, App, Button, Input, Popover, Tag, Tooltip } from "antd";
+import { App, Button, Input, Popover, Tag, Tooltip } from "antd";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { projectFileUrl } from "@/studio-ext/api";
-import { defaultParamsForSchema, FALLBACK_VIDEO_PROFILE_ID, pickDefaultVideoProfile, reconcileParamsForSchema, reconcileSlotsForSchema, getEngineVideoProfiles, snapH3Frames, validatePromptAgainstSchema } from "@/studio-ext/schema-helpers";
+import { defaultParamsForSchema, FALLBACK_VIDEO_PROFILE_ID, pickDefaultVideoProfile, reconcileParamsForSchema, reconcileSlotsForSchema, getEngineVideoProfiles, snapH3Frames } from "@/studio-ext/schema-helpers";
 import { useEngineProfilesStore } from "@/studio-ext/stores/use-engine-profiles-store";
 import { useStudioStore } from "@/studio-ext/stores/use-studio-store";
 import { useVideoCardsStore } from "@/studio-ext/stores/use-video-cards-store";
@@ -40,6 +43,7 @@ export type CanvasVideoCardPopoverProps = {
     projectId?: string | null;
     nodeId?: string;
     initialPrompt?: string;
+    onClose: () => void;
     onCardLinked?: (card: VideoCard) => void;
     onCandidateAdopted?: (card: VideoCard, candidate: Candidate) => void;
 };
@@ -50,6 +54,7 @@ export function CanvasVideoCardPopover({
     initialPrompt = "",
     onCardLinked,
     onCandidateAdopted,
+    onClose,
 }: CanvasVideoCardPopoverProps) {
     const { message } = App.useApp();
     const navigate = useNavigate();
@@ -60,6 +65,7 @@ export function CanvasVideoCardPopover({
 
     const cards = useVideoCardsStore((s) => s.cards);
     const cardsProjectId = useVideoCardsStore((s) => s.projectId);
+    const cardsLoading = useVideoCardsStore((s) => s.loading);
     const loadCards = useVideoCardsStore((s) => s.loadCards);
     const createCard = useVideoCardsStore((s) => s.createCard);
     const updateCard = useVideoCardsStore((s) => s.updateCard);
@@ -82,13 +88,32 @@ export function CanvasVideoCardPopover({
         }
     }, [cardsProjectId, loadCards, projectId]);
 
-    const card = useMemo(() => cards.find((c) => c.id === cardId), [cardId, cards]);
+    const card = useMemo(() => cards.find((c) => c.id === cardId && c.projectId === projectId), [cardId, cards, projectId]);
 
     const [promptPrimary, setPromptPrimary] = useState(card?.promptPrimary ?? initialPrompt);
     const [promptZhNote, setPromptZhNote] = useState(card?.promptZhNote ?? "");
     const [profileId, setProfileId] = useState(card?.profileId ?? "");
     const [slots, setSlots] = useState<Record<string, string>>(card?.slots ?? {});
     const [params, setParams] = useState<Record<string, unknown>>(card?.params ?? {});
+    const [expanded, setExpanded] = useState(() => {
+        try {
+            return window.localStorage.getItem("studio-video-card-popover-expanded") === "true";
+        } catch {
+            return false;
+        }
+    });
+    const toggleExpanded = () => {
+        const next = !expanded;
+        try {
+            window.localStorage.setItem("studio-video-card-popover-expanded", String(next));
+        } catch {
+            // ignore storage errors in restricted contexts
+        }
+        setExpanded(next);
+    };
+    const widthClass = expanded ? "w-[1040px] max-w-[92vw]" : "w-[760px] max-w-[90vw]";
+    const promptSize = expanded ? { minRows: 8 } : { minRows: 5, maxRows: 10 };
+    const closeButton = <Button type="text" size="small" aria-label="关闭视频卡" icon={<X className="size-4" />} onClick={onClose} />;
     const [showZhSplit, setShowZhSplit] = useState(false);
     const [showSlots, setShowSlots] = useState(true);
     const [dispatching, setDispatching] = useState(false);
@@ -256,11 +281,6 @@ export function CanvasVideoCardPopover({
         [profileId, profiles],
     );
     const isCloud = isCloudModelId(profileId, profiles);
-    const promptWarnings = useMemo(
-        () => validatePromptAgainstSchema(promptPrimary, promptZhNote, activeSchema),
-        [activeSchema, promptPrimary, promptZhNote],
-    );
-
     const paramSummary = useMemo(() => {
         if (activeSchema) {
             const parts: string[] = [activeSchema.label || activeSchema.id];
@@ -377,20 +397,22 @@ export function CanvasVideoCardPopover({
     }
 
     if (!card) {
+        const loadingLinkedCard = Boolean(cardId) && (cardsLoading || cardsProjectId !== projectId);
         return (
             <div
                 data-canvas-no-zoom
-                className="flex items-center justify-between gap-3 rounded-2xl border p-3"
+                className={`${widthClass} flex items-center justify-between gap-3 rounded-2xl border p-3`}
                 style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
                 onMouseDown={(e) => e.stopPropagation()}
                 onPointerDown={(e) => e.stopPropagation()}
             >
                 <div className="text-xs" style={{ color: theme.node.muted }}>
-                    当前画布节点尚未绑定项目视频卡
+                    {loadingLinkedCard ? "读取镜头卡中…" : cardId ? "未能读取已绑定的镜头卡" : "当前画布节点尚未绑定项目视频卡"}
                 </div>
-                <Button size="small" type="primary" icon={<Plus className="size-3.5" />} loading={creating} onClick={() => void handleCreateAndBind()}>
+                <Button size="small" type="primary" icon={<Plus className="size-3.5" />} disabled={loadingLinkedCard} loading={creating} onClick={() => void handleCreateAndBind()}>
                     创建并绑定视频卡
                 </Button>
+                {closeButton}
             </div>
         );
     }
@@ -398,7 +420,7 @@ export function CanvasVideoCardPopover({
     return (
         <div
             data-canvas-no-zoom
-            className="space-y-2.5 rounded-2xl border p-3 shadow-2xl backdrop-blur"
+            className={`${widthClass} space-y-2.5 rounded-2xl border p-3 shadow-2xl backdrop-blur`}
             style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
             onMouseDown={(e) => e.stopPropagation()}
             onPointerDown={(e) => e.stopPropagation()}
@@ -463,9 +485,24 @@ export function CanvasVideoCardPopover({
                             navigate(`/video?card=${encodeURIComponent(card.id)}`);
                         }}
                     >
-                        <Maximize2 className="size-3" />
+                        <ExternalLink className="size-3" />
                         大屏精调
                     </button>
+                    <button
+                        type="button"
+                        aria-expanded={expanded}
+                        onClick={toggleExpanded}
+                        className="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium transition hover:bg-black/5 dark:hover:bg-white/10"
+                        style={{
+                            borderColor: theme.node.stroke,
+                            background: expanded ? theme.toolbar.activeBg : "transparent",
+                            color: expanded ? theme.toolbar.activeText : theme.node.text,
+                        }}
+                    >
+                        {expanded ? <Minimize2 className="size-3" /> : <Maximize2 className="size-3" />}
+                        {expanded ? "收起紧凑" : "展开全览"}
+                    </button>
+                    {closeButton}
                 </div>
             </div>
 
@@ -476,7 +513,7 @@ export function CanvasVideoCardPopover({
                         生成正文
                     </div>
                     <Input.TextArea
-                        rows={showZhSplit ? 3 : 2}
+                        autoSize={promptSize}
                         data-card-id={card?.id}
                         data-annotation-field="promptPrimary"
                         value={promptPrimary}
@@ -495,7 +532,7 @@ export function CanvasVideoCardPopover({
                             中文对照 / 导演备注
                         </div>
                         <Input.TextArea
-                            rows={3}
+                            autoSize={promptSize}
                             data-card-id={card?.id}
                             data-annotation-field="promptZhNote"
                             value={promptZhNote}
@@ -511,10 +548,6 @@ export function CanvasVideoCardPopover({
                 ) : null}
             </div>
 
-            {/* Live Forbidden-phrase Warning */}
-            {promptWarnings.length ? (
-                <Alert type="warning" showIcon title={promptWarnings[0]} className="!py-1 !text-xs" />
-            ) : null}
 
             {/* Model + Param Popover + Generate/Reroll */}
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -546,8 +579,6 @@ export function CanvasVideoCardPopover({
                                     compact
                                     schema={activeSchema}
                                     params={params}
-                                    promptPrimary={promptPrimary}
-                                    promptZhNote={promptZhNote}
                                     isCloudMode={isCloud}
                                     onChange={(nextParams) => {
                                         setParams(nextParams);
@@ -693,7 +724,7 @@ export function CanvasVideoCardPopover({
                         <video
                             src={projectFileUrl(projectId, activeCandidate.outputRelPath)}
                             controls
-                            className="aspect-video max-h-36 w-full rounded-lg bg-black object-contain"
+                            className={`${expanded ? "max-h-[340px]" : "max-h-48"} aspect-video w-full rounded-lg bg-black object-contain`}
                         />
                     ) : activeCandidate && (activeCandidate.status === "queued" || activeCandidate.status === "running" || activeCandidate.status === "failed") ? (
                         <GenerationProgressSurface key={activeCandidate.id} variant="inline" status={activeCandidate.status} progress={activeCandidate.progress} error={activeCandidate.error} rawLog={activeCandidate.rawLog} onRetry={() => void handleDispatch(activeCandidate)} />

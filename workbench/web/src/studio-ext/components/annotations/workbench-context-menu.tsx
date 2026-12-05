@@ -1,9 +1,19 @@
+import { buildImageToolbarTools, type ImageToolHandlers } from "@/components/canvas/canvas-image-toolbar-tools";
+import { resolveCanvasNodeRole } from "@/lib/canvas/node-role";
+import type { CanvasNodeToolbarItem } from "@/types/canvas-plugin";
 import { captureTextSelectionFromEvent, type CapturedText } from "../../utils/text-selection-capture";
-import { TextSelectionPill } from "./text-selection-pill";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { App } from "antd";
 import {
     BetweenHorizontalStart,
+    Download,
+    FolderPlus,
+    Info,
+    Image as ImageIcon,
+    PanelBottom,
+    RefreshCw,
+    SlidersHorizontal,
+    Upload,
     Copy,
     Crop,
     Eye,
@@ -16,7 +26,6 @@ import {
     LayoutGrid,
     Pin,
     Plus,
-    ShieldAlert,
     Trash2,
     Ungroup,
 } from "lucide-react";
@@ -27,12 +36,10 @@ import { captureVideoFrame, type VideoFramePosition } from "@/lib/canvas/canvas-
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasNodeType, type CanvasNodeData, type ContextMenuState } from "@/types/canvas";
 import { useAnnotationsStore } from "../../stores/use-annotations-store";
-import { useEngineProfilesStore } from "../../stores/use-engine-profiles-store";
 import { useStudioStore } from "../../stores/use-studio-store";
 import type { AnnotationAnchor } from "../../types";
 import { clampMenuPosition, copyTextToClipboard, joinStudioAbsPath } from "../../utils/clipboard";
 import { captureVideoFrameDataUrl } from "../../utils/image-region-crop";
-import { checkForbiddenPhrases } from "../../utils/workbench-translate";
 import { ImageRegionAnnotator, type ImageRegionBaseAnchor } from "./image-region-annotator";
 import { QuickAnnotationPopover } from "./quick-annotation-popover";
 import { TranslateBubble } from "./translate-bubble";
@@ -41,7 +48,21 @@ export type CanvasContextMenuState =
     | ContextMenuState
     | { type: "canvas"; x: number; y: number; worldX: number; worldY: number };
 
-type WorkbenchContextMenuProps = {
+type NodeAction = (node: CanvasNodeData) => void;
+type NodeMenuActions = Omit<ImageToolHandlers, "onCopyPrompt"> & {
+    onInfo: NodeAction;
+    onRetry: NodeAction;
+    onDownload: NodeAction;
+    onSaveAsset: NodeAction;
+    onDecreaseFont: NodeAction;
+    onIncreaseFont: NodeAction;
+    onGenerateImage: NodeAction;
+    onToggleDialog: NodeAction;
+    extraTools: CanvasNodeToolbarItem[];
+    dialogOpen: boolean;
+};
+
+type WorkbenchContextMenuProps = NodeMenuActions & {
     menu: CanvasContextMenuState;
     projectId: string | null;
     studioRoot: string;
@@ -60,7 +81,6 @@ type WorkbenchContextMenuProps = {
     onOpenQuickAnnotate: (anchor: AnnotationAnchor, x: number, y: number) => void;
     onOpenRegionAnnotate: (imageSrc: string, baseAnchor: ImageRegionBaseAnchor, mode: "staged" | "direct") => void;
     onTranslateText: (text: string, x: number, y: number, nodeId?: string) => void;
-    onCheckForbidden: (text: string) => void;
     onArrangeStageLayout: () => void;
 };
 
@@ -94,12 +114,27 @@ function ContextMenuShell({
         };
     }, [onClose]);
 
-    const pos = clampMenuPosition(x, y, 224, 320);
+    const shellRef = useRef<HTMLDivElement>(null);
+    const [pos, setPos] = useState({ left: x, top: y });
+    useLayoutEffect(() => {
+        const shell = shellRef.current;
+        if (!shell) return;
+        const reposition = () => setPos(clampMenuPosition(x, y, shell.offsetWidth, shell.offsetHeight));
+        reposition();
+        const observer = new ResizeObserver(reposition);
+        observer.observe(shell);
+        window.addEventListener("resize", reposition);
+        return () => {
+            observer.disconnect();
+            window.removeEventListener("resize", reposition);
+        };
+    }, [x, y]);
 
     return (
         <div
+            ref={shellRef}
             data-annotation-floating
-            className="fixed z-[105] min-w-52 overflow-hidden rounded-xl border py-1 shadow-2xl"
+            className="fixed z-[105] min-w-52 max-h-[80vh] overflow-y-auto thin-scrollbar rounded-xl border py-1 shadow-2xl"
             style={{
                 left: pos.left,
                 top: pos.top,
@@ -146,6 +181,60 @@ function MenuDivider() {
     return <div className="my-1 border-t" style={{ borderColor: theme.toolbar.border }} />;
 }
 
+function NodeActions({ node, actions, onClose }: { node: CanvasNodeData; actions: NodeMenuActions; onClose: () => void }) {
+    const [editingTools, setEditingTools] = useState(false);
+    const { message } = App.useApp();
+    const { type, metadata } = node;
+    const role = resolveCanvasNodeRole(node);
+    const hasMedia = Boolean(metadata?.content?.trim());
+    const pendingVideo = type === "video" && metadata?.videoTaskId && !hasMedia;
+    const imageTools = type === "image" && hasMedia ? buildImageToolbarTools(node, {
+        ...actions,
+        onCopyPrompt: async () => {
+            if (await copyTextToClipboard(metadata?.prompt || "")) message.success("已复制提示词");
+            else message.error("复制提示词失败");
+        },
+    }) : [];
+    const finish = (callback: () => void) => () => { onClose(); callback(); };
+    const item = (label: string, Icon: typeof Info, action: NodeAction) =>
+        <MenuButton label={label} icon={<Icon className="size-4" />} onClick={finish(() => action(node))} />;
+    const fontSize = metadata?.fontSize || 14;
+    return <>
+        <MenuDivider />
+        {item("节点信息", Info, actions.onInfo)}
+        {pendingVideo && metadata?.status !== "loading" && item("查询视频进度", RefreshCw, actions.onRetry)}
+        {!pendingVideo && metadata?.status === "error" && item("重试生成", RefreshCw, actions.onRetry)}
+        {type === "config" && item(actions.dialogOpen ? "收起编排" : "打开编排", PanelBottom, actions.onToggleDialog)}
+        {type === "video" && item(actions.dialogOpen ? "收起视频卡" : "展开视频卡", PanelBottom, actions.onToggleDialog)}
+        {role.isImageDraft && item("继续编辑草稿", PanelBottom, actions.onToggleDialog)}
+        {type === "text" && <>
+            <div className="flex items-center gap-2 px-3 py-1 text-xs">
+                <span className="mr-auto">字号</span>
+                <button type="button" aria-label="减小字号" disabled={fontSize <= 10} className="px-2" onClick={() => actions.onDecreaseFont(node)}>−</button>
+                {fontSize}px
+                <button type="button" aria-label="增大字号" disabled={fontSize >= 32} className="px-2" onClick={() => actions.onIncreaseFont(node)}>+</button>
+            </div>
+            {item("从文本生成图片", ImageIcon, actions.onGenerateImage)}
+        </>}
+        {(type === "audio" || type === "video" || type === "image") && <>
+            {item((hasMedia ? "替换" : "上传") + (type === "video" ? "视频" : role.label), Upload, actions.onUpload)}
+            {hasMedia && item("下载" + (type === "video" ? "视频" : role.label), Download, actions.onDownload)}
+        </>}
+        {(type === "text" || (hasMedia && (type === "video" || type === "image"))) && item("存入素材库", FolderPlus, actions.onSaveAsset)}
+        {imageTools.length > 0 && <>
+            {item("查看大图", Eye, actions.onViewImage)}
+            {metadata?.prompt?.trim() && imageTools.filter(tool => tool.id === "copyPrompt").map(tool =>
+                <MenuButton key={tool.id} {...tool} onClick={finish(tool.onClick)} />)}
+            <MenuDivider />
+            <MenuButton icon={<SlidersHorizontal className="size-4" />} label={editingTools ? "图片编辑工具 ▾" : "图片编辑工具 ▸"} onClick={() => setEditingTools(!editingTools)} />
+            {editingTools && imageTools.filter(tool => !["copyPrompt", "view", "replace"].includes(tool.id)).map(tool =>
+                <MenuButton key={tool.id} {...tool} onClick={finish(tool.onClick)} />)}
+        </>}
+        {actions.extraTools.length > 0 && <MenuDivider />}
+        {actions.extraTools.map(tool => <MenuButton key={tool.id} {...tool} label={tool.label || tool.title} onClick={finish(tool.onClick)} />)}
+    </>;
+}
+
 export function WorkbenchContextMenu({
     menu,
     projectId,
@@ -165,8 +254,8 @@ export function WorkbenchContextMenu({
     onOpenQuickAnnotate,
     onOpenRegionAnnotate,
     onTranslateText,
-    onCheckForbidden,
     onArrangeStageLayout,
+    ...nodeActions
 }: WorkbenchContextMenuProps) {
     const { message } = App.useApp();
     const { t } = useTranslation();
@@ -259,10 +348,10 @@ export function WorkbenchContextMenu({
                 <>
                     {selection && menu.type === "node" && (
                         <MenuButton icon={<Pin className="size-4" />} label="批注选中文字" onClick={() => {
-                            const { rect, ...span } = selection;
+                            const { rect: _rect, ...span } = selection;
                             onClose();
                             onOpenQuickAnnotate({ ...span, kind: "text_selection", canvasId, nodeId: menu.nodeId,
-                                nodeTitle: targetNode?.title, cardId: span.cardId ?? targetNode?.metadata?.studioCardId }, rect.left, rect.bottom);
+                                nodeTitle: targetNode?.title, cardId: span.cardId ?? targetNode?.metadata?.studioCardId }, menu.x, menu.y);
                         }} />
                     )}
                     <MenuButton
@@ -334,16 +423,11 @@ export function WorkbenchContextMenu({
                             onTranslateText(textCandidate, menu.x, menu.y, replaceNodeId);
                         }}
                     />
-                    <MenuButton
-                        icon={<ShieldAlert className="size-4" />}
-                        label="校验 H3/SD 违禁词"
-                        onClick={() => {
-                            onClose();
-                            onCheckForbidden(textCandidate);
-                        }}
-                    />
+
                 </>
             ) : null}
+
+            {targetNode && menu.type === "node" && <NodeActions key={targetNode.id} node={targetNode} actions={nodeActions} onClose={onClose} />}
 
             {menu.type === "canvas" ? (
                 <>
@@ -450,7 +534,6 @@ export function GlobalWorkbenchContextMenu() {
     const bridgeOnline = useStudioStore((s) => s.bridgeOnline);
     const activeProjectId = useStudioStore((s) => s.activeProjectId);
     const studioRoot = useStudioStore((s) => s.studioRoot);
-    const profiles = useEngineProfilesStore((s) => s.profiles);
 
     const [menu, setMenu] = useState<GlobalMenuState | null>(null);
     const [quickAnnotate, setQuickAnnotate] = useState<{
@@ -559,23 +642,8 @@ export function GlobalWorkbenchContextMenu() {
         return () => window.removeEventListener("contextmenu", handleContextMenu);
     }, [activeProjectId, bridgeOnline]);
 
-    const handleCheckForbidden = (text: string) => {
-        const matches = checkForbiddenPhrases(text, profiles);
-        if (matches.length === 0) {
-            message.success("违禁词校验通过：未命中 H3/SD 禁用词");
-            return;
-        }
-        const summary = matches.map((m) => `「${m.phrase}」(${m.profileLabel})`).join("、");
-        message.warning(`命中违禁词：${summary}`, 6);
-    };
-
     return (
         <>
-            {bridgeOnline && activeProjectId && <TextSelectionPill
-                onAnnotate={(anchor, x, y) => setQuickAnnotate({ open: true, x, y, anchor })}
-                onTranslate={(text, x, y) => setTranslateState({ open: true, text, x, y })}
-                onCheckForbidden={handleCheckForbidden}
-            />}
             {menu ? (
                 <ContextMenuShell x={menu.x} y={menu.y} onClose={() => setMenu(null)}>
                     {bridgeOnline && activeProjectId && menu.anchor ? (
@@ -644,15 +712,7 @@ export function GlobalWorkbenchContextMenu() {
                                     });
                                 }}
                             />
-                            <MenuButton
-                                icon={<ShieldAlert className="size-4" />}
-                                label="校验 H3/SD 违禁词"
-                                onClick={() => {
-                                    const text = menu.selectedText!;
-                                    setMenu(null);
-                                    handleCheckForbidden(text);
-                                }}
-                            />
+
                         </>
                     ) : null}
                 </ContextMenuShell>

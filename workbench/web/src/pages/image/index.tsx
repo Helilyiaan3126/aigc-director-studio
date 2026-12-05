@@ -142,7 +142,7 @@ export default function ImagePage() {
     const [engineCount, setEngineCount] = useState(1);
     const engineControls = engineModel ? (
         <div className="space-y-3">
-            {activeEngineSchema ? <SchemaParamControls schema={activeEngineSchema} params={engineParams} promptPrimary={prompt} promptZhNote="" onChange={(params) => setEngineSettings({ id: activeEngineSchema.id, params })} /> : null}
+            {activeEngineSchema ? <SchemaParamControls schema={activeEngineSchema} params={engineParams} onChange={(params) => setEngineSettings({ id: activeEngineSchema.id, params })} /> : null}
             <div className="flex items-center justify-between gap-3">
                 <span className="text-sm">串行张数</span>
                 <Select aria-label="串行张数" value={engineCount} onChange={setEngineCount} options={[1, 2, 3, 4].map((value) => ({ value, label: `${value} 张` }))} />

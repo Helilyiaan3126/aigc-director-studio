@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 
 import { canvasThemes } from "@/lib/canvas-theme";
+import { getNodeRoleColor, resolveCanvasNodeRole } from "@/lib/canvas/node-role";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { type CanvasNodeData, type ViewportTransform } from "@/types/canvas";
@@ -114,7 +115,9 @@ export function Minimap({ nodes, viewport, viewportSize, onViewportChange }: { n
             >
                 {nodes.map((node) => {
                     const pos = toMinimap(node.position.x, node.position.y);
-                    const color = getNodeDefinition(node.type)?.minimapColor || theme.node.muted;
+                    const { role } = resolveCanvasNodeRole(node);
+                    const roleColor = getNodeRoleColor(role, theme);
+                    const color = role === "plugin" ? getNodeDefinition(node.type)?.minimapColor || roleColor : roleColor;
                     return (
                         <div
                             key={node.id}
@@ -124,8 +127,10 @@ export function Minimap({ nodes, viewport, viewportSize, onViewportChange }: { n
                                 top: pos.y,
                                 width: Math.max(node.width * scale, 2),
                                 height: Math.max(node.height * scale, 2),
-                                backgroundColor: color,
-                                opacity: 0.8,
+                                backgroundColor: role === "group" ? "transparent" : role === "shot" ? theme.role.asset : color,
+                                border: role === "group" ? `1px dashed ${color}` : undefined,
+                                borderLeft: role === "shot" ? `3px solid ${color}` : undefined,
+                                opacity: role === "asset" ? 0.45 : 0.85,
                             }}
                         />
                     );

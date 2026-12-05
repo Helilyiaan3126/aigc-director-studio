@@ -23,7 +23,6 @@ import {
     resolveVideoHandoffProfileId,
     snapH3Frames,
     toEngineImageModelId,
-    validatePromptAgainstSchema,
     WORKBENCH_IMAGE_DEFAULT_PRESET_VERSION,
 } from "../../src/studio-ext/schema-helpers.ts";
 import type { ProfileSchema } from "../../src/studio-ext/types.ts";
@@ -112,23 +111,6 @@ describe("schema-helpers", () => {
         assert.deepEqual(snapH3Frames(8, 24), { frames: 192, actualSec: 8 });
         assert.deepEqual(snapH3Frames(5, 24), { frames: 124, actualSec: 5.17 });
         assert.deepEqual(snapH3Frames(0.5, 24), { frames: 39, actualSec: 1.63 });
-    });
-
-    it("detects forbidden slow-motion terms across primary and note prompts", () => {
-        const schema = makeProfile({
-            id: "local_cobijada_768p",
-            uses_speed_slider: true,
-            hints: {
-                forbiddenPhrases: ["慢动作", "slow motion", "slow-motion", "slowmo"],
-                frameGrid: "17k+5",
-                fps: 24,
-            },
-        });
-        assert.equal(validatePromptAgainstSchema("Normal fast punch", "正常拳击", schema).length, 0);
-        const warnings = validatePromptAgainstSchema("A slow-motion leap", "带一点慢动作感", schema);
-        assert.equal(warnings.length, 1);
-        assert.match(warnings[0], /慢动作/);
-        assert.match(warnings[0], /slow-motion/);
     });
 
     it("resolves 0, 1, 4, and video slot bindings with missing-on-disk flags", () => {

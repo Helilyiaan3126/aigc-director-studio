@@ -502,7 +502,7 @@ export function VideoCardWorkbenchPanel({ projectId, card }: VideoCardWorkbenchP
                             ) : null}
                         </div>
                         <Input.TextArea
-                            rows={5}
+                            autoSize={{ minRows: 6 }}
                             data-card-id={card?.id}
                             data-annotation-field="promptPrimary"
                             value={draft.promptPrimary}
@@ -519,7 +519,7 @@ export function VideoCardWorkbenchPanel({ projectId, card }: VideoCardWorkbenchP
                             <span className="text-[11px] text-stone-400">仅用于审阅记录与冻结溯源</span>
                         </div>
                         <Input.TextArea
-                            rows={5}
+                            autoSize={{ minRows: 6 }}
                             data-card-id={card?.id}
                             data-annotation-field="promptZhNote"
                             value={draft.promptZhNote}
@@ -550,8 +550,6 @@ export function VideoCardWorkbenchPanel({ projectId, card }: VideoCardWorkbenchP
                     <SchemaParamControls
                         schema={activeSchema}
                         params={draft.params}
-                        promptPrimary={draft.promptPrimary}
-                        promptZhNote={draft.promptZhNote}
                         isCloudMode={isCloud}
                         onChange={(nextParams) => patchDraft({ params: nextParams }, true)}
                     />

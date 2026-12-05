@@ -3,6 +3,7 @@ export type CanvasBackgroundMode = "dots" | "lines" | "blank";
 
 export const canvasThemes = {
     light: {
+        role: { asset: "#746E63", generator: "#426C65", shot: "#865638", group: "#837D72" },
         canvas: {
             background: "#f4f2ed",
             dot: "rgba(68,64,60,.28)",
@@ -31,6 +32,7 @@ export const canvasThemes = {
         },
     },
     dark: {
+        role: { asset: "#B8B0A2", generator: "#95B7AC", shot: "#D2AB8D", group: "#999185" },
         canvas: {
             background: "#181715",
             dot: "rgba(245,245,244,.24)",

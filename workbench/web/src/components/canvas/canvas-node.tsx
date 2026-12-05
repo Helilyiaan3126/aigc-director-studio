@@ -7,8 +7,9 @@ import { useVideoCardsStore } from "@/studio-ext/stores/use-video-cards-store";
 import { GenerationProgressSurface } from "@/studio-ext/components/generation-progress-surface";
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
-import { ChevronRight, Copy, Download, Group, Image as ImageIcon, Music2, Puzzle, RefreshCw, Star, Trash2, Video } from "lucide-react";
+import { Clapperboard, ChevronRight, Copy, Download, Group, Image as ImageIcon, Music2, Puzzle, RefreshCw, Star, Trash2, Video } from "lucide-react";
 
+import { getNodeRoleColor, resolveCanvasNodeRole } from "@/lib/canvas/node-role";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { formatBytes } from "@/lib/image-utils";
 import { pickImageSource } from "@/lib/image-thumbnail";
@@ -60,6 +61,7 @@ type CanvasNodeProps = {
     onDownloadBatchImage?: (node: CanvasNodeData, imageId: string) => void;
     onRetryBatchImage?: (node: CanvasNodeData, imageId: string) => void;
     onDeleteBatchImage?: (nodeId: string, imageId: string) => void;
+    onOpenPanel?: (nodeId: string) => void;
     onRetry?: (node: CanvasNodeData) => void;
     onViewImage?: (node: CanvasNodeData, imageId?: string) => void;
     onSelectReference?: (nodeId: string) => void;
@@ -81,6 +83,7 @@ type NodeContentRendererProps = {
     onContentChange: (nodeId: string, content: string) => void;
     onStopEditing: () => void;
     mentionReferences: CanvasResourceReference[];
+    onOpenPanel?: (nodeId: string) => void;
     onRetry?: (node: CanvasNodeData) => void;
     onToggleBatch?: () => void;
     onSetBatchPrimary?: (itemId: string) => void;
@@ -128,6 +131,7 @@ export const CanvasNode = React.memo(function CanvasNode({
     onDeleteBatchImage,
     onRetry,
     onViewImage,
+    onOpenPanel,
     onSelectReference,
     onContextMenu,
 }: CanvasNodeProps) {
@@ -139,7 +143,7 @@ export const CanvasNode = React.memo(function CanvasNode({
     const [isEditingContent, setIsEditingContent] = useState(false);
     const [isEditingTitle, setIsEditingTitle] = useState(false);
     const [titleDraft, setTitleDraft] = useState(data.title || "");
-    const hasImageContent = data.type === CanvasNodeType.Image && Boolean(data.metadata?.content);
+    const hasImageContent = data.type === CanvasNodeType.Image && Boolean(data.metadata?.content?.trim());
     const hasVideoContent = data.type === CanvasNodeType.Video && Boolean(data.metadata?.content);
     const hasAudioContent = data.type === CanvasNodeType.Audio && Boolean(data.metadata?.content);
     const isGroup = data.type === CanvasNodeType.Group;
@@ -153,7 +157,11 @@ export const CanvasNode = React.memo(function CanvasNode({
     // Transparent nodes such as SVGs blend into the canvas while retaining outlines for selected or related states.
     const transparentBg = Boolean(definition?.transparentBackground);
     const isActive = isConnectionTarget || isSelected || isFocusRelated;
-    const imageBorderColor = isActive ? selectionBlue : isRelated ? theme.node.muted : "transparent";
+    const roleInfo = resolveCanvasNodeRole(data);
+    const roleColor = getNodeRoleColor(roleInfo.role, theme);
+    const hasAccent = roleInfo.accentSide !== "none";
+    const accentSize = Math.max(3, 2 / Math.max(scale, 0.1));
+    const idleBorder = hasAccent ? `color-mix(in srgb, ${theme.node.stroke} 78%, ${roleColor} 22%)` : isGroup ? roleColor : transparentBg ? "transparent" : theme.node.stroke;
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     const titleInputRef = useRef<HTMLInputElement>(null);
     const resizeRef = useRef({
@@ -330,8 +338,9 @@ export const CanvasNode = React.memo(function CanvasNode({
                 else onContextMenu(event, data.id);
             }}
         >
-            {!referenceSelectionState && (isSelected || hovered || isEditingTitle) && (
-                <div className="absolute left-3 top-[-28px] z-[65] max-w-[calc(100%-24px)]" onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
+            {!referenceSelectionState && (isSelected || hovered || isEditingTitle || (hasAccent && scale >= 0.5)) && (
+                <div className="absolute left-3 top-[-28px] z-[65] flex items-center gap-1.5 max-w-[calc(100%-24px)]" onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
+                    {hasAccent && scale >= 0.5 && <span className="shrink-0 rounded-full px-2 py-0.5 text-[10px]" style={{ color: theme.node.text, background: `color-mix(in srgb, ${theme.node.panel} 88%, ${roleColor} 12%)` }}>{roleInfo.label}</span>}
                     {isEditingTitle ? (
                         <input
                             ref={titleInputRef}
@@ -370,7 +379,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                 className="relative h-full w-full overflow-visible rounded-3xl border-2"
                 style={{
                     background: isGroup ? "transparent" : hasImageContent || hasVideoContent || transparentBg ? "transparent" : theme.node.fill,
-                    borderColor: isGroup ? (isGroupDropTarget || isActive ? selectionBlue : theme.node.stroke) : hasImageContent ? imageBorderColor : isActive ? selectionBlue : isRelated ? theme.node.muted : transparentBg ? "transparent" : theme.node.stroke,
+                    borderColor: isGroupDropTarget || isActive ? selectionBlue : isRelated ? theme.node.muted : idleBorder,
                     borderStyle: isGroup ? "dashed" : "solid",
                     boxShadow: isGroupDropTarget ? `0 0 0 2px ${selectionBlue}66, inset 0 0 0 999px ${selectionBlue}10` : isActive ? `0 0 0 1px ${selectionBlue}55` : isRelated ? `0 0 0 1px ${theme.node.muted}55, 0 18px 48px rgba(0,0,0,.14)` : undefined,
                 }}
@@ -409,6 +418,8 @@ export const CanvasNode = React.memo(function CanvasNode({
                         } as React.CSSProperties
                     }
                 >
+                    {hasAccent && <span aria-hidden="true" className={roleInfo.accentSide === "top" ? "pointer-events-none absolute inset-x-0 top-0 z-10" : "pointer-events-none absolute inset-y-0 left-0 z-10"}
+                        style={{ background: roleColor, ...(roleInfo.accentSide === "top" ? { height: accentSize } : { width: accentSize }) }} />}
                     <NodeContent
                         node={data}
                         theme={theme}
@@ -424,6 +435,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                         mentionReferences={mentionReferences}
                         onContentChange={onContentChange}
                         onStopEditing={() => setIsEditingContent(false)}
+                        onOpenPanel={onOpenPanel}
                         onRetry={onRetry}
                         onToggleBatch={() => onToggleBatch?.(data.id)}
                         onSetBatchPrimary={(itemId) => onSetBatchPrimary?.(data.id, itemId)}
@@ -457,7 +469,7 @@ export const CanvasNode = React.memo(function CanvasNode({
 
             {/* Counter-scale the panel so its on-screen size stays constant while the canvas zooms. */}
             {showPanel && !isGroup && renderPanel ? (
-                <div className="absolute left-1/2 top-full z-[70] w-[600px] pt-4" style={{ transform: `translateX(-50%) scale(${1 / scale})`, transformOrigin: "top center" }} data-node-panel={data.id}>
+                <div className="absolute left-1/2 top-full z-[70] w-max pt-4" style={{ transform: `translateX(-50%) scale(${1 / scale})`, transformOrigin: "top center" }} data-node-panel={data.id}>
                     {renderPanel(data)}
                 </div>
             ) : null}
@@ -683,7 +695,7 @@ function TextSlotStatus({ text }: { text: CanvasNodeText }) {
 }
 
 function ImageNodeContent(props: NodeContentRendererProps) {
-    if (!props.node.metadata?.content && !props.isBatchRoot) return <EmptyImageContent {...props} />;
+    if (!props.node.metadata?.content?.trim() && !props.isBatchRoot) return <EmptyImageContent {...props} />;
 
     return (
         <ImageContent
@@ -701,8 +713,21 @@ function ImageNodeContent(props: NodeContentRendererProps) {
     );
 }
 
-function EmptyImageContent({ theme }: NodeContentRendererProps) {
+function DraftContent({ icon, title, status, prompt, action, onOpen }: {
+    icon: ReactNode; title: ReactNode; status?: string; prompt?: string; action: string; onOpen: () => void;
+}) {
+    return <div className="flex h-full w-full flex-col items-start justify-center gap-2 overflow-hidden px-6 text-sm">
+        {icon}<strong className="max-w-full truncate">{title}</strong>
+        {status && <span className="text-xs opacity-70">{status}</span>}
+        {prompt && <p className="line-clamp-2 text-xs opacity-75">{prompt}</p>}
+        <button type="button" className="rounded-md border px-2 py-1 text-xs" onMouseDown={event => event.stopPropagation()} onClick={onOpen}>{action}</button>
+    </div>;
+}
+
+function EmptyImageContent({ theme, node, onOpenPanel }: NodeContentRendererProps) {
     const { t } = useTranslation();
+    if (resolveCanvasNodeRole(node).isImageDraft) return <DraftContent icon={<ImageIcon className="size-5" />} title="图片草稿"
+        prompt={(node.metadata?.composerContent ?? node.metadata?.prompt ?? "").trim()} action="继续编辑" onOpen={() => onOpenPanel?.(node.id)} />;
     return (
         <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.placeholder }}>
             <div className="flex size-14 items-center justify-center rounded-2xl" style={{ background: theme.toolbar.activeBg }}>
@@ -716,13 +741,15 @@ function EmptyImageContent({ theme }: NodeContentRendererProps) {
 function LinkedVideoContent(props: NodeContentRendererProps & { cardId: string }) {
     const { node, cardId } = props;
     const projectId = node.metadata?.studioProjectId;
+    const [loadFailed, setLoadFailed] = useState(false);
     const card = useVideoCardsStore(s => s.cards.find(c => c.id === cardId && (!projectId || c.projectId === projectId)));
     useEffect(() => {
         if (!projectId || card) return;
         let active = true;
+        setLoadFailed(false);
         void studioApi.getCard(projectId, cardId).then(({ card }) => {
             if (active) useVideoCardsStore.getState().upsertCardLocal(card);
-        }).catch(() => {});
+        }).catch(() => { if (active) setLoadFailed(true); });
         return () => { active = false; };
     }, [card, cardId, projectId]);
     const candidate = card?.candidates.find(c => !c.rejected);
@@ -737,7 +764,10 @@ function LinkedVideoContent(props: NodeContentRendererProps & { cardId: string }
     const surface = candidate && candidate.status !== "completed" && (
         <GenerationProgressSurface key={candidate.id} variant={src ? "inline" : "card"} status={candidate.status} progress={candidate.progress} error={candidate.error} rawLog={candidate.rawLog} />
     );
-    if (!src) return surface || <VideoNodeContent {...props} />;
+    if (!src) return surface || <DraftContent icon={<Clapperboard className="size-5" />}
+        title={<>{card?.shotId && <span className="mr-2 rounded border px-1 font-mono text-xs">{card.shotId}</span>}{card?.title || node.title}</>}
+        status={card ? "镜头草稿 · 尚无候选" : loadFailed || !projectId ? "无法读取镜头卡" : "读取镜头卡中…"}
+        prompt={card?.promptPrimary} action="打开镜头卡" onOpen={() => props.onOpenPanel?.(node.id)} />;
     return <div className="relative h-full w-full">
         <video src={src} controls className="h-full w-full rounded-[18px] bg-black object-contain" data-canvas-video={node.id} data-canvas-no-zoom />
         {surface && <div className="absolute inset-x-1 bottom-10">{surface}</div>}

@@ -1,8 +1,8 @@
 import { requestImageQuestion } from "@/services/api/image";
 import { useConfigStore } from "@/stores/use-config-store";
-import { checkForbiddenPhrases, detectTranslationDirection, type ForbiddenPhraseMatch } from "./workbench-translate-helpers";
+import { detectTranslationDirection } from "./workbench-translate-helpers";
 
-export { checkForbiddenPhrases, detectTranslationDirection, type ForbiddenPhraseMatch };
+export { detectTranslationDirection };
 
 export async function translateTextInPlace(
     text: string,
