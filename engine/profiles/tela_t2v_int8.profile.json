@@ -1,0 +1,28 @@
+{
+  "id": "tela_t2v_int8",
+  "label": "Tela T2V INT8",
+  "mode": "t2v",
+  "kind": "video",
+  "backend": "tela",
+  "default_target": "local:tela",
+  "enabled": false,
+  "pro_enabled": true,
+  "max_refs": 0,
+  "presets": {
+    "16:9": [
+      1280,
+      736
+    ],
+    "9:16": [
+      736,
+      1280
+    ]
+  },
+  "tela": {
+    "checkpoint": "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+    "quant": [
+      "dit=int8",
+      "vae-video-dec=int8"
+    ]
+  }
+}

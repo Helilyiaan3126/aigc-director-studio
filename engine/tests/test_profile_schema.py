@@ -153,7 +153,8 @@ class ProfileSchemaTests(unittest.TestCase):
             return exc.code, dict(exc.headers.items()), parsed
 
     def test_builtin_profiles_schema_completeness_and_backward_compat(self) -> None:
-        enabled_profiles = compiler.list_profiles(self._orig_profiles_dir)
+        with mock.patch.dict("os.environ", STUDIO_EDITION="friend"):
+            enabled_profiles = compiler.list_profiles(self._orig_profiles_dir)
         self.assertEqual(
             [p["id"] for p in enabled_profiles],
             [
@@ -189,7 +190,7 @@ class ProfileSchemaTests(unittest.TestCase):
             "moss_image_anime_t2i",
             "fl2va_anime2d_768p",
         }
-        expected_ids.add("hybrid_cobijada_768p")
+        expected_ids.update({"hybrid_cobijada_768p", "tela_t2v_int8", "tela_fl2va_int8", "tela_ref2va_int8"})
         self.assertEqual(expected_ids, set(by_id))
 
         backward_keys = {
@@ -205,7 +206,7 @@ class ProfileSchemaTests(unittest.TestCase):
         video.write_bytes(b"dummy video")
         compiled_by_id: dict[str, dict[str, Any]] = {}
         for pid in expected_ids:
-            with self.subTest(profile=pid):
+            with self.subTest(profile=pid), mock.patch.dict("os.environ", STUDIO_EDITION="pro", LOCAL_TELA_ENABLED="true"):
                 p = by_id[pid]
                 self.assertTrue(backward_keys.issubset(p.keys()), f"{pid} missing backward keys")
                 self.assertTrue(schema_keys.issubset(p.keys()), f"{pid} missing schema keys")
@@ -223,7 +224,7 @@ class ProfileSchemaTests(unittest.TestCase):
                 }, profiles_dir=self._orig_profiles_dir)
                 compiled_by_id[pid] = shot
                 self.assertEqual(shot["mode"], p["mode"])
-                self.assertEqual(shot["backend"], "remote_http")
+                self.assertEqual(shot["backend"], "tela" if pid.startswith("tela_") else "remote_http")
                 graph = shot["graph"]
                 for node in graph.values():
                     for value in node["inputs"].values():

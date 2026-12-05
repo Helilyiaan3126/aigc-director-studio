@@ -77,7 +77,8 @@ def load_profiles(profiles_dir: Path | None = None, *, include_disabled: bool | 
     if not target_dir.is_dir():
         return profiles
 
-    edition = edition or load_engine_config()["STUDIO_EDITION"]
+    config = load_engine_config()
+    edition = edition or config["STUDIO_EDITION"]
     visibility = "pro_enabled" if include_disabled is None and edition == "pro" else "enabled"
     if include_disabled is None:
         include_disabled = os.environ.get("H3_SHOW_ALL_PROFILES", "").strip() == "1"
@@ -93,13 +94,16 @@ def load_profiles(profiles_dir: Path | None = None, *, include_disabled: bool | 
             continue
         pid = str(data.get("id") or manifest_path.name.removesuffix(".profile.json")).strip()
         tpl = str(data.get("template") or "").strip()
-        if not pid or not tpl:
+        tela = data.get("backend") == "tela"
+        if tela and not include_disabled and (edition != "pro" or not config.get("LOCAL_TELA_ENABLED")):
+            continue
+        if not pid or (not tela and not tpl):
             continue
         tpl_path = target_dir / tpl
-        if not tpl_path.is_file():
+        if not tela and not tpl_path.is_file():
             continue
 
-        data.update(id=pid, template=tpl, backend="remote_http", presets=_normalize_presets(data.get("presets")))
+        data.update(id=pid, template=tpl or None, backend="tela" if tela else "remote_http", presets=_normalize_presets(data.get("presets")))
         data["default_target"] = default_target(data, edition)
         profiles[pid] = data
     ordered = sorted(
@@ -267,6 +271,8 @@ def _derive_hints(kind: str, fps: int, uses_speed_slider: bool) -> dict[str, Any
 
 
 def default_target(profile, edition=None):
+    if profile.get("backend") == "tela":
+        return "local:tela"
     if profile.get("default_target"):
         return profile["default_target"]
     if profile["id"].startswith("local_") and _profile_kind(profile) == "video":
@@ -310,7 +316,7 @@ def build_profile_schema(profile: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": profile["id"],
         "label": profile["label"],
-        "backend": "local" if default_target(profile).startswith("local:") else "remote_http",
+        "backend": "tela" if profile.get("backend") == "tela" else "local" if default_target(profile).startswith("local:") else "remote_http",
         "default_target": default_target(profile),
         "enabled": bool(profile.get("enabled", True)),
         "pro_enabled": bool(profile.get("pro_enabled", True)),
@@ -708,9 +714,55 @@ def _append_upscale(graph, template_path, width, height, prefix):
     relay["14"]["inputs"]["filename_prefix"] = prefix + "_2k"
 
 
+def _compile_tela(profile, spec, refs, files, errors):
+    cfg = load_engine_config()
+    defaults = dict(sampler="euler", steps=8, cfg=1.0, shift="6/3", knots=None, spark="on",
+                    spark_topk=None, spark_warmup=None, step_cache="off", step_cache_thresh=None,
+                    ref_cache="off", ref_tokens="full", audio="generate", vram_budget=cfg["TELA_VRAM_BUDGET"],
+                    preload_codecs=cfg.get("TELA_PRELOAD_CODECS", "auto"),
+                    crf=cfg["TELA_CRF"], pix_fmt=cfg["TELA_PIX_FMT"], prompt_neg="", loras=[])
+    defaults.update(profile["tela"])
+    result = {k: spec.get(k, v) for k, v in defaults.items()}
+    for key in ("quant", "loras"):
+        if not isinstance(result[key], list) or not all(isinstance(v, str) for v in result[key]):
+            errors.append(f"Tela {key} 必须为字符串列表")
+    bindings = dict(refs)
+    result.update(refs=[], first_frame=None, last_frame=None)
+    for slot in ("first_frame", "last_frame"):
+        if spec.get(slot):
+            bindings[slot] = str(spec[slot])
+    for slot, raw in bindings.items():
+        if profile["mode"] == "i2va":
+            slot = {"image1": "first_frame", "image2": "last_frame"}.get(slot, slot)
+        anchor = slot in ("first_frame", "last_frame")
+        allowed = (anchor and profile["mode"] == "i2va") or (not anchor and profile["mode"] == "ref2va")
+        if not allowed:
+            errors.append(f"Tela {profile['mode']} 不支持槽位 {slot}")
+            continue
+        match = re.search(r":(match|[0-9.]+mp|[0-9]+x[0-9]+)$", raw) if not anchor else None
+        path = Path(raw[:match.start()] if match else raw)
+        if not path.is_file() or path.suffix.lower() not in VALID_IMAGE_EXTS:
+            errors.append(f"参考图不存在或格式不支持: {path}")
+            continue
+        source = str(path.resolve())
+        files.append(dict(slot=slot, source_path=source, sha256=_sha256_short(path), size_bytes=path.stat().st_size))
+        if anchor:
+            result[slot] = source
+        else:
+            size = match.group(1) if match else spec.get("ref_size")
+            if size and not re.fullmatch(r"match|(?:[0-9]+(?:[.][0-9]+)?)mp|[0-9]+x[0-9]+", str(size)):
+                errors.append("Tela ref_size 需要 match、0.92mp 或宽x高")
+            result["refs"].append(source + (f":{size}" if size and size != "match" else ""))
+    if profile["mode"] == "i2va" and not result["first_frame"]:
+        errors.append("Tela 首帧必须提供")
+    if profile["mode"] == "ref2va" and not 1 <= len(result["refs"]) <= 9:
+        errors.append("Tela Ref2VA 需要 1–9 张参考图")
+    return result
+
+
 @profile_lock
 def compile_shot(spec: dict[str, Any], profiles_dir: Path | None = None) -> dict[str, Any]:
-    """Validate and compile a single Shot Spec into an executable ComfyUI graph."""
+    """Validate and compile a single shot for its profile backend."""
     errors: list[str] = []
     warnings: list[str] = []
 
@@ -733,16 +785,26 @@ def compile_shot(spec: dict[str, Any], profiles_dir: Path | None = None) -> dict
         raise CompileError(errors)
 
     profile = profiles[profile_id]
-    template_path = target_dir / profile["template"]
-    if not template_path.exists():
-        raise CompileError([f"引擎模板缺失: {template_path}"])
-    graph: dict[str, Any] = copy.deepcopy(json.loads(template_path.read_text(encoding="utf-8").lstrip("\ufeff")))
+    backend = profile["backend"]
+    graph = {}
+    if backend != "tela":
+        template_path = target_dir / profile["template"]
+        if not template_path.exists():
+            raise CompileError([f"引擎模板缺失: {template_path}"])
+        graph = copy.deepcopy(json.loads(template_path.read_text(encoding="utf-8").lstrip("\ufeff")))
 
     compute_target = spec.get("compute_target", spec.get("target", "auto"))
-    if not isinstance(compute_target, str) or not re.fullmatch(r"auto|local:(video|image)|cloud:[a-z0-9][a-z0-9_-]*", compute_target):
+    if not isinstance(compute_target, str) or not re.fullmatch(r"auto|local:(video|image|tela)|cloud:[a-z0-9][a-z0-9_-]*", compute_target):
         errors.append("无效的 compute_target")
-    backend = "remote_http"
-    if spec.get("backend") and spec["backend"] not in ("remote_http", "local", "cloud"):
+    if backend == "tela" or compute_target == "local:tela":
+        from compute_targets import resolve_shot_target
+        try:
+            resolve_shot_target(spec, profile, load_engine_config())
+        except ValueError as exc:
+            errors.append(str(exc))
+    if spec.get("backend") == "tela" and backend != "tela":
+        errors.append("Tela 后端需要 Tela 工作流")
+    if spec.get("backend") and spec["backend"] not in ("remote_http", "local", "cloud", "tela"):
         errors.append("不支持的执行后端")
 
     output_dir = str(spec.get("output_dir") or "").strip()
@@ -789,7 +851,12 @@ def compile_shot(spec: dict[str, Any], profiles_dir: Path | None = None) -> dict
                 warnings.append(f"请求时长 {req_sec}s 已按 17k+5 网格对齐到 {frames} 帧 ({actual_sec}s @ {fps}fps)")
 
         norm_refs = _normalize_refs(spec.get("refs"))
-        if mode == "ref2va":
+        if backend == "tela":
+            tela_spec = _compile_tela(profile, spec, norm_refs, input_files, errors)
+            tela_spec.update(width=width, height=height, frames=frames, seed=seed,
+                             prompt=spec.get("prompt", prompt_exec), mode=mode)
+            steps = tela_spec["steps"]
+        elif mode == "ref2va":
             supports_guides = bool(profile.get("supports_keyframe_guides")) or any(
                 s.get("key") in ("first_frame", "last_frame") for s in (profile.get("slots") or [])
             )
@@ -906,8 +973,9 @@ def compile_shot(spec: dict[str, Any], profiles_dir: Path | None = None) -> dict
         elif mode == "t2v":
             _inject_t2v_inputs(graph, prompt_exec, width, height, frames)
 
-        _apply_video_tuning_overrides(graph, spec, profile, steps, errors)
-        _inject_seed(graph, seed)
+        if backend != "tela":
+            _apply_video_tuning_overrides(graph, spec, profile, steps, errors)
+            _inject_seed(graph, seed)
 
     elif mode in IMAGE_MODES:
         prompt_exec = prompt_exec or prompt_zh
@@ -1060,6 +1128,8 @@ def compile_shot(spec: dict[str, Any], profiles_dir: Path | None = None) -> dict
 
     upscale_2k = bool(spec.get("upscale_2k", profile.get("default_upscale_2k", False)))
     if upscale_2k and kind == "video":
+        if backend == "tela":
+            raise CompileError(["Tela 不含 RelayVSR 2K 超分，请使用 ComfyUI 工作流"])
         if "relayvsr_2k" not in profiles:
             raise CompileError(["启用 2K 超分需要 relayvsr_2k profile"])
         if width == height:
@@ -1070,7 +1140,7 @@ def compile_shot(spec: dict[str, Any], profiles_dir: Path | None = None) -> dict
             target = (1440, 2560)
         _append_upscale(graph, target_dir / profiles["relayvsr_2k"]["template"], *target, out_prefix)
     compile_hash = hashlib.sha256(
-        json.dumps(graph, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        json.dumps(tela_spec if backend == "tela" else graph, sort_keys=True, ensure_ascii=False).encode("utf-8")
     ).hexdigest()[:16]
 
     return {
@@ -1090,7 +1160,7 @@ def compile_shot(spec: dict[str, Any], profiles_dir: Path | None = None) -> dict
         "frames": frames,
         "actual_duration_sec": actual_sec,
         "steps": steps,
-        "sampler": str(profile.get("sampler", "euler")),
+        "sampler": tela_spec["sampler"] if backend == "tela" else str(profile.get("sampler", "euler")),
         "seed": seed,
         "upscale_2k": upscale_2k,
         "prompt_zh": prompt_zh,
@@ -1101,6 +1171,7 @@ def compile_shot(spec: dict[str, Any], profiles_dir: Path | None = None) -> dict
         "warnings": warnings,
         "compile_hash": compile_hash,
         "graph": graph,
+        **({"tela_spec": tela_spec} if backend == "tela" else {}),
     }
 
 

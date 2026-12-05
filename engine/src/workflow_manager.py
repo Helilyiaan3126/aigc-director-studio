@@ -55,6 +55,11 @@ def _validate(graph):
 
 def _record(manifest, graph):
     schema = compiler.build_profile_schema(manifest)
+    if manifest.get("backend") == "tela":
+        options = manifest["tela"]
+        models = [options["checkpoint"], *options.get("loras", [])]
+        return dict(schema, schema=schema, template=None, node_count=0, node_types=["TelaEngine"],
+                    model_refs=models, is_core_friend=False)
     models = {v for node in graph.values() for k, v in node["inputs"].items()
               if isinstance(v, str) and (k in MODEL_FIELD_NAMES or v.lower().endswith(
                   (".safetensors", ".pth", ".pt", ".ckpt", ".gguf", ".onnx", ".bin")))}
@@ -67,7 +72,7 @@ def _record(manifest, graph):
 def get_workflow(profile_id, profiles_dir=None):
     root = profiles_dir or compiler.PROFILES_DIR
     manifest = _read(_path(root, _id(profile_id) + ".profile.json"))
-    graph = _read(_path(root, manifest["template"]))
+    graph = {} if manifest.get("backend") == "tela" else _read(_path(root, manifest["template"]))
     return dict(workflow=_record(manifest, graph), manifest=manifest, graph=graph)
 
 
@@ -122,6 +127,8 @@ def create_workflow(payload, profiles_dir=None):
     if any(_path(root, pid + ext).exists() for ext in (".profile.json", ".api.json")):
         raise ConflictError("工作流 ID 已存在")
     source = get_workflow(payload["clone_from"], root) if payload.get("clone_from") else {}
+    if source.get("manifest", {}).get("backend") == "tela":
+        raise ValueError("Tela 工作流不支持 ComfyUI 节点克隆")
     manifest = dict(source.get("manifest") or {"mode": "ref2va", "enabled": False})
     if source:
         manifest["enabled"] = False
@@ -138,6 +145,11 @@ def update_workflow(profile_id, payload, profiles_dir=None):
     current = get_workflow(profile_id, root)
     old = current["manifest"]
     manifest = {**old, **_fields(payload, _FIELDS)}
+    if old.get("backend") == "tela":
+        if "graph" in payload:
+            raise ValueError("Tela 工作流不支持 ComfyUI 节点编辑")
+        _write(_path(root, profile_id + ".profile.json"), _encode(manifest))
+        return get_workflow(profile_id, root)
     graph_changed = "graph" in payload and payload["graph"] != current["graph"]
     if not graph_changed:
         return _save(root, manifest, current["graph"], write_graph=False)
@@ -158,6 +170,9 @@ def delete_workflow(profile_id, profiles_dir=None):
     manifest = _read(path)
     if manifest.get("enabled", True):
         raise ConflictError("请先在好友版禁用工作流")
+    if manifest.get("backend") == "tela":
+        path.unlink()
+        return {"ok": True, "id": profile_id}
     template = _path(root, manifest["template"])
     shared = _shared(root, path, template.name)
     path.unlink()
