@@ -472,3 +472,29 @@ export type SystemUpdateStatus = {
     message?: string;
     checkError?: string;
 };
+
+export interface BranchSandboxInfo {
+    slug: string;
+    branch: string;
+    commit: string | null;
+    edition: StudioEdition;
+    slot: number;
+    isMain: boolean;
+    ports: { web: number; bridge: number; engine: number };
+    url: string;
+    worktreePath: string;
+    startScript: string | null;
+    stopScript: string | null;
+    desktopShortcut: string | null;
+    running: boolean;
+    services: { engine: boolean; bridge: boolean; web: boolean };
+    createdAt?: string;
+}
+
+export interface BranchListResponse {
+    ok: boolean;
+    currentBranch: string;
+    availableBranches: string[];
+    launcherDir: string;
+    sandboxes: BranchSandboxInfo[];
+}

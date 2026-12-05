@@ -75,6 +75,32 @@ export type ProfileHints = {
 };
 
 export type StudioEdition = "friend" | "pro";
+
+export interface BranchSandboxInfo {
+    slug: string;
+    branch: string;
+    commit: string | null;
+    edition: StudioEdition;
+    slot: number;
+    isMain: boolean;
+    ports: { web: number; bridge: number; engine: number };
+    url: string;
+    worktreePath: string;
+    startScript: string | null;
+    stopScript: string | null;
+    desktopShortcut: string | null;
+    running: boolean;
+    services: { engine: boolean; bridge: boolean; web: boolean };
+    createdAt?: string;
+}
+
+export interface BranchListResponse {
+    ok: boolean;
+    currentBranch: string;
+    availableBranches: string[];
+    launcherDir: string;
+    sandboxes: BranchSandboxInfo[];
+}
 export type ComputeTargetInfo = { id: string; label?: string; kind?: "local" | "cloud"; maskedHost?: string; online?: boolean | null; busy?: boolean; reachable?: boolean | null; status?: string };
 export type CloudPowerSlotStatus = Omit<CloudPowerStatus, "slots"> & { slot: string; label?: string };
 export type WorkflowRecord = Partial<ProfileSchema> & { id: string; node_types?: string[]; model_refs?: unknown[] };

@@ -71,3 +71,30 @@
    node scripts/studio.mjs start
    ```
    你的所有既有项目（如 `zhiqing-clean`、`zhiqing-demo`）会原样出现在工作台中。
+
+---
+
+## 6. 分支版本快捷入口（按 Branch 独立开分身测试）
+
+每次切出新分支（或想在自己电脑上并行验证 `main` 好友发布版效果），都不需要重新装依赖或手动改端口，直接用**分支版本快捷入口**：
+
+- **网页端一键管理（Pro 超测服顶栏）**：点击顶栏「分支入口」打开抽屉，支持新建分支分身、选择运行版本（`超测服 Pro` / `好友发布版 Friend`）、一键启停、新标签直达、生成桌面快捷方式或清理移除。
+- **命令行一键操作**：
+  ```bash
+  # 给已有分支（如 main 好友版）建独立分身并生成桌面快捷方式
+  node scripts/studio.mjs branch create main --edition friend --desktop
+
+  # 从当前分支拉一条全新实验分支，创建分身并立刻启动
+  node scripts/studio.mjs branch create exp-u32-v2 --edition pro --desktop --start
+
+  # 查看所有分支分身、分配端口与运行状态
+  node scripts/studio.mjs branch list
+
+  # 单独启停或移除分身（移除会自动先解绑目录联接，绝不影响主仓依赖与用户作品）
+  node scripts/studio.mjs branch start main --open
+  node scripts/studio.mjs branch stop main
+  node scripts/studio.mjs branch remove exp-u32-v2
+  ```
+- **双击快捷脚本**：每个分身都会在 `.branch-launchers/` 目录自动生成 `启动-<分支>-<版本>-<端口>.bat` 和 `停止-<分支>.bat`（勾选桌面快捷方式还会同步放到 Windows 桌面），双击即可自动拉起并打开浏览器。
+- **隔离机制**：分身工作树存放在仓外同级目录 `../.aigc-director-studio-branches/<slug>`，端口按槽位自动顺延分配（槽位 1 为 `19172 / 19173 / 19199`，槽位 2 为 `19272 / 19273 / 19299`），依赖未变时通过目录联接秒级复用（Vite 缓存按分身独立落在 `.vite-cache/` 互不干扰），`.env.local` 继承你的配置但隔离端口与版别。
+

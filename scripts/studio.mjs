@@ -10,10 +10,14 @@ import {parseArgs} from 'node:util';
 import {repo,local,template,env,win,userRoot,run,python,inspectPython,maskRemoteHost,archive} from './shared.mjs';
 
 const [command,...args]=process.argv.slice(2);
+if(command==='branch') {
+  const {runCli}=await import('./branch-launcher.mjs');
+  process.exit(await runCli(args));
+}
 const options=Object.fromEntries(['demo-zip','zip','primary','backup','token','autodl-token','autodl-primary','autodl-backup','idle-minutes','concurrency','preferred-slot','edition','local-video','local-image','delay-ms','url','target'].map(k=>[k,{type:'string'}]));
 for(const k of ['skip-demo','force-stop','restart','help','all','json']) options[k]={type:'boolean'};
 const {values:v}=parseArgs({args,options,allowPositionals:command==='check-workflow'});
-const usage='studio.mjs doctor | setup [--demo-zip PATH | --skip-demo] | start | stop | status | health | check-workflow [profile|api.json ...] [--target local:video|local:image|cloud:primary|cloud:backup] [--all] [--json] | release-check | update [--force-stop] [--restart] [--delay-ms MS] | download-demo [--zip PATH] | set-remote [--edition pro|friend] [--local-video URL] [--local-image URL] [--autodl-token TOK --autodl-primary UUID] [--autodl-backup UUID] [--concurrency failover|parallel] [--preferred-slot primary|backup] [--idle-minutes N] [--primary URL] [--backup URL] [--token TOKEN]';
+const usage='studio.mjs branch <list|create|start|stop|shortcut|remove> | doctor | setup [--demo-zip PATH | --skip-demo] | start | stop | status | health | check-workflow [profile|api.json ...] [--target local:video|local:image|cloud:primary|cloud:backup] [--all] [--json] | release-check | update [--force-stop] [--restart] [--delay-ms MS] | download-demo [--zip PATH] | set-remote [--edition pro|friend] [--local-video URL] [--local-image URL] [--autodl-token TOK --autodl-primary UUID] [--autodl-backup UUID] [--concurrency failover|parallel] [--preferred-slot primary|backup] [--idle-minutes N] [--primary URL] [--backup URL] [--token TOKEN]';
 const p=(...a)=>path.join(repo,...a);
 const runtime=p('.studio-runtime.json');
 const updateStatusPath=p('.studio-logs','update-status.json');

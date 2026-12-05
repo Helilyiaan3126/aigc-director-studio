@@ -1,4 +1,5 @@
-import { ArrowUpCircle, ChevronDown, Loader2, Menu, RefreshCw } from "lucide-react";
+import { ArrowUpCircle, ChevronDown, GitBranch, Loader2, Menu, RefreshCw } from "lucide-react";
+import { BranchLauncherDrawer } from "@/studio-ext/components/branch-launcher-drawer";
 import { Button, Dropdown, type MenuProps } from "antd";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
@@ -28,6 +29,7 @@ export function AppTopNav() {
     const { pathname } = useLocation();
     const navigate = useNavigate();
     const [mobileNavOpen, setMobileNavOpen] = useState(false);
+    const [branchesOpen, setBranchesOpen] = useState(false);
     const autoConnectRef = useRef(false);
     const agentUrl = useAgentStore((state) => state.url);
     const agentToken = useAgentStore((state) => state.token);
@@ -104,6 +106,7 @@ export function AppTopNav() {
                                 <span className="text-[15px] font-semibold tracking-tight">{t("meta.title")}</span>
                             </Link>
                             {pro && <small className="ml-2 rounded border px-1.5 text-stone-500">超测服 · Pro</small>}
+                            {pro && <Button type="text" size="small" icon={<GitBranch size={14} />} onClick={() => setBranchesOpen(true)}>分支入口</Button>}
 
                             <button
                                 type="button"
@@ -170,6 +173,7 @@ export function AppTopNav() {
             ) : null}
 
             <StudioUpdateBanner />
+            {pro && <BranchLauncherDrawer open={branchesOpen} onClose={() => setBranchesOpen(false)} />}
             <MobileNavDrawer open={mobileNavOpen} activeToolSlug={activeToolSlug} onClose={() => setMobileNavOpen(false)} />
             <AppConfigModal />
         </>

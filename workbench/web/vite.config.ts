@@ -40,6 +40,7 @@ function localPluginsManifest(): Plugin {
 
 export default defineConfig({
     base: process.env.VITE_BASE || "/",
+    cacheDir: resolve(webDir, ".vite-cache"),
     plugins: [react(), localPluginsManifest()],
     resolve: {
         alias: {

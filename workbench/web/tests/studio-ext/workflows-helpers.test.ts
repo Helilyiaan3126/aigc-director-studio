@@ -1,5 +1,13 @@
 import { it } from "node:test";
 import assert from "node:assert/strict";
+import { defaultEditionForBranch, unmountedBranches } from "../../src/studio-ext/branch-helpers.ts";
+
+it("defaults release branches to friend and offers only unmounted local branches", () => {
+    assert.equal(defaultEditionForBranch("main"), "friend");
+    assert.equal(defaultEditionForBranch("release/v2"), "friend");
+    assert.equal(defaultEditionForBranch("release-candidate"), "pro");
+    assert.deepEqual(unmountedBranches(["dev", "main"], [{ branch: "dev" }]), ["main"]);
+});
 import { releaseGroup, targetOptions, targetStatus } from "../../src/studio-ext/workflows-helpers.ts";
 
 it("offers the matching local GPU alongside every cloud destination", () => {

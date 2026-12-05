@@ -4,6 +4,8 @@ import type {
     AssetTreeNode,
     StudioEdition, ComputeTargetInfo, WorkflowDetailResponse, WorkflowRecord, WorkflowPreflightResult, WorkflowPreflightAllResponse,
     BridgeHealth,
+    BranchSandboxInfo,
+    BranchListResponse,
     CanvasBridgeOp,
     CloudPowerStatus,
     ProfileSchema,
@@ -97,7 +99,26 @@ const workflows = "/api/engine/workflows";
 const workflowPath = (id: string) => workflows + "/" + encodeURIComponent(id);
 const jsonBody = (method: string, payload: unknown) => ({ method, body: JSON.stringify(payload) });
 
+type SandboxResponse = { ok: boolean; sandbox: BranchSandboxInfo };
+const branches = "/api/system/branches";
+const branchPath = (slug: string) => branches + "/" + encodeURIComponent(slug);
+
+async function branchRequest<T extends { ok: boolean; error?: string }>(path: string, init?: RequestInit) {
+    const result = await requestJson<T>(path, init);
+    if (!result.ok) throw new Error(result.error || "分支操作失败");
+    return result;
+}
+
 export const studioApi = {
+    listBranches: () => branchRequest<BranchListResponse>(branches),
+    createBranchSandbox: (payload: { branch: string; base?: string; edition?: StudioEdition; desktop?: boolean; start?: boolean }) =>
+        branchRequest<SandboxResponse>(branches, jsonBody("POST", payload)),
+    startBranchSandbox: (slug: string, opts: { open?: boolean } = {}) =>
+        branchRequest<SandboxResponse>(branchPath(slug) + "/start", jsonBody("POST", opts)),
+    stopBranchSandbox: (slug: string) => branchRequest<SandboxResponse>(branchPath(slug) + "/stop", jsonBody("POST", {})),
+    createBranchShortcut: (slug: string) => branchRequest<SandboxResponse & { desktopShortcut: string }>(branchPath(slug) + "/shortcut", { method: "POST" }),
+    removeBranchSandbox: (slug: string, opts?: { deleteBranch?: boolean }) =>
+        branchRequest<{ ok: boolean; slug: string }>(branchPath(slug) + (opts?.deleteBranch ? "?deleteBranch=1" : ""), { method: "DELETE" }),
     getComputeTargets: (opts?: { probe?: boolean }) => requestJson<{ edition: StudioEdition; concurrencyMode: string; preferredSlot: string; targets: ComputeTargetInfo[] }>("/api/engine/targets" + (opts?.probe ? "?probe=1" : "")),
     listWorkflows: () => requestJson<{ ok: boolean; edition: StudioEdition; workflows: WorkflowRecord[] }>(workflows),
     getWorkflow: (id: string) => requestJson<WorkflowDetailResponse>(workflowPath(id)),

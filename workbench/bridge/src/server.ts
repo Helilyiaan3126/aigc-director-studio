@@ -52,6 +52,7 @@ import {
 import { createEngineClient, defaultEngineUrl, EngineClientError } from "./engine-client.ts";
 import { createEventBus } from "./events.ts";
 import { dispatchImage, getImageJob, resolveCachedImage, type ImageDispatch } from "./image-dispatch.ts";
+import { createBranchLauncher, type BranchLauncher } from "./branch-launcher.ts";
 import { HttpError, resolveSafeInside } from "./fs-utils.ts";
 import { createSystemUpdater, type SystemUpdater } from "./system-update.ts";
 import {
@@ -83,6 +84,7 @@ export type BridgeServerOptions = {
     codexEnv?: NodeJS.ProcessEnv;
     repoRoot?: string;
     systemUpdater?: SystemUpdater;
+    branchLauncher?: BranchLauncher;
 };
 
 function setCorsHeaders(res: ServerResponse): void {
@@ -157,6 +159,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
     };
 
     const engineClient = createEngineClient(resolveEngineUrl);
+    const branchLauncher = options.branchLauncher ?? createBranchLauncher({ repoRoot: options.repoRoot });
     const eventBus = createEventBus();
     const systemUpdater =
         options.systemUpdater ??
@@ -278,6 +281,23 @@ export function createBridgeServer(options: BridgeServerOptions) {
     const configuredEdition = () => normalizeEdition(options.codexEnv?.STUDIO_EDITION ?? process.env.STUDIO_EDITION);
     const engineEdition = (data: unknown) => normalizeEdition(data && typeof data === "object" && "edition" in data && data.edition) ?? "friend";
 
+    async function assertProEdition() {
+        if ((configuredEdition() ?? engineEdition((await engineClient.checkHealth()).data)) !== "pro") {
+            throw new HttpError(403, "该操作需要专业版");
+        }
+    }
+
+    async function assertProWriteAllowed(req: IncomingMessage) {
+        const origin = req.headers.origin;
+        if (origin !== undefined) {
+            const url = URL.parse(origin);
+            if (!url || !["http:", "https:"].includes(url.protocol) || !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)) {
+                throw new HttpError(403, "禁止非本机来源修改配置");
+            }
+        }
+        await assertProEdition();
+    }
+
     const proxyEngineJson = async (
         res: ServerResponse,
         targetPath: string,
@@ -371,26 +391,31 @@ export function createBridgeServer(options: BridgeServerOptions) {
             const write = (method === "POST" && !id) || ((method === "PUT" || method === "DELETE") && id && !preflight);
             const check = method === "POST" && (preflight || id === "preflight-all");
             if (write || check || (method === "GET" && !preflight)) {
-                if (write) {
-                    const origin = typeof req.headers.origin === "string" ? req.headers.origin.trim() : "";
-                    if (origin) {
-                        let originHost = "";
-                        try {
-                            originHost = new URL(origin).hostname;
-                        } catch {
-                            originHost = "";
-                        }
-                        if (originHost !== "127.0.0.1" && originHost !== "localhost" && originHost !== "::1") {
-                            throw new HttpError(403, "禁止非本机来源修改工作流");
-                        }
-                    }
-                    if ((configuredEdition() ?? engineEdition((await engineClient.checkHealth()).data)) !== "pro") {
-                        throw new HttpError(403, "编辑工作流需要专业版");
-                    }
-                }
+                if (write) await assertProWriteAllowed(req);
                 const body = method === "POST" || method === "PUT" ? await readJsonBody(req) : undefined;
                 await proxyEngineJson(res, "/api" + targetPath, method as "GET" | "POST" | "PUT" | "DELETE", body);
                 return;
+            }
+        }
+
+        const branches = pathname.match(/^\/api\/system\/branches(?:\/([^/]+)(?:\/(start|stop|shortcut))?)?$/);
+        if (branches) {
+            if (method === "GET") await assertProEdition();
+            else await assertProWriteAllowed(req);
+
+            const slug = branches[1] && decodeSeg(branches[1]);
+            const action = branches[2];
+            if (!slug && method === "GET") return sendJson(res, 200, await branchLauncher.list());
+            if (!slug && method === "POST") return sendJson(res, 201, await branchLauncher.create(await readJsonBody(req)));
+            if (slug && method === "POST") {
+                if (action === "start") return sendJson(res, 200, await branchLauncher.start(slug, await readJsonBody(req)));
+                if (action === "stop") return sendJson(res, 200, await branchLauncher.stop(slug, await readJsonBody(req)));
+                if (action === "shortcut") return sendJson(res, 200, await branchLauncher.shortcut(slug));
+            }
+            if (slug && !action && method === "DELETE") {
+                return sendJson(res, 200, await branchLauncher.remove(slug, {
+                    force: query.get("force") === "1", deleteBranch: query.get("deleteBranch") === "1",
+                }));
             }
         }
 

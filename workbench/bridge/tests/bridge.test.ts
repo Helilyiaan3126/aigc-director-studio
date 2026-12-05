@@ -1886,3 +1886,49 @@ for (const edition of ["friend", "pro"] as const) {
         }
     });
 }
+
+for (const edition of ["pro", "friend"] as const) {
+    test(`branch sandbox routes (${edition})`, async (t) => {
+        const calls: unknown[][] = [];
+        const reply = async (...args: unknown[]) => {
+            calls.push(args);
+            return { ok: true };
+        };
+        const listing = { ok: true, currentBranch: "main", availableBranches: ["main"], launcherDir: "", sandboxes: [] };
+        const bridge = createBridgeServer({
+            studioRoot: os.tmpdir(), port: 0, host: "127.0.0.1", codexEnv: { STUDIO_EDITION: edition },
+            branchLauncher: {
+                list: async () => { calls.push(["list"]); return listing; },
+                create: body => reply("create", body),
+                start: (slug, body) => reply("start", slug, body),
+                stop: (slug, body) => reply("stop", slug, body),
+                shortcut: slug => reply("shortcut", slug),
+                remove: (slug, body) => reply("remove", slug, body),
+            },
+        });
+        const { url } = await bridge.start();
+        t.after(() => bridge.stop());
+        const root = url + "/api/system/branches";
+        const denied = await fetch(root, { method: "POST", headers: { Origin: "https://evil.example" } });
+        assert.equal(denied.status, 403);
+        const create = { branch: "topic", base: "main", edition: "pro", desktop: true, start: true, freshDeps: true };
+        for (const [method, suffix, body, expected] of [
+            ["GET", "", undefined, ["list"]],
+            ["POST", "", create, ["create", create]],
+            ["POST", "/topic/start", { open: true }, ["start", "topic", { open: true }]],
+            ["POST", "/topic/stop", { force: true }, ["stop", "topic", { force: true }]],
+            ["POST", "/topic/shortcut", undefined, ["shortcut", "topic"]],
+            ["DELETE", "/topic?force=1&deleteBranch=1", undefined, ["remove", "topic", { force: true, deleteBranch: true }]],
+        ] as const) {
+            const res = await fetch(root + suffix, { method, body: JSON.stringify(body), headers: { Origin: url } });
+            if (edition === "friend") {
+                assert.equal(res.status, 403);
+            } else {
+                assert.equal(res.status, method === "POST" && !suffix ? 201 : 200);
+                assert.deepEqual(await res.json(), method === "GET" ? listing : { ok: true });
+                assert.deepEqual(calls.shift(), expected);
+            }
+        }
+        assert.deepEqual(calls, []);
+    });
+}
