@@ -1,4 +1,5 @@
 import type {
+    JobProgress,
     AnnotationAnchor,
     AnnotationStatus,
     AssetTreeNode,
@@ -88,7 +89,7 @@ export function dispatchEngineImage(payload: EngineImageDispatch, signal?: Abort
 
 export function getEngineImageJob(jobId: string, projectId?: string | null, signal?: AbortSignal) {
     const query = projectId ? `?projectId=${encodeURIComponent(projectId)}` : "";
-    return requestJson<{ jobId: string; status: string; imageUrls?: string[]; outputRelPaths?: string[]; error?: string; rawLog?: string }>(
+    return requestJson<{ jobId: string; status: string; progress?: JobProgress; elapsedSec?: number; imageUrls?: string[]; outputRelPaths?: string[]; error?: string; rawLog?: string }>(
         `/api/engine/image-jobs/${encodeURIComponent(jobId)}${query}`, { signal },
     );
 }

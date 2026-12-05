@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -153,7 +154,8 @@ class ProfileSchemaTests(unittest.TestCase):
             return exc.code, dict(exc.headers.items()), parsed
 
     def test_builtin_profiles_schema_completeness_and_backward_compat(self) -> None:
-        enabled_profiles = compiler.list_profiles(self._orig_profiles_dir)
+        with mock.patch.dict(os.environ, {"STUDIO_EDITION": "friend"}):
+            enabled_profiles = compiler.list_profiles(self._orig_profiles_dir)
         self.assertEqual(
             [p["id"] for p in enabled_profiles],
             [

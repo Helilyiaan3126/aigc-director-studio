@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { App, Button, Dropdown, Empty, Modal, Progress, Segmented, Tag, Tooltip } from "antd";
 
+import { pollJobProgress, progressPercent, progressSummary } from "@/studio-ext/job-progress";
 import { projectFileUrl } from "@/studio-ext/api";
 import { useVideoCardsStore } from "@/studio-ext/stores/use-video-cards-store";
 import type { Candidate, VideoCard } from "@/studio-ext/types";
@@ -65,11 +66,10 @@ export function CandidateStrip({
 
     useEffect(() => {
         if (!pollingKey || !projectId) return;
-        let cancelled = false;
-        const pollOnce = async () => {
+        return pollJobProgress(async signal => {
             const tokens = pollingKey.split(",").filter(Boolean);
             for (const token of tokens) {
-                if (cancelled) return;
+                if (signal.aborted) return;
                 const [kind, cid] = token.split(":");
                 try {
                     if (kind === "c") {
@@ -87,15 +87,7 @@ export function CandidateStrip({
                     // Ignore transient poll error; next tick retries
                 }
             }
-        };
-
-        const timer = window.setInterval(() => {
-            void pollOnce();
-        }, 2000);
-        return () => {
-            cancelled = true;
-            window.clearInterval(timer);
-        };
+        });
     }, [card.id, onCardMutated, pollingKey, projectId, syncCandidate, syncUpscale]);
 
     const handleAdopt = async (candidate: Candidate) => {
@@ -313,14 +305,7 @@ function CandidateTile({
 
     const isRunning = candidate.status === "queued" || candidate.status === "running";
     const isUpscaling = upscale?.status === "queued" || upscale?.status === "running";
-    const progressPct = useMemo(() => {
-        const cur = candidate.progress?.currentStep;
-        const tot = candidate.progress?.totalSteps;
-        if (typeof cur === "number" && typeof tot === "number" && tot > 0) {
-            return Math.min(99, Math.max(5, Math.round((cur / tot) * 100)));
-        }
-        return undefined;
-    }, [candidate.progress]);
+    const progressPct = progressPercent(candidate.progress);
 
     return (
         <div
@@ -374,7 +359,7 @@ function CandidateTile({
                     <div className="flex aspect-video flex-col items-center justify-center gap-2 bg-stone-100 p-4 text-center text-xs text-stone-600 dark:bg-stone-900 dark:text-stone-300">
                         <LoaderCircle className="size-6 animate-spin" />
                         <div className="font-medium">
-                            {candidate.progress?.stage || (candidate.status === "queued" ? "排队中..." : "生成中...")}
+                            {candidate.progress?.label || candidate.progress?.stage || (candidate.status === "queued" ? "排队中..." : "生成中...")}
                         </div>
                         {progressPct !== undefined ? (
                             <div className="w-48">
@@ -387,7 +372,8 @@ function CandidateTile({
                                     步数 {candidate.progress.currentStep}/{candidate.progress.totalSteps}
                                 </span>
                             ) : null}
-                            {candidate.progress?.elapsedSec !== undefined ? <span>已耗时 {candidate.progress.elapsedSec}s</span> : null}
+                            {candidate.progress?.queuePosition !== undefined && <span>队列位置 {candidate.progress.queuePosition}</span>}
+                            {candidate.progress?.elapsedSec !== undefined ? <span>已耗时 {Math.floor(candidate.progress.elapsedSec)} 秒</span> : null}
                         </div>
                     </div>
                 ) : (
@@ -418,7 +404,7 @@ function CandidateTile({
                             </Tooltip>
                         ) : (
                             <Tag className="!m-0" color="processing">
-                                {upscale.status === "queued" ? "排队中" : "处理中"}
+                                {progressSummary(upscale.progress, upscale.status === "queued" ? "排队中" : "处理中")}
                             </Tag>
                         )}
                     </div>

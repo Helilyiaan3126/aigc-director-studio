@@ -9,11 +9,17 @@ import { dispatchEngineImage, getEngineImageJob, studioBridgeUrl, type EngineIma
 import { defaultParamsForSchema, extractEngineProfileId, getEngineImageJobTerminalError, isEngineImageModel } from "./schema-helpers";
 import { useEngineProfilesStore } from "./stores/use-engine-profiles-store";
 import { useStudioStore } from "./stores/use-studio-store";
+import type { JobProgress } from "./types";
 
-export async function runEngineImageGeneration({ signal, ...payload }: EngineImageDispatch & { signal?: AbortSignal }) {
+export async function runEngineImageGeneration({ signal, onProgress, ...payload }: EngineImageDispatch & {
+    signal?: AbortSignal;
+    onProgress?: (progress: JobProgress) => void;
+}) {
+    const startedAt = Date.now();
     const { jobId, projectId } = await dispatchEngineImage(payload, signal);
     for (;;) {
         const job = await getEngineImageJob(jobId, projectId, signal);
+        onProgress?.({ ...job.progress, elapsedSec: job.progress?.elapsedSec ?? job.elapsedSec ?? (Date.now() - startedAt) / 1000 });
         const terminalError = getEngineImageJobTerminalError(job);
         if (terminalError) throw new Error(terminalError, { cause: job.rawLog });
         if (job.status === "done") {

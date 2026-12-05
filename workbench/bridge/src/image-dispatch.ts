@@ -8,7 +8,7 @@ import {
     isCodexImageJobId,
     isCodexImageProfileId,
 } from "./codex-image.ts";
-import type { EngineClient } from "./engine-client.ts";
+import { extractProgress, type EngineClient } from "./engine-client.ts";
 import { atomicWriteBytes, HttpError, resolveSafeInside } from "./fs-utils.ts";
 import { getProjectDir, readStudioConfig } from "./projects.ts";
 
@@ -125,15 +125,15 @@ export async function getImageJob(studioRoot: string, engine: EngineClient, jobI
         return getCodexImageJob(jobId);
     }
     const job = await engine.getJob(jobId);
+    const progress = extractProgress(job);
+    const elapsedSec = progress?.elapsedSec;
     if (job.status === "failed" || job.status === "submission_uncertain") {
         const fallbackMsg =
             job.status === "submission_uncertain"
                 ? "提交结果待确认，请在远端核对任务记录，以免重复计费"
                 : "引擎生图失败";
-        return { jobId, status: job.status, error: job.error || fallbackMsg, rawLog: job.raw_log || job.log || job.error || fallbackMsg };
+        return { jobId, status: job.status, progress, elapsedSec, error: job.error || fallbackMsg, rawLog: job.raw_log || job.log || job.error || fallbackMsg };
     }
-    const progress = job.progress;
-    const elapsedSec = job.elapsed_sec ?? job.results?.[0]?.elapsed_sec ?? progress?.elapsed_sec ?? progress?.elapsedSec;
     if (job.status !== "done") return { jobId, status: job.status, progress, elapsedSec };
     const imagePaths = job.results?.flatMap((result) =>
         result.all_images?.length ? result.all_images : [result.image_path || result.video_path],

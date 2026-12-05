@@ -3,8 +3,8 @@ import type { Dirent } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { listCanvases } from "./canvases.ts";
-import { EngineClientError } from "./engine-client.ts";
-import type { EngineClient, EngineJobRecord } from "./engine-client.ts";
+import { EngineClientError, extractProgress } from "./engine-client.ts";
+import type { EngineClient } from "./engine-client.ts";
 import {
     atomicWriteBytes,
     atomicWriteJson,
@@ -493,31 +493,6 @@ export async function dispatchCard(
     return { card: saved, candidate: savedCandidate };
 }
 
-function extractProgress(job: EngineJobRecord): Candidate["progress"] | undefined {
-    const p = job.progress;
-    const stage = p?.stage || (job.current_shot ? `生成中: ${job.current_shot}` : undefined);
-    const currentStep = p?.currentStep ?? p?.current_step ?? job.completed_shots;
-    const totalSteps = p?.totalSteps ?? p?.total_steps ?? job.total_shots;
-    const elapsedSec =
-        p?.elapsedSec ?? p?.elapsed_sec ?? job.elapsed_sec ?? job.results?.[0]?.elapsed_sec;
-
-    if (
-        stage === undefined &&
-        currentStep === undefined &&
-        totalSteps === undefined &&
-        elapsedSec === undefined
-    ) {
-        return undefined;
-    }
-
-    return {
-        ...(stage !== undefined ? { stage } : {}),
-        ...(typeof currentStep === "number" ? { currentStep } : {}),
-        ...(typeof totalSteps === "number" ? { totalSteps } : {}),
-        ...(typeof elapsedSec === "number" ? { elapsedSec } : {}),
-    };
-}
-
 async function resolveEngineOutputToProjectRelPath(
     projectDir: string,
     rawVideoPath: string,
@@ -865,7 +840,7 @@ export async function syncUpscaleJob(
     }
 
     const job = await engineClient.getJob(cand.upscale.engineJobId);
-    const nextUpscale = { ...cand.upscale };
+    const nextUpscale = { ...cand.upscale, progress: extractProgress(job) ?? cand.upscale.progress };
 
     if (job.status === "done") {
         const rawVideoPath = job.results?.[0]?.video_path || job.video_path;

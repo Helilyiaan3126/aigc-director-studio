@@ -101,7 +101,7 @@ export interface BranchListResponse {
     launcherDir: string;
     sandboxes: BranchSandboxInfo[];
 }
-export type ComputeTargetInfo = { id: string; label?: string; kind?: "local" | "cloud"; maskedHost?: string; online?: boolean | null; busy?: boolean; reachable?: boolean | null; status?: string };
+export type ComputeTargetInfo = { configured?: boolean; id: string; label?: string; kind?: "local" | "cloud"; maskedHost?: string; online?: boolean | null; busy?: boolean; reachable?: boolean | null; status?: string };
 export type CloudPowerSlotStatus = Omit<CloudPowerStatus, "slots"> & { slot: string; label?: string };
 export type WorkflowRecord = Partial<ProfileSchema> & { id: string; node_types?: string[]; model_refs?: unknown[] };
 export type WorkflowDetailResponse = { ok: boolean; workflow: WorkflowRecord; manifest: Record<string, unknown>; graph: Record<string, unknown> };
@@ -153,7 +153,20 @@ export type FrozenRun = {
     references: FrozenReference[];
 };
 
+export type JobProgress = {
+    stage?: string;
+    label?: string;
+    message?: string;
+    percent?: number;
+    currentStep?: number;
+    totalSteps?: number;
+    nodeType?: string;
+    queuePosition?: number;
+    elapsedSec?: number;
+};
+
 export type CandidateUpscale = {
+    progress?: JobProgress;
     status: "queued" | "running" | "completed" | "failed";
     engineJobId?: string;
     engineBatchId?: string;
@@ -174,12 +187,7 @@ export type Candidate = {
     engineBatchId?: string;
     engineJobId?: string;
     dispatchMode: "local" | "cloud";
-    progress?: {
-        stage?: string;
-        currentStep?: number;
-        totalSteps?: number;
-        elapsedSec?: number;
-    };
+    progress?: JobProgress;
     error?: string;
     rawLog?: string;
     frozenRun: FrozenRun;

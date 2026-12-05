@@ -53,9 +53,16 @@ def load_engine_config():
     ):
         value = str(env.get(key, cfg.get(key, default))).strip().lower()
         cfg[key] = value if value in allowed else default
+    raw_local_gpu = str(env.get("FEATURE_LOCAL_GPU", cfg.get("FEATURE_LOCAL_GPU", ""))).strip().lower()
+    if raw_local_gpu in ("1", "true", "yes", "on"):
+        cfg["FEATURE_LOCAL_GPU"] = True
+    elif raw_local_gpu in ("0", "false", "no", "off"):
+        cfg["FEATURE_LOCAL_GPU"] = False
+    else:
+        cfg["FEATURE_LOCAL_GPU"] = cfg["STUDIO_EDITION"] == "pro"
     for kind, port in (("VIDEO", 8188), ("IMAGE", 8189)):
         key = f"LOCAL_COMFY_{kind}_URL"
-        default = f"http://127.0.0.1:{port}" if cfg["STUDIO_EDITION"] == "pro" else ""
+        default = f"http://127.0.0.1:{port}" if cfg["FEATURE_LOCAL_GPU"] else ""
         raw = str(env.get(key) or cfg.get(key) or "").strip()
         if raw.lower() in ("off", "none", "disabled"):
             cfg[key] = ""

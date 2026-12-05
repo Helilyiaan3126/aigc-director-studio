@@ -14,10 +14,10 @@ if(command==='branch') {
   const {runCli}=await import('./branch-launcher.mjs');
   process.exit(await runCli(args));
 }
-const options=Object.fromEntries(['demo-zip','zip','primary','backup','token','autodl-token','autodl-primary','autodl-backup','idle-minutes','concurrency','preferred-slot','edition','local-video','local-image','delay-ms','url','target'].map(k=>[k,{type:'string'}]));
+const options=Object.fromEntries(['demo-zip','zip','primary','backup','token','autodl-token','autodl-primary','autodl-backup','idle-minutes','concurrency','preferred-slot','edition','local-gpu','local-video','local-image','delay-ms','url','target'].map(k=>[k,{type:'string'}]));
 for(const k of ['skip-demo','force-stop','restart','help','all','json']) options[k]={type:'boolean'};
 const {values:v}=parseArgs({args,options,allowPositionals:command==='check-workflow'});
-const usage='studio.mjs branch <list|create|start|stop|shortcut|remove> | doctor | setup [--demo-zip PATH | --skip-demo] | start | stop | status | health | check-workflow [profile|api.json ...] [--target local:video|local:image|cloud:primary|cloud:backup] [--all] [--json] | release-check | update [--force-stop] [--restart] [--delay-ms MS] | download-demo [--zip PATH] | set-remote [--edition pro|friend] [--local-video URL] [--local-image URL] [--autodl-token TOK --autodl-primary UUID] [--autodl-backup UUID] [--concurrency failover|parallel] [--preferred-slot primary|backup] [--idle-minutes N] [--primary URL] [--backup URL] [--token TOKEN]';
+const usage='studio.mjs branch <list|create|start|stop|shortcut|remove> | doctor | setup [--demo-zip PATH | --skip-demo] | start | stop | status | health | check-workflow [profile|api.json ...] [--target local:video|local:image|cloud:primary|cloud:backup] [--all] [--json] | release-check | update [--force-stop] [--restart] [--delay-ms MS] | download-demo [--zip PATH] | set-remote [--edition pro|friend] [--local-gpu on|off] [--local-video URL] [--local-image URL] [--autodl-token TOK --autodl-primary UUID] [--autodl-backup UUID] [--concurrency failover|parallel] [--preferred-slot primary|backup] [--idle-minutes N] [--primary URL] [--backup URL] [--token TOKEN]';
 const p=(...a)=>path.join(repo,...a);
 const runtime=p('.studio-runtime.json');
 const updateStatusPath=p('.studio-logs','update-status.json');
@@ -122,10 +122,17 @@ async function probeJson(url,headers={}) {
 function resolveEdition() {
   return (env.STUDIO_EDITION||'friend').trim().toLowerCase()==='pro'?'pro':'friend';
 }
+function resolveLocalGpuEnabled() {
+  const raw=(env.FEATURE_LOCAL_GPU||'').trim().toLowerCase();
+  if(['1','true','yes','on'].includes(raw)) return true;
+  if(['0','false','no','off'].includes(raw)) return false;
+  return resolveEdition()==='pro';
+}
 function localComfyEndpoints() {
-  const pro=resolveEdition()==='pro';
-  const video=(env.LOCAL_COMFY_VIDEO_URL||(pro?'http://127.0.0.1:8188':'')).trim().replace(/\/$/,'');
-  const image=(env.LOCAL_COMFY_IMAGE_URL||(pro?'http://127.0.0.1:8189':'')).trim().replace(/\/$/,'');
+  const on=resolveLocalGpuEnabled();
+  if(!on) return {video:'',image:''};
+  const video=(env.LOCAL_COMFY_VIDEO_URL||'http://127.0.0.1:8188').trim().replace(/\/$/,'');
+  const image=(env.LOCAL_COMFY_IMAGE_URL||'http://127.0.0.1:8189').trim().replace(/\/$/,'');
   return {video,image};
 }
 async function status() {
@@ -284,14 +291,20 @@ function maskId(id) {
   return raw.length>8?raw.slice(0,8)+'***':'***';
 }
 function setRemote() {
-  if(!v.primary && !v['autodl-token'] && !v['autodl-primary'] && !v['autodl-backup'] && !v.edition && !v['local-video'] && !v['local-image'] && !v.concurrency && !v['preferred-slot'] && !v['idle-minutes']) {
-    throw Error('需要提供至少一项配置参数（如 --edition pro、--concurrency parallel、--autodl-token/--autodl-primary 或 --primary URL）');
+  if(!v.primary && !v['autodl-token'] && !v['autodl-primary'] && !v['autodl-backup'] && !v.edition && !v['local-gpu'] && !v['local-video'] && !v['local-image'] && !v.concurrency && !v['preferred-slot'] && !v['idle-minutes']) {
+    throw Error('需要提供至少一项配置参数（如 --edition pro、--local-gpu on|off、--concurrency parallel、--autodl-token/--autodl-primary 或 --primary URL）');
   }
   const changes={};
   if(v.edition!==undefined) {
     const ed=v.edition.trim().toLowerCase();
     if(!['pro','friend'].includes(ed)) throw Error('无效的 --edition（仅支持 pro 或 friend）');
     changes.STUDIO_EDITION=ed;
+  }
+  if(v['local-gpu']!==undefined) {
+    const lg=v['local-gpu'].trim().toLowerCase();
+    if(['1','true','yes','on'].includes(lg)) changes.FEATURE_LOCAL_GPU='true';
+    else if(['0','false','no','off'].includes(lg)) changes.FEATURE_LOCAL_GPU='false';
+    else throw Error('无效的 --local-gpu（仅支持 on 或 off）');
   }
   for(const [envKey,raw] of [['LOCAL_COMFY_VIDEO_URL',v['local-video']],['LOCAL_COMFY_IMAGE_URL',v['local-image']]]) {
     if(raw===undefined) continue;
@@ -490,6 +503,10 @@ function releaseCheck() {
   for(const f of files) {
     const data=JSON.parse(fs.readFileSync(path.join(profilesDir,f),'utf8').replace(/^\uFEFF/,''));
     const id=data.id||f.replace(/\.profile\.json$/,'');
+    if(data.enabled!==false && String(data.default_target || '').startsWith('local:')) {
+      hasIssue=true;
+      console.log('[拦截] 好友工作流 '+id+' 默认使用 '+data.default_target);
+    }
     const tpl=data.template;
     if(!tpl || !fs.existsSync(path.join(profilesDir,tpl))) {
       hasIssue=true;

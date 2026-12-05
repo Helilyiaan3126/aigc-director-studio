@@ -108,14 +108,16 @@ class H3Handler(BaseHTTPRequestHandler):
         if path == "/api/health":
             cfg = load_engine_config()
             refresh_cloud = query.get("refresh", ["0"])[0] == "1"
+            discovery = list_compute_targets(cfg, probe=refresh_cloud, active_lanes=active_lanes())
             cloud_status = AUTODL_MANAGER.get_public_status(cfg, refresh=refresh_cloud)
             self._send_json({
                 "ok": True,
                 "engine": "h3-engine",
                 "port": cfg["port"],
                 "edition": cfg.get("STUDIO_EDITION", "friend"),
-                "execution_mode": "hybrid" if cfg.get("STUDIO_EDITION") == "pro" else "remote_http",
-                "targets": list_compute_targets(cfg, probe=refresh_cloud, active_lanes=active_lanes())["targets"],
+                "execution_mode": "hybrid" if discovery["features"]["localGpu"] else "remote_http",
+                "features": discovery["features"],
+                "targets": discovery["targets"],
                 "remote_http": endpoint_status(cfg),
                 "autodl": cloud_status,
             })

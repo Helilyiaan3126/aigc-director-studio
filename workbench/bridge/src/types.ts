@@ -315,7 +315,20 @@ export type FrozenRun = {
     references: FrozenReference[];
 };
 
+export type JobProgress = {
+    stage?: string;
+    label?: string;
+    message?: string;
+    percent?: number;
+    currentStep?: number;
+    totalSteps?: number;
+    nodeType?: string;
+    queuePosition?: number;
+    elapsedSec?: number;
+};
+
 export type CandidateUpscale = {
+    progress?: JobProgress;
     status: "queued" | "running" | "completed" | "failed";
     engineJobId?: string;
     engineBatchId?: string;
@@ -336,12 +349,7 @@ export type Candidate = {
     engineBatchId?: string;
     engineJobId?: string;
     dispatchMode: "local" | "cloud";
-    progress?: {
-        stage?: string;
-        currentStep?: number;
-        totalSteps?: number;
-        elapsedSec?: number;
-    };
+    progress?: JobProgress;
     error?: string;
     rawLog?: string;
     frozenRun: FrozenRun;

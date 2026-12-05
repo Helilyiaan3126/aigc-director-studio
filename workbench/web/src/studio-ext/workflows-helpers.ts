@@ -7,10 +7,11 @@ export const labels: Record<string, string> = {
     "cloud:primary": "云端 · 主实例",
     "cloud:backup": "云端 · 备用实例",
 };
-export function targetOptions(kind?: string) {
+export function targetOptions(kind?: string, targets?: ComputeTargetInfo[]) {
     return Object.entries(labels)
         .filter(([id]) => !kind || !id.startsWith("local:") || id === (kind === "image" ? "local:image" : "local:video"))
-        .map(([value, label]) => ({ value, label }));
+        .filter(([id]) => !targets || !id.startsWith("local:") || targets.some(t => t.id === id && t.configured))
+        .map(([value, label]) => ({ value, label: targets?.find(t => t.id === value)?.label || label }));
 }
 export function targetStatus(target?: ComputeTargetInfo) {
     if (target?.busy || target?.status === "busy") return "忙碌";

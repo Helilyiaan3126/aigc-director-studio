@@ -1,6 +1,6 @@
 import { ArrowLeft, ArrowRight, BookOpen, CheckSquare, ClipboardPaste, Download, FolderPlus, History, ImagePlus, LoaderCircle, PenLine, Plus, SlidersHorizontal, Sparkles, Trash2, Upload, Video } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { App, Button, Checkbox, Drawer, Dropdown, Empty, Image, Input, Modal, Select, Tag, Tooltip, Typography, type MenuProps } from "antd";
+import { App, Button, Checkbox, Drawer, Dropdown, Empty, Image, Input, Modal, Progress, Select, Tag, Tooltip, Typography, type MenuProps } from "antd";
 import localforage from "localforage";
 import { saveAs } from "file-saver";
 import { useTranslation } from "react-i18next";
@@ -29,7 +29,8 @@ import { useEngineProfilesStore } from "@/studio-ext/stores/use-engine-profiles-
 import { useProjectAssetsStore } from "@/studio-ext/stores/use-project-assets-store";
 import { useStudioStore } from "@/studio-ext/stores/use-studio-store";
 import { useVideoCardsStore } from "@/studio-ext/stores/use-video-cards-store";
-import type { VideoCard } from "@/studio-ext/types";
+import { progressPercent } from "@/studio-ext/job-progress";
+import type { JobProgress, VideoCard } from "@/studio-ext/types";
 
 type GeneratedImage = {
     id: string;
@@ -42,10 +43,15 @@ type GeneratedImage = {
     mimeType?: string;
 };
 
+type VideoHandoffTarget =
+    | { mode: "new"; profileId: "cloud_u32_768p" | "fl2va_8step" }
+    | { mode: "existing"; cardId: string; slot: "first_frame" | "last_frame" };
+
 type GenerationResult = {
     id: string;
     status: "pending" | "success" | "failed";
     image?: GeneratedImage;
+    progress?: JobProgress;
     error?: string;
 };
 
@@ -220,17 +226,18 @@ export default function ImagePage() {
         setRunning(true);
         if (agentTaskId) updateAgentTask(agentTaskId, { status: "running", error: undefined });
         setPreviewLog(null);
-        setResults(Array.from({ length: generationCount }, () => ({ id: nanoid(), status: "pending" })));
+        const slots: GenerationResult[] = Array.from({ length: generationCount }, () => ({ id: nanoid(), status: "pending" }));
+        setResults(slots);
         const batchStartedAt = performance.now();
         setStartedAt(batchStartedAt);
 
         const result: PromiseSettledResult<GeneratedImage>[] = [];
         if (engineModel) {
-            for (let index = 0; index < generationCount; index++) {
-                result.push(...await Promise.allSettled([runGenerationSlot(index, snapshot)]));
+            for (const slot of slots) {
+                result.push(...await Promise.allSettled([runGenerationSlot(slot.id, snapshot)]));
             }
         } else {
-            result.push(...await Promise.allSettled(Array.from({ length: generationCount }, (_, index) => runGenerationSlot(index, snapshot))));
+            result.push(...await Promise.allSettled(slots.map(slot => runGenerationSlot(slot.id, snapshot))));
         }
         const successImages = result.filter((item): item is PromiseFulfilledResult<GeneratedImage> => item.status === "fulfilled").map((item) => item.value);
         const successCount = successImages.length;
@@ -331,10 +338,6 @@ export default function ImagePage() {
         }
     };
 
-    type VideoHandoffTarget =
-        | { mode: "new" }
-        | { mode: "existing"; cardId: string; slot: "first_frame" | "last_frame" };
-
     const sendResultToVideoCard = async (image: GeneratedImage, target: VideoHandoffTarget) => {
         if (!bridgeOnline || !activeProjectId) {
             message.warning("请先连接本地工作台并选择当前项目");
@@ -348,13 +351,14 @@ export default function ImagePage() {
             const targetProfileId = fl2vaSchema?.id || "fl2va_8step";
 
             if (target.mode === "new") {
+                const schema = allProfiles.find(p => p.id === target.profileId) ?? allProfiles.find(p => p.kind === "video");
                 const created = await createCard(activeProjectId, {
                     title: prompt.trim().slice(0, 18) || "首帧视频卡",
-                    profileId: targetProfileId,
+                    profileId: target.profileId,
                     promptPrimary: "",
                     promptZhNote: prompt.trim(),
                     slots: { first_frame: relPath },
-                    params: defaultParamsForSchema(fl2vaSchema),
+                    params: defaultParamsForSchema(schema),
                 });
                 setSelectedCardId(created.id);
                 message.success("已存图并新建首帧视频卡");
@@ -454,34 +458,35 @@ export default function ImagePage() {
         return { text, config: { ...effectiveConfig, model, count: "1" }, references: [...references], projectId: activeProjectId || undefined, params: engineParams };
     };
 
-    const runGenerationSlot = async (index: number, snapshot: NonNullable<ReturnType<typeof buildRequestSnapshot>>) => {
+    const runGenerationSlot = async (slotId: string, snapshot: NonNullable<ReturnType<typeof buildRequestSnapshot>>) => {
         const itemStartedAt = performance.now();
         try {
             const image = isEngineImageModel(snapshot.config.model)
                 ? { id: nanoid(), ...await runEngineImageGeneration({
                     projectId: snapshot.projectId, profileId: extractEngineProfileId(snapshot.config.model), prompt: snapshot.text, params: snapshot.params,
+                    onProgress: progress => setResults(value => updateResult(value, slotId, { progress })),
                     references: await prepareEngineImageReferences(snapshot.references, snapshot.projectId),
                 }) }
                 : (snapshot.references.length ? await requestEdit(snapshot.config, snapshot.text, snapshot.references) : await requestGeneration(snapshot.config, snapshot.text))[0];
             if (!image) throw new Error(t("imageWorkbench.missingResult"));
             const stored = await uploadImage(image.dataUrl);
             const nextImage: GeneratedImage = { id: image.id, dataUrl: stored.url, ...(stored.storageKey ? { storageKey: stored.storageKey } : {}), durationMs: performance.now() - itemStartedAt, width: stored.width, height: stored.height, bytes: stored.bytes, mimeType: stored.mimeType };
-            setResults((value) => updateResultAt(value, index, { status: "success", image: nextImage }));
+            setResults((value) => updateResult(value, slotId, { status: "success", image: nextImage }));
             return nextImage;
         } catch (error) {
-            setResults((value) => updateResultAt(value, index, { status: "failed", error: error instanceof Error ? error.message : t("workbench.generationFailed") }));
+            setResults((value) => updateResult(value, slotId, { status: "failed", error: error instanceof Error ? error.message : t("workbench.generationFailed") }));
             throw error;
         }
     };
 
-    const retryResult = async (index: number) => {
+    const retryResult = async (slotId: string) => {
         const snapshot = buildRequestSnapshot();
         if (!snapshot) return;
         setPreviewLog(null);
-        setResults((value) => updateResultAt(value, index, { status: "pending", error: undefined, image: undefined }));
+        setResults((value) => updateResult(value, slotId, { status: "pending", progress: undefined, error: undefined, image: undefined }));
         const retryStartedAt = performance.now();
         try {
-            const image = await runGenerationSlot(index, snapshot);
+            const image = await runGenerationSlot(slotId, snapshot);
             saveLog(
                 buildLog({
                     prompt: snapshot.text,
@@ -658,9 +663,9 @@ export default function ImagePage() {
                                             onSaveAsset={saveResultToAssets}
                                         />
                                     ) : result.status === "failed" ? (
-                                        <FailedImageCard key={result.id} error={result.error || t("workbench.generationFailed")} onRetry={() => retryResult(index)} />
+                                        <FailedImageCard key={result.id} error={result.error || t("workbench.generationFailed")} onRetry={() => retryResult(result.id)} />
                                     ) : (
-                                        <PendingImageCard key={result.id} />
+                                        <PendingImageCard key={result.id} progress={result.progress} />
                                     ),
                                 )}
                             </div>
@@ -740,7 +745,7 @@ function ResultImageCard({
     index: number;
     cards: VideoCard[];
     handoffLoading: boolean;
-    onSendToVideo: (target: { mode: "new" } | { mode: "existing"; cardId: string; slot: "first_frame" | "last_frame" }) => void;
+    onSendToVideo: (target: VideoHandoffTarget) => void;
     onEdit: (image: GeneratedImage, index: number) => void;
     onDownload: (image: GeneratedImage, index: number) => void;
     onSaveAsset: (image: GeneratedImage, index: number) => void;
@@ -750,9 +755,14 @@ function ResultImageCard({
     const recentCards = [...cards].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 5);
     const videoMenuItems: MenuProps["items"] = [
         {
-            key: "new",
-            label: "新建首帧视频卡",
-            onClick: () => onSendToVideo({ mode: "new" }),
+            key: "cloud_u32_768p",
+            label: "新建首帧+多参视频卡 (U32 768P · Hybrid)",
+            onClick: () => onSendToVideo({ mode: "new", profileId: "cloud_u32_768p" }),
+        },
+        {
+            key: "fl2va_8step",
+            label: "新建轻量首尾帧视频卡 (FL2VA 8步)",
+            onClick: () => onSendToVideo({ mode: "new", profileId: "fl2va_8step" }),
         },
         ...(recentCards.length
             ? [
@@ -817,7 +827,8 @@ function ResultImageCard({
     );
 }
 
-function PendingImageCard() {
+function PendingImageCard({ progress }: { progress?: JobProgress }) {
+    const percent = progressPercent(progress);
     const { t } = useTranslation();
     return (
         <div className="relative aspect-square overflow-hidden rounded-lg border border-dashed border-stone-300 bg-stone-50 dark:border-stone-700 dark:bg-stone-900">
@@ -830,7 +841,12 @@ function PendingImageCard() {
             />
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-sm text-stone-500 dark:text-stone-400">
                 <LoaderCircle className="size-6 animate-spin" />
-                <span>{t("workbench.generating")}</span>
+                <span>{progress?.label || progress?.stage || t("workbench.generating")}</span>
+                {percent !== undefined && <Progress className="!w-2/3" size="small" status="active" percent={percent} />}
+                <div className="flex gap-2 text-xs">
+                    {progress?.currentStep !== undefined && !!progress.totalSteps && <span>步数 {progress.currentStep}/{progress.totalSteps}</span>}
+                    {progress?.elapsedSec !== undefined && <span>已耗时 {Math.floor(progress.elapsedSec)} 秒</span>}
+                </div>
             </div>
         </div>
     );
@@ -855,8 +871,8 @@ function FailedImageCard({ error, onRetry }: { error: string; onRetry: () => voi
     );
 }
 
-function updateResultAt(results: GenerationResult[], index: number, next: Partial<GenerationResult>) {
-    return results.map((item, itemIndex) => (itemIndex === index ? { ...item, ...next } : item));
+function updateResult(results: GenerationResult[], slotId: string, next: Partial<GenerationResult>) {
+    return results.map((item) => (item.id === slotId ? { ...item, ...next } : item));
 }
 
 function LogPanel({

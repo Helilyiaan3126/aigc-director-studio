@@ -23,6 +23,7 @@ import { defaultParamsForSchema, getEngineVideoProfiles, snapH3Frames, validateP
 import { useEngineProfilesStore } from "@/studio-ext/stores/use-engine-profiles-store";
 import { useStudioStore } from "@/studio-ext/stores/use-studio-store";
 import { useVideoCardsStore } from "@/studio-ext/stores/use-video-cards-store";
+import { pollJobProgress, progressSummary } from "@/studio-ext/job-progress";
 import type { Candidate, ProfileSchema, VideoCard } from "@/studio-ext/types";
 import { useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -203,23 +204,20 @@ export function CanvasVideoCardPopover({
     }, [autoSave]);
 
     // Auto-poll running local candidates on this card
-    const runningLocalIds = useMemo(
-        () =>
-            (card?.candidates || [])
-                .filter((c) => c.dispatchMode === "local" && (c.status === "queued" || c.status === "running"))
-                .map((c) => c.id),
-        [card?.candidates],
-    );
-
+    const runningLocalIds = (card?.candidates || [])
+        .filter(c => c.dispatchMode === "local" && (c.status === "queued" || c.status === "running"))
+        .map(c => c.id)
+        .join(",");
+    const pollingCardId = card?.id;
     useEffect(() => {
-        if (!projectId || !card || !runningLocalIds.length) return;
-        const timer = window.setInterval(() => {
-            for (const cid of runningLocalIds) {
-                void syncCandidate(projectId, card.id, cid).catch(() => {});
+        if (!projectId || !pollingCardId || !runningLocalIds) return;
+        return pollJobProgress(async signal => {
+            for (const id of runningLocalIds.split(",")) {
+                if (signal.aborted) return;
+                await syncCandidate(projectId, pollingCardId, id).catch(() => {});
             }
-        }, 2000);
-        return () => window.clearInterval(timer);
-    }, [card, projectId, runningLocalIds, syncCandidate]);
+        });
+    }, [pollingCardId, projectId, runningLocalIds, syncCandidate]);
 
     const flushSave = useCallback(async (): Promise<VideoCard | null> => {
         if (!projectId || !card) return null;
@@ -692,7 +690,7 @@ export function CanvasVideoCardPopover({
                         <div className="flex items-center gap-2 py-2 text-xs" style={{ color: theme.node.muted }}>
                             <LoaderCircle className="size-3.5 animate-spin" />
                             <span>
-                                {activeCandidate.progress?.stage || "生成中..."}
+                                {progressSummary(activeCandidate.progress, activeCandidate.status === "queued" ? "排队中" : "生成中...")}
                                 {activeCandidate.progress?.currentStep !== undefined && activeCandidate.progress?.totalSteps
                                     ? ` (${activeCandidate.progress.currentStep}/${activeCandidate.progress.totalSteps})`
                                     : ""}

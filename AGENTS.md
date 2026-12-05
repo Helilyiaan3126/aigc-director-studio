@@ -19,7 +19,11 @@
 - 首次部署、微信凭据注入、MCP 接驳和无损更新一律按 [docs/AGENT_DEPLOY_GUIDE.md](docs/AGENT_DEPLOY_GUIDE.md) 执行；给朋友发的完整装机启动提示词模板见 [docs/FRIEND_START_PROMPT.txt](docs/FRIEND_START_PROMPT.txt)。
 - 更新前须确认 `http://127.0.0.1:8199/api/jobs` 无运行中任务，绝不中途强杀出片进程；网页顶栏点击「一键更新并重启」或运行 `node scripts/studio.mjs update --force-stop --restart` 会自动完成任务检查、同步拉取界面/后台/技能并安全重启。
 
-## 5. 生图优先策略（Codex 优先，绝不空占云端显卡）
+## 5. 生图优先策略与画布拓扑铁律（Codex 优先，严禁绕开画布黑箱偷跑）
 - 只要当前运行环境为 Codex 或本机检测到 Codex CLI（`codex_image` / `codex_builtin_image` 可用），**所有静态生图、参考改图与局部重绘一律默认走 Codex 内置生图，绝不占用云端 AutoDL 显卡**；云端 GPU 默认仅承接视频生成（`cloud_u32_768p` / `cloud_u32_480p` / `cloud_u32_1080p` / `fl2va_8step`）与 2K 超分（`relayvsr_2k`）。
 - 仅在以下两种情况回退到云端 `h3_image_t2i` / `h3_image_edit`：（1）本机未安装或未登录 Codex CLI / 内置生图不可用；（2）用户在当前轮次显式指定改用云端 `H3 Image`。
-- 画布侧预设 `studio-image-default-preset` (`codex-first-v1`) 与 Bridge 接口 `/api/engine/profiles` 会自动把 `Codex 内置生图（默认 · 免云端显卡）` 设为首位；若由外部 Codex 对话直接调内置 `image_generation` 生图，须将成片存入 `STUDIO_ROOT/projects/<projectId>/assets/generated/<filename>.png`，并通过 `workbench_apply_canvas_ops` (`nodeType: "image"`, `metadata.studioAssetRelPath`) 回写无限画布。
+- **画布拓扑先行，严禁黑箱绕行**：凡在工作台项目中推进的静态生图与参考改图，**严禁绕开画布私下脚本黑箱出图后再往画布贴孤立图片节点**。必须严格遵循以下顺序：
+  1. 先通过 `workbench_apply_canvas_ops` 在主画布挂入视觉母标/参考资产（`nodeType: "image"`，带 `studioProjectId` 与 `studioAssetRelPath`）、统一画风头或提示词源头（`nodeType: "text"`）以及对应的生图配置卡（`nodeType: "config"`，`generationMode: "image"`，`model: "engine:codex_builtin_image"`，`engineParams` 写明画幅与质量），并用 `connect_nodes` 建好完整上游连线；
+  2. 再严格按画布该 `config` 节点的上游连线、编排词与参数，经 Bridge `POST /api/engine/image-dispatch`（或由用户在画布卡片直接点击生成）执行出片；
+  3. 出片完成后，在对应 `config` 卡正右侧挂入成片 `image` 节点（带 `studioProjectId`、`studioAssetRelPath`）并用 `connect_nodes(config -> image)` 建立下游连线，同步更新 `config` 节点状态，完整保留血缘链路与单卡重抽能力。
+- 画布侧预设 `studio-image-default-preset` (`codex-first-v1`) 与 Bridge 接口 `/api/engine/profiles` 会自动把 `Codex 内置生图（默认 · 免云端显卡）` 设为首位；若由外部 Codex 对话直接调内置 `image_generation` 临时产图，同样须归档至项目目录并按上述连线关系挂入主画布。

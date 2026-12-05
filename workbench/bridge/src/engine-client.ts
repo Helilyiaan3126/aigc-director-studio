@@ -1,4 +1,4 @@
-import type { ProfileSchema } from "./types.ts";
+import type { JobProgress, ProfileSchema } from "./types.ts";
 
 export class EngineClientError extends Error {
     status: number;
@@ -35,18 +35,42 @@ export type EngineJobRecord = {
     error?: string | null;
     raw_log?: string;
     log?: string;
-    progress?: {
-        stage?: string;
+    progress?: JobProgress & {
         current_step?: number;
         total_steps?: number;
-        currentStep?: number;
-        totalSteps?: number;
+        node_type?: string;
+        queue_position?: number;
         elapsed_sec?: number;
-        elapsedSec?: number;
     };
     elapsed_sec?: number;
     [key: string]: unknown;
 };
+
+export function extractProgress(job: EngineJobRecord): JobProgress | undefined {
+    const p = job.progress;
+    const progress: JobProgress = {};
+    const fields = {
+        stage: p?.stage || (job.current_shot ? `生成中: ${job.current_shot}` : undefined),
+        label: p?.label,
+        message: p?.message,
+        nodeType: p?.nodeType ?? p?.node_type,
+    };
+    for (const key of ["stage", "label", "message", "nodeType"] as const) {
+        if (typeof fields[key] === "string") progress[key] = fields[key];
+    }
+    const numbers = {
+        percent: p?.percent,
+        currentStep: p?.currentStep ?? p?.current_step ?? (p?.percent === undefined ? job.completed_shots : undefined),
+        totalSteps: p?.totalSteps ?? p?.total_steps ?? (p?.percent === undefined ? job.total_shots : undefined),
+        queuePosition: p?.queuePosition ?? p?.queue_position,
+        elapsedSec: p?.elapsedSec ?? p?.elapsed_sec ?? job.elapsed_sec ?? job.results?.[0]?.elapsed_sec,
+    };
+    for (const key of ["percent", "currentStep", "totalSteps", "queuePosition", "elapsedSec"] as const) {
+        const value = numbers[key];
+        if (typeof value === "number" && Number.isFinite(value)) progress[key] = value;
+    }
+    return Object.keys(progress).length ? progress : undefined;
+}
 
 export type EngineClient = {
     getBaseUrl: () => Promise<string>;

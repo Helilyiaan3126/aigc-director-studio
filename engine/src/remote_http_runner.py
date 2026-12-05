@@ -3,13 +3,13 @@ import copy
 import http.client
 import json
 import mimetypes
-import shutil
 import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import quote, urlencode, urlsplit
 
+from comfy_progress import ExecutionProgress, Progress, auth_headers, listen
 from review_store import now_iso
 
 
@@ -39,15 +39,11 @@ def request(cfg, base, method, route, body=None, content_type=None, *, length=No
         raise ValueError("远端地址须为 HTTP(S) 地址，可包含反代路径前缀")
     cls = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
     conn = cls(parts.hostname, parts.port, timeout=cfg.get("request_timeout", 60))
-    headers = {}
+    headers = auth_headers(cfg)
     if content_type:
         headers["Content-Type"] = content_type
     if length is not None:
         headers["Content-Length"] = str(length)
-    token = cfg.get("REMOTE_COMFY_TOKEN")
-    if token:
-        key = cfg.get("REMOTE_COMFY_AUTH_HEADER") or "Authorization"
-        headers[key] = f"Bearer {token}" if key.lower() == "authorization" else token
     try:
         try:
             conn.connect()
@@ -89,7 +85,8 @@ def upload(cfg, base, folder, source):
     return "/".join(filter(None, (result["subfolder"], result["name"])))
 
 
-def submit(shot, cfg, persist, *, target_slot=None, target_url=None, is_local=False, free_before_submit=False):
+def submit(shot, cfg, persist, progress_cb=None, *, target_slot=None, target_url=None, is_local=False, free_before_submit=False):
+    progress = Progress(progress_cb)
     if is_local:
         cfg = dict(cfg, REMOTE_COMFY_TOKEN="")
     if is_local and free_before_submit:
@@ -105,10 +102,13 @@ def submit(shot, cfg, persist, *, target_slot=None, target_url=None, is_local=Fa
         if not base:
             continue
         folder = f"aigc_job_{int(time.time())}_{uuid.uuid4().hex[:8]}"
-        binding = dict(endpoint_slot=slot, is_local=is_local, base_url=base, upload_subfolder=folder, prompt_id=None)
+        binding = dict(endpoint_slot=slot, is_local=is_local, base_url=base, upload_subfolder=folder, prompt_id=None,
+                       client_id=uuid.uuid4().hex, progress_started=progress.started)
         graph = copy.deepcopy(shot["graph"])
         try:
-            for asset in shot["input_files"]:
+            count = len(shot["input_files"])
+            for index, asset in enumerate(shot["input_files"]):
+                progress.emit("uploading", 4 + 10 * index // count, message=f"上传素材 {index + 1}/{count}")
                 inputs = graph[asset["node_id"]]["inputs"]
                 field = "image" if "image" in inputs else "file"
                 inputs[field] = upload(cfg, base, folder, Path(asset["source_path"]))
@@ -122,7 +122,8 @@ def submit(shot, cfg, persist, *, target_slot=None, target_url=None, is_local=Fa
                 raise
             last_error = exc
             continue
-        body = json.dumps({"prompt": graph}, ensure_ascii=False).encode("utf-8")
+        progress.emit("submitting", 15)
+        body = json.dumps({"prompt": graph, "client_id": binding["client_id"]}, ensure_ascii=False).encode("utf-8")
         try:
             with request(cfg, base, "POST", "/prompt", body, "application/json",
                          before_send=lambda: persist(dict(binding, phase="submitting"))) as response:
@@ -146,13 +147,36 @@ def submit(shot, cfg, persist, *, target_slot=None, target_url=None, is_local=Fa
     raise BeforeSubmission(str(last_error or "请配置远端主槽或备槽地址"))
 
 
-def collect(shot, cfg, binding):
+def _queue_progress(cfg, base, prompt_id, progress):
+    try:
+        with request(dict(cfg, request_timeout=1), base, "GET", "/queue") as response:
+            queue = json.load(response)
+        with progress.lock:
+            if progress.state.get("stage") != "queued":
+                return
+            if any(row[1] == prompt_id for row in queue.get("queue_running", [])):
+                progress.emit("running", 20)
+            else:
+                for position, row in enumerate(queue.get("queue_pending", []), 1):
+                    if row[1] == prompt_id:
+                        progress.emit("queued", 18, queue_position=position, message=f"队列第 {position} 位")
+                        break
+    except (HTTPFailure, *NETWORK_ERRORS, ValueError, TypeError, IndexError, KeyError, AttributeError):
+        pass
+
+
+def collect(shot, cfg, binding, progress_cb=None):
     if binding.get("is_local"):
         cfg = dict(cfg, REMOTE_COMFY_TOKEN="")
     base = binding["base_url"]
     prompt_id = binding["prompt_id"]
     deadline = time.monotonic() + cfg.get("job_timeout", 7200)
     interval = cfg.get("poll_interval", 3)
+    progress = Progress(progress_cb, binding.get("progress_started"))
+    observer = ExecutionProgress(progress, shot.get("graph", {}), prompt_id)
+    if progress_cb:
+        interval = min(1, interval)
+        progress.emit("queued", 18, message="已提交，等待执行状态")
 
     def retry_read(route, reader):
         while time.monotonic() < deadline:
@@ -164,19 +188,26 @@ def collect(shot, cfg, binding):
                     raise
             except NETWORK_ERRORS:
                 pass
+            progress.tick()
             time.sleep(interval)
         raise TimeoutError(f"原端点读取超时，任务 {prompt_id}")
 
     route = "/history/" + quote(prompt_id, safe="")
-    while True:
-        history = retry_read(route, lambda r: json.loads(r.read().decode("utf-8")))
-        entry = history.get(prompt_id, {})
-        status = entry.get("status", {})
-        if status.get("status_str") == "error":
-            raise RuntimeError(f"远端执行失败，任务 {prompt_id}")
-        if status.get("completed") or status.get("status_str") == "success":
-            break
-        time.sleep(interval)
+    next_queue = 0
+    with listen(cfg, binding, observer, bool(progress_cb)):
+        while True:
+            history = retry_read(route, lambda r: json.load(r))
+            entry = history.get(prompt_id, {})
+            status = entry.get("status", {})
+            if status.get("status_str") == "error":
+                raise RuntimeError(f"远端执行失败，任务 {prompt_id}")
+            if status.get("completed") or status.get("status_str") == "success":
+                break
+            if progress_cb and not observer.has_steps and time.monotonic() >= next_queue:
+                _queue_progress(cfg, base, prompt_id, progress)
+                next_queue = time.monotonic() + 1
+            progress.tick()
+            time.sleep(interval)
     image = shot["media_type"] == "image"
     extensions = (".png", ".jpg", ".jpeg", ".webp") if image else (".mp4", ".webm", ".mov", ".mkv")
     outputs = entry.get("outputs", {})
@@ -192,6 +223,7 @@ def collect(shot, cfg, binding):
     out.mkdir(parents=True, exist_ok=True)
     paths = []
     for index, item in enumerate(media):
+        progress.emit("downloading", 93 + 6 * index // len(media), message=f"下载成品 {index + 1}/{len(media)}")
         ext = Path(item["filename"]).suffix.lower()
         suffix = f"_{index}" if index else ""
         dest = out / (shot["shot_id"] + suffix + (".png" if image else ext))
@@ -200,7 +232,9 @@ def collect(shot, cfg, binding):
         def download(response):
             expected = response.length
             with tmp.open("wb") as target:
-                shutil.copyfileobj(response, target)
+                while chunk := response.read(1024 * 1024):
+                    target.write(chunk)
+                    progress.tick()
             if expected is not None and tmp.stat().st_size != expected:
                 raise http.client.IncompleteRead(b"")
 
@@ -228,5 +262,6 @@ def collect(shot, cfg, binding):
     receipt_path = out / (shot["shot_id"] + "_receipt.json")
     receipt_path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2), encoding="utf-8")
     receipt["receipt_path"] = str(receipt_path)
+    progress.emit("done", 100)
     return receipt
 

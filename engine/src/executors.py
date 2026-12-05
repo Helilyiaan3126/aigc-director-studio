@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from autodl_power import AUTODL_MANAGER, NoCapacity, probe_comfy_queue_busy
 from compute_targets import cloud_slots, local_url, resolve_shot_target, static_url
 from engine_settings import load_engine_config
+from comfy_progress import Progress
 from compiler import load_profiles
 from remote_http_runner import BeforeSubmission, SubmissionUncertain, collect, submit
 from review_store import get_batch, get_job, list_jobs, update_job
@@ -90,6 +91,11 @@ def _free_local_endpoint(url, cfg):
 
 def _execute(job_id, shot, cfg, binding):
     global _LAST_LOCAL_LANE
+    started = (binding or {}).get("progress_started", time.time())
+
+    def report(state):
+        update_job(job_id, {"progress": dict(state, elapsed_sec=round(max(0, time.time() - started), 1))})
+
     if binding:
         slot = binding["endpoint_slot"]
         target = slot if binding.get("is_local") else "cloud:" + slot
@@ -111,8 +117,9 @@ def _execute(job_id, shot, cfg, binding):
                 if binding and binding["phase"] == "submitting":
                     raise SubmissionUncertain()
                 if managed and not binding:
-                    _, url = AUTODL_MANAGER.ensure_ready(cfg, slot=slot, progress_cb=lambda msg: update_job(
-                        job_id, {"progress": {"stage": "waking_gpu", "message": msg}}))
+                    waking = Progress(report, started)
+                    _, url = AUTODL_MANAGER.ensure_ready(cfg, slot=slot, progress_cb=lambda msg: waking.emit(
+                        "waking_gpu", 1, message=msg))
                 else:
                     url = local_url(cfg, lane) if local else static_url(cfg, slot)
                 if managed:
@@ -124,12 +131,12 @@ def _execute(job_id, shot, cfg, binding):
                     if local and cfg.get("LOCAL_GPU_SHARED", True) and _LAST_LOCAL_LANE and _LAST_LOCAL_LANE != lane:
                         _free_local_endpoint(local_url(cfg, _LAST_LOCAL_LANE), cfg)
                     binding = submit(shot, cfg, lambda state: update_job(job_id, {"remote": state}),
-                                     target_slot=slot, target_url=url, is_local=local,
+                                     target_slot=slot, target_url=url, is_local=local, progress_cb=report,
                                      free_before_submit=local and previous is not None and previous != shot["profile"])
                     if local:
                         _LAST_PROFILE[lane] = shot["profile"]
                         _LAST_LOCAL_LANE = lane
-                receipt = collect(shot, cfg, binding)
+                receipt = collect(shot, cfg, binding, progress_cb=report)
                 success = True
                 return receipt
             except (BeforeSubmission, NoCapacity):
