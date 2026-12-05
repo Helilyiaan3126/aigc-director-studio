@@ -373,3 +373,43 @@ class ProTests(unittest.TestCase):
             future.result(timeout=1)
             self.assertTrue(acquired.is_set())
 
+    def test_manual_only_extra_slot_never_auto_wakes_but_supports_explicit_and_idle(self):
+        cfg = dict(
+            AUTODL_TOKEN="mock",
+            AUTODL_PRIMARY_INSTANCE_UUID="primary-uuid",
+            AUTODL_EXTRA_INSTANCES_JSON=json.dumps([
+                {"slot": "quality", "uuid": "quality-uuid", "label": "96G画质机", "manualOnly": True}
+            ]),
+            AUTODL_CONCURRENCY_MODE="failover",
+            AUTODL_IDLE_SHUTDOWN_MINUTES=15,
+        )
+        fake = FakeCloud({"primary-uuid": "http://p", "quality-uuid": "http://q"})
+        clock = [0.0]
+        mgr = power.AutodlPowerManager(
+            client_factory=lambda *_: fake,
+            probe_ready_fn=lambda *_: True,
+            probe_queue_busy_fn=lambda *_: False,
+            sleep_fn=lambda *_: None,
+            monotonic_fn=lambda: clock[0],
+        )
+        # 1. cloud:auto skips manualOnly even if primary has NoCapacity
+        self.assertEqual(compute_targets.cloud_slots(cfg, include_manual=False), ["primary"])
+        self.assertEqual(compute_targets.cloud_slots(cfg, include_manual=True), ["primary", "quality"])
+        self.assertEqual(compute_targets.resolve_shot_target({"compute_target": "cloud:quality"}, {}, cfg), "cloud:quality")
+        self.assertEqual(mgr.candidates(cfg), ["primary"])
+        with patch.object(fake, "power_on", side_effect=lambda uid: {"code": "InternalError"} if uid == "primary-uuid" else {"code": "Success"}):
+            with self.assertRaises(power.NoCapacity):
+                mgr.ensure_ready(cfg)
+        self.assertEqual(fake.wakes, [])
+        # 2. Explicit cloud:quality wakes quality slot cleanly
+        slot, url = mgr.ensure_ready(cfg, slot="quality")
+        self.assertEqual((slot, url), ("quality", "http://q"))
+        self.assertEqual(fake.wakes, ["quality-uuid"])
+        pub = mgr.get_public_status(cfg, cached_only=True)
+        qrow = next(r for r in pub["slots"] if r["slot"] == "quality")
+        self.assertTrue(qrow["manualOnly"])
+        # 3. Idle shutdown still powers off the manualOnly slot after 15 minutes
+        clock[0] = 16 * 60.0
+        self.assertTrue(mgr.check_idle_shutdown(cfg, has_active_jobs_fn=lambda: False))
+        self.assertEqual(fake.stops, ["quality-uuid"])
+

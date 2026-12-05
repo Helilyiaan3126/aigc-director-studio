@@ -35,7 +35,7 @@ def _candidates(target, cfg, active):
     if target != "cloud:auto":
         return [target]
     parallel = cfg.get("AUTODL_CONCURRENCY_MODE") == "parallel"
-    names = cloud_slots(cfg)
+    names = cloud_slots(cfg, include_manual=False)
     managed = []
     if AUTODL_MANAGER.is_configured(cfg):
         managed = AUTODL_MANAGER.candidates(cfg, {s.split(":")[1] for s in active if s.startswith("cloud:")}, parallel)
@@ -163,7 +163,7 @@ def _execute(job_id, shot, cfg, binding):
                 return receipt
             except (BeforeSubmission, NoCapacity):
                 excluded.add(lane)
-                if target != "cloud:auto" or len(excluded) >= len(cloud_slots(cfg)):
+                if target != "cloud:auto" or len(excluded) >= len(cloud_slots(cfg, include_manual=False)):
                     raise
             finally:
                 if managed:

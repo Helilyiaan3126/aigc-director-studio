@@ -174,6 +174,7 @@ class AutodlProClient:
 class _SlotState:
     uuid: str
     label: str
+    manual_only: bool = False
     op_lock: Any = field(default_factory=threading.RLock)
     phase: str = "idle"
     instance_status: str = ""
@@ -190,6 +191,19 @@ class _SlotState:
 
 class NoCapacity(RuntimeError):
     pass
+
+
+def manual_only_slots(cfg):
+    extras = cfg.get("AUTODL_EXTRA_INSTANCES_JSON") or []
+    if isinstance(extras, str):
+        extras = json.loads(extras)
+    if not isinstance(extras, list):
+        return set()
+    return {
+        str(item["slot"])
+        for item in extras
+        if isinstance(item, dict) and item.get("slot") and (item.get("manualOnly") or item.get("manual_only"))
+    }
 
 
 def slot_definitions(cfg):
@@ -244,12 +258,16 @@ class AutodlPowerManager:
 
     def _pool(self, cfg, slot=None):
         definitions = slot_definitions(cfg) if cfg.get("AUTODL_TOKEN") else {}
+        manual = manual_only_slots(cfg) if cfg.get("AUTODL_TOKEN") else set()
         with self._lock:
             pool = {}
             for name, (uid, label) in definitions.items():
                 state = self._states.get(name)
                 if state is None or state.uuid != uid:
-                    state = self._states[name] = _SlotState(uid, label)
+                    state = self._states[name] = _SlotState(uid, label, manual_only=name in manual)
+                else:
+                    state.label = label
+                    state.manual_only = name in manual
                 pool[name] = state
         if slot is not None:
             if slot not in pool:
@@ -304,7 +322,7 @@ class AutodlPowerManager:
             remaining = None
             if minutes and state.last_activity_mono is not None and not state.error_hold:
                 remaining = max(0, round(minutes * 60 - self._clock() + state.last_activity_mono))
-            rows.append(dict(slot=name, label=state.label, configured=True, phase=state.phase, instanceStatus=state.instance_status,
+            rows.append(dict(slot=name, label=state.label, manualOnly=state.manual_only, configured=True, phase=state.phase, instanceStatus=state.instance_status,
                              maskedInstance=mask_uuid(state.uuid), maskedHost=mask_host(state.url),
                              comfyReady=state.comfy_ready, queueBusy=state.queue_busy, idleRemainingSeconds=remaining,
                              errorHold=state.error_hold, message=state.message, lastError=state.last_error,
@@ -322,7 +340,7 @@ class AutodlPowerManager:
     def candidates(self, cfg, busy_slots=(), parallel=False):
         client = self._client(cfg)
         ready, stopped, busy = [], [], []
-        pool = self._pool(cfg)
+        pool = {name: state for name, state in self._pool(cfg).items() if not state.manual_only}
         for name, state in pool.items():
             if parallel and name in busy_slots:
                 busy.append(name)
@@ -407,7 +425,7 @@ class AutodlPowerManager:
         if not pool:
             raise ValueError("尚未配置 AutoDL 实例")
 
-        requested = slot or next(iter(pool))
+        requested = slot or next((n for n, s in pool.items() if not s.manual_only), next(iter(pool)))
         with self._lock:
             if requested in self._waking_requests:
                 return self.get_public_status(cfg, cached_only=True)

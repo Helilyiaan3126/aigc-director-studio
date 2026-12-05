@@ -3,7 +3,7 @@ import shutil
 import time
 from urllib.parse import urlsplit
 
-from autodl_power import AUTODL_MANAGER, _comfy_get_json, mask_host, probe_comfy_queue_busy
+from autodl_power import AUTODL_MANAGER, _comfy_get_json, manual_only_slots, mask_host, probe_comfy_queue_busy
 
 _LOCAL_PROBE_CACHE: dict[str, tuple[float, bool, bool | None]] = {}
 _LOCAL_PROBE_TTL = 10.0
@@ -53,11 +53,12 @@ def static_url(cfg, slot):
     return cfg.get(f"REMOTE_COMFY_{slot.upper()}_URL", "")
 
 
-def cloud_slots(cfg):
+def cloud_slots(cfg, *, include_manual=True):
     names = {"primary": None, "backup": None}
     managed = dict(AUTODL_MANAGER.configured_slots(cfg)) if cfg.get("AUTODL_TOKEN") else {}
     names.update(managed)
-    return sorted((s for s in names if s in managed or static_url(cfg, s)),
+    manual = set() if include_manual else manual_only_slots(cfg)
+    return sorted((s for s in names if s not in manual and (s in managed or static_url(cfg, s))),
                   key=lambda s: s != cfg.get("AUTODL_PREFERRED_SLOT", "primary"))
 
 
@@ -69,23 +70,24 @@ def resolve_shot_target(shot, profile, cfg):
         if not tela_available(cfg):
             raise ValueError("本机 Tela 未启用或未配置")
         return "local:tela"
-    slots = cloud_slots(cfg)
+    slots = cloud_slots(cfg, include_manual=True)
+    auto_slots = cloud_slots(cfg, include_manual=False)
 
     if profile.get("backend") == "tela":
         if target in ("local:video", "local:image"):
             raise ValueError("Tela 工作流与计算目标不匹配")
         if target == "auto":
             local = tela_available(cfg)
-            if local and (not slots or (profile.get("default_target") or "local:tela") == "local:tela"):
+            if local and (not auto_slots or (profile.get("default_target") or "local:tela") == "local:tela"):
                 return "local:tela"
-            if slots:
+            if auto_slots:
                 return "cloud:auto"
             raise ValueError("本机 Tela 未启用且未配置云端实例")
 
     def available(value):
         if value in ("local:video", "local:image"):
             return bool(local_url(cfg, value))
-        return value == "cloud:auto" and bool(slots) or value in ["cloud:" + s for s in slots]
+        return value == "cloud:auto" and bool(auto_slots) or value in ["cloud:" + s for s in slots]
 
     if target != "auto":
         if not available(target):
@@ -93,11 +95,11 @@ def resolve_shot_target(shot, profile, cfg):
         return target
     default = profile.get("default_target") or "cloud:auto"
     local_on = local_gpu_enabled(cfg)
-    if slots and not local_on and default.startswith("local:"):
+    if auto_slots and not local_on and default.startswith("local:"):
         return "cloud:auto"
     if available(default):
         return default
-    if not slots and local_on:
+    if not auto_slots and local_on:
         kind = "image" if shot.get("media_type", profile.get("kind")) == "image" else "video"
         for name in (kind, "image", "video"):
             if local_url(cfg, "local:" + name):
