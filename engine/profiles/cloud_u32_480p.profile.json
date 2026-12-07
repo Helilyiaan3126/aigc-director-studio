@@ -1,6 +1,6 @@
 {
   "id": "cloud_u32_480p",
-  "order": 20,
+  "order": 10,
   "label": "多图参考 · 480P 快速试片 (U32)",
   "backend": "remote_http",
   "mode": "ref2va",
@@ -192,5 +192,9 @@
     "maxFrames": 362,
     "promptLanguage": "zh"
   },
-  "enabled": true
+  "enabled": true,
+  "pro_enabled": true,
+  "default_target": "cloud:auto",
+  "target_chain": ["cloud:auto"],
+  "vram_tier": "standard"
 }

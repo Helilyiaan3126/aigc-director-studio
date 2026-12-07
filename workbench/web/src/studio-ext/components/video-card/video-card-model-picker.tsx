@@ -71,14 +71,15 @@ export function VideoCardModelPicker({ value, onChange, compact = false, classNa
         const engineOpts = profiles.map((p) => {
             
             const tela = isTelaProfile(p);
-            const isRemote = !tela && !p.default_target?.startsWith("local:") && p.backend !== "local";
+            const isRemote = !p.default_target?.startsWith("local:") && (tela || p.backend !== "local");
+            const badge = isRemote ? (tela ? "云端 · 极速" : "云端显卡") : (tela ? "本机 · Tela" : "本机");
             return {
                 value: p.id,
                 label: (
                     <div className="flex items-center justify-between gap-2">
                         <span className="truncate">{p.label || p.id}</span>
                         <Tag className="!m-0 shrink-0 !text-[10px]" color={isRemote ? "blue" : "green"}>
-                            {isRemote ? "云端显卡" : tela ? "本机 · Tela" : "本机"}
+                            {badge}
                         </Tag>
                     </div>
                 ),

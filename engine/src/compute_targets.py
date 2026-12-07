@@ -1,9 +1,10 @@
 """Compute target discovery and shot routing."""
 import shutil
 import time
+from pathlib import Path
 from urllib.parse import urlsplit
 
-from autodl_power import AUTODL_MANAGER, _comfy_get_json, mask_host, probe_comfy_queue_busy
+from autodl_power import AUTODL_MANAGER, _comfy_get_json, manual_only_slots, mask_host, probe_comfy_queue_busy
 
 _LOCAL_PROBE_CACHE: dict[str, tuple[float, bool, bool | None]] = {}
 _LOCAL_PROBE_TTL = 10.0
@@ -44,54 +45,70 @@ def local_url(cfg, target):
     return cfg.get(f"LOCAL_COMFY_{kind}_URL", "")
 
 
+def _has_tela_bin(cfg):
+    binary = cfg.get("TELA_BIN")
+    return bool(binary and (Path(binary).is_file() or shutil.which(binary)))
+
+
 def tela_available(cfg):
-    return bool(cfg.get("STUDIO_EDITION") == "pro" and cfg.get("LOCAL_TELA_ENABLED")
-                and (local_url(cfg, "local:tela") or shutil.which(cfg.get("TELA_BIN") or "")))
+    return bool(local_gpu_enabled(cfg) and cfg.get("LOCAL_TELA_ENABLED")
+                and (local_url(cfg, "local:tela") or _has_tela_bin(cfg)))
 
 
 def static_url(cfg, slot):
     return cfg.get(f"REMOTE_COMFY_{slot.upper()}_URL", "")
 
 
-def cloud_slots(cfg):
+def cloud_slots(cfg, *, include_manual=True):
     names = {"primary": None, "backup": None}
     managed = dict(AUTODL_MANAGER.configured_slots(cfg)) if cfg.get("AUTODL_TOKEN") else {}
     names.update(managed)
-    return sorted((s for s in names if s in managed or static_url(cfg, s)),
+    manual = set() if include_manual else manual_only_slots(cfg)
+    return sorted((s for s in names if s not in manual and (s in managed or static_url(cfg, s))),
                   key=lambda s: s != cfg.get("AUTODL_PREFERRED_SLOT", "primary"))
 
 
-def resolve_shot_target(shot, profile, cfg):
-    target = shot.get("compute_target") or shot.get("target") or "auto"
-    if target == "local:tela" or profile.get("backend") == "tela":
-        if target not in ("auto", "local:tela") or profile.get("backend") not in (None, "tela"):
-            raise ValueError("Tela 工作流与计算目标不匹配")
-        if not tela_available(cfg):
-            raise ValueError("本机 Tela 未启用或未配置")
-        return "local:tela"
+def resolve_target_chain(shot, profile, cfg):
+    requested = shot.get("compute_target") or shot.get("target") or "auto"
+    tela = profile.get("backend") == "tela"
     slots = cloud_slots(cfg)
+    auto_slots = cloud_slots(cfg, include_manual=False)
 
-    def available(value):
-        if value in ("local:video", "local:image"):
-            return bool(local_url(cfg, value))
-        return value == "cloud:auto" and bool(slots) or value in ["cloud:" + s for s in slots]
+    def available(target):
+        if target == "local:tela":
+            return tela_available(cfg)
+        if target in ("local:video", "local:image"):
+            return not tela and bool(local_url(cfg, target))
+        if target == "cloud:auto":
+            return bool(auto_slots)
+        return target.startswith("cloud:") and target[6:] in slots
 
-    if target != "auto":
-        if not available(target):
-            raise ValueError(f"计算目标未配置或无效: {target}")
-        return target
-    default = profile.get("default_target") or "cloud:auto"
-    local_on = local_gpu_enabled(cfg)
-    if slots and not local_on and default.startswith("local:"):
-        return "cloud:auto"
-    if available(default):
-        return default
-    if not slots and local_on:
+    if requested != "auto":
+        if (requested == "local:tela" and profile.get("backend") not in (None, "tela")
+                or tela and requested in ("local:video", "local:image")):
+            raise ValueError("Tela 工作流与计算目标不匹配")
+        if not available(requested):
+            raise ValueError(f"计算目标未配置或无效: {requested}")
+        return [requested]
+
+    default = profile.get("default_target") or ("local:tela" if tela else "cloud:auto")
+    chain = profile.get("target_chain") or [default]
+    candidates = [target for target in chain if available(target)]
+    if candidates:
+        return candidates
+    if not slots and local_gpu_enabled(cfg):
         kind = "image" if shot.get("media_type", profile.get("kind")) == "image" else "video"
-        for name in (kind, "image", "video"):
-            if local_url(cfg, "local:" + name):
-                return "local:" + name
-    return "cloud:auto"
+        local = "local:tela" if tela else "local:" + kind
+        if available(local):
+            return [local]
+    # Legacy local-default profiles can still use an automatic cloud slot.
+    if auto_slots and not profile.get("target_chain"):
+        return ["cloud:auto"]
+    raise ValueError("没有为该工作流配置可用的计算槽位")
+
+
+def resolve_shot_target(shot, profile, cfg):
+    return resolve_target_chain(shot, profile, cfg)[0]
 
 
 def list_compute_targets(cfg, *, probe=False, active_lanes=None):
@@ -143,19 +160,30 @@ def list_compute_targets(cfg, *, probe=False, active_lanes=None):
                 row["reachable"] = ready
                 row["online"] = ready
                 row["queueBusy"] = probe_comfy_queue_busy(url, cfg) if ready else None
+        if probe and not local:
+            live_url = url
+            if not live_url and row.get("instanceStatus") == "running":
+                state = AUTODL_MANAGER._pool(cfg).get(slot)
+                live_url = state.url if state else ""
+            status, health = _comfy_get_json(live_url, "/tela/health", cfg, timeout=2) if live_url else (0, {})
+            if status != 200 or not isinstance(health, dict) or not health.get("ok"):
+                health = {}
+            row.update(telaAvailable=bool(health.get("available") or health.get("tela_bin_ready")),
+                       telaReady=bool(health.get("tela_ready") or health.get("tela_bin_ready")),
+                       telaBusy=bool(health.get("busy")))
         if "reachable" not in row and row.get("comfyReady") is not None:
             row["reachable"] = bool(row["comfyReady"])
             row["online"] = bool(row["comfyReady"])
         row["busy"] |= bool(row.get("queueBusy"))
         targets.append(row)
-    if local_on and edition == "pro" and cfg.get("LOCAL_TELA_ENABLED"):
+    if local_on and cfg.get("LOCAL_TELA_ENABLED"):
         url = local_url(cfg, "local:tela")
         stamp, status, data = _TELA_CACHE.get(url, (-float("inf"), 0, {}))
         if url and (probe or now - stamp >= _LOCAL_PROBE_TTL):
             status, data = _comfy_get_json(url, "/health", {}, timeout=1)
             data = data if isinstance(data, dict) else {}
             _TELA_CACHE[url] = now, status, data
-        binary = bool(shutil.which(cfg.get("TELA_BIN") or ""))
+        binary = _has_tela_bin(cfg)
         reachable = 200 <= status < 300
         ready = reachable and bool(data.get("ready"))
         targets.append(dict(id="local:tela", label=_TARGET_LABELS["local:tela"], kind="local",

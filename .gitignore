@@ -12,6 +12,7 @@ t3.json
 .workbench-runtime.json
 .workbench-logs/
 .studio-logs/
+.studio-tools/
 .audit/
 .branch-launchers/
 .vite-cache/
@@ -24,6 +25,9 @@ engine/.venv/
 __pycache__/
 *.pyc
 *.pyo
+
+# Local model weights
+checkpoints/
 
 # Dependencies and build outputs
 node_modules/

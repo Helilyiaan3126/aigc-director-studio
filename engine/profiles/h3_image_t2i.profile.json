@@ -1,6 +1,6 @@
 {
   "id": "h3_image_t2i",
-  "order": 60,
+  "order": 110,
   "label": "云端 H3 文生图（备用）",
   "backend": "remote_http",
   "mode": "t2i",
@@ -79,5 +79,7 @@
     "fps": 24,
     "promptLanguage": "en"
   },
-  "enabled": true
+  "enabled": true,
+  "pro_enabled": true,
+  "default_target": "cloud:auto"
 }

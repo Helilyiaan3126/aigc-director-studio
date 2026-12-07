@@ -94,6 +94,9 @@ export type CanvasNodeMetadata = {
     studioAssetRelPath?: string;
     studioProjectId?: string;
     studioCardId?: string;
+    sourceShotNodeId?: string;
+    adoptedCandidateId?: string;
+    adoptedVideoRelPath?: string;
     promptZhNote?: string;
 };
 

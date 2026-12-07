@@ -1,6 +1,6 @@
 {
   "id": "relayvsr_2k",
-  "order": 50,
+  "order": 100,
   "label": "2K 清晰度超分（保留原声）",
   "backend": "remote_http",
   "mode": "upscale",
@@ -81,5 +81,7 @@
     "fps": 24,
     "promptLanguage": "any"
   },
-  "enabled": true
+  "enabled": true,
+  "pro_enabled": true,
+  "default_target": "cloud:auto"
 }

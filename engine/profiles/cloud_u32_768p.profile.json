@@ -1,6 +1,6 @@
 {
   "id": "cloud_u32_768p",
-  "order": 10,
+  "order": 20,
   "label": "多图参考 · 768P 正式出片 (U32 主力)",
   "backend": "remote_http",
   "mode": "ref2va",
@@ -192,5 +192,9 @@
     "maxFrames": 362,
     "promptLanguage": "zh"
   },
-  "enabled": true
+  "enabled": true,
+  "pro_enabled": true,
+  "default_target": "cloud:auto",
+  "target_chain": ["cloud:auto"],
+  "vram_tier": "standard"
 }

@@ -18,6 +18,7 @@ from functools import wraps
 from pathlib import Path
 from typing import Any
 
+from compute_targets import cloud_slots, tela_available
 from engine_settings import ROOT as ENGINE_ROOT, load_engine_config
 
 PROFILES_DIR = ENGINE_ROOT / "profiles"
@@ -79,7 +80,7 @@ def load_profiles(profiles_dir: Path | None = None, *, include_disabled: bool | 
 
     config = load_engine_config()
     edition = edition or config["STUDIO_EDITION"]
-    visibility = "pro_enabled" if include_disabled is None and edition == "pro" else "enabled"
+    visibility = "pro_enabled" if edition == "pro" else "enabled"
     if include_disabled is None:
         include_disabled = os.environ.get("H3_SHOW_ALL_PROFILES", "").strip() == "1"
 
@@ -95,7 +96,8 @@ def load_profiles(profiles_dir: Path | None = None, *, include_disabled: bool | 
         pid = str(data.get("id") or manifest_path.name.removesuffix(".profile.json")).strip()
         tpl = str(data.get("template") or "").strip()
         tela = data.get("backend") == "tela"
-        if tela and not include_disabled and (edition != "pro" or not config.get("LOCAL_TELA_ENABLED")):
+        if (tela and not include_disabled and not default_target(data, edition).startswith("cloud:")
+                and not (tela_available(dict(config, STUDIO_EDITION=edition)) or cloud_slots(config))):
             continue
         if not pid or (not tela and not tpl):
             continue
@@ -271,10 +273,13 @@ def _derive_hints(kind: str, fps: int, uses_speed_slider: bool) -> dict[str, Any
 
 
 def default_target(profile, edition=None):
-    if profile.get("backend") == "tela":
-        return "local:tela"
     if profile.get("default_target"):
         return profile["default_target"]
+    if profile.get("backend") == "tela":
+        cfg = load_engine_config()
+        if edition:
+            cfg = dict(cfg, STUDIO_EDITION=edition)
+        return "cloud:auto" if not tela_available(cfg) and cloud_slots(cfg) else "local:tela"
     if profile["id"].startswith("local_") and _profile_kind(profile) == "video":
         if (edition or load_engine_config()["STUDIO_EDITION"]) == "pro":
             return "local:video"
@@ -318,7 +323,8 @@ def build_profile_schema(profile: dict[str, Any]) -> dict[str, Any]:
         "label": profile["label"],
         "backend": "tela" if profile.get("backend") == "tela" else "local" if default_target(profile).startswith("local:") else "remote_http",
         "default_target": default_target(profile),
-        "enabled": bool(profile.get("enabled", True)),
+        **{key: profile[key] for key in ("target_chain", "vram_tier", "tolerations", "local_tiled_vae") if key in profile},
+        "enabled": profile.get("enabled") is True if profile.get("backend") == "tela" else bool(profile.get("enabled", True)),
         "pro_enabled": bool(profile.get("pro_enabled", True)),
         "order": int(profile.get("order", 999)),
         "version": str(profile.get("version") or "1.0"),
@@ -833,7 +839,10 @@ def compile_shot(spec: dict[str, Any], profiles_dir: Path | None = None) -> dict
     if backend == "tela" or compute_target == "local:tela":
         from compute_targets import resolve_shot_target
         try:
-            resolve_shot_target(spec, profile, load_engine_config())
+            cfg = load_engine_config()
+            if backend == "tela" and cfg.get("STUDIO_EDITION") != "pro" and profile.get("enabled") is not True:
+                raise ValueError("该 Tela 工作流未启用")
+            resolve_shot_target(spec, profile, cfg)
         except ValueError as exc:
             errors.append(str(exc))
     if spec.get("backend") == "tela" and backend != "tela":
@@ -1186,6 +1195,7 @@ def compile_shot(spec: dict[str, Any], profiles_dir: Path | None = None) -> dict
         "profile_label": profile["label"],
         "compute_target": compute_target,
         "default_target": profile["default_target"],
+        **{key: profile[key] for key in ("target_chain", "vram_tier", "tolerations", "local_tiled_vae") if key in profile},
         "backend": backend,
         "mode": mode,
         "media_type": "image" if kind == "image" else "video",

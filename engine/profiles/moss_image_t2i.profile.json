@@ -81,5 +81,6 @@
     "fps": 24,
     "promptLanguage": "zh"
   },
-  "enabled": false
+  "enabled": false,
+  "pro_enabled": false
 }

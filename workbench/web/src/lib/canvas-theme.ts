@@ -3,7 +3,17 @@ export type CanvasBackgroundMode = "dots" | "lines" | "blank";
 
 export const canvasThemes = {
     light: {
-        role: { asset: "#746E63", generator: "#426C65", shot: "#865638", group: "#837D72" },
+        role: {
+            text: "#6E67B8",
+            image: "#2E9677",
+            video: "#C86244",
+            audio: "#B5842A",
+            asset: "#746E63",
+            generator: "#1D7F76",
+            shot: "#B95A27",
+            group: "#7A746B",
+            plugin: "#4874A8",
+        },
         canvas: {
             background: "#f4f2ed",
             dot: "rgba(68,64,60,.28)",
@@ -15,6 +25,7 @@ export const canvasThemes = {
             label: "#57534e",
             fill: "#e7e5df",
             panel: "#fbfaf7",
+            focusStroke: "#2f80ff",
             stroke: "#d6d3ca",
             activeStroke: "#1c1917",
             placeholder: "#8a8479",
@@ -32,7 +43,17 @@ export const canvasThemes = {
         },
     },
     dark: {
-        role: { asset: "#B8B0A2", generator: "#95B7AC", shot: "#D2AB8D", group: "#999185" },
+        role: {
+            text: "#A39CE8",
+            image: "#5ECBA8",
+            video: "#EA9075",
+            audio: "#E3B864",
+            asset: "#B8B0A2",
+            generator: "#5EC4B8",
+            shot: "#E69566",
+            group: "#A69F95",
+            plugin: "#7FA9DE",
+        },
         canvas: {
             background: "#181715",
             dot: "rgba(245,245,244,.24)",
@@ -44,6 +65,7 @@ export const canvasThemes = {
             label: "#d6d3d1",
             fill: "#292524",
             panel: "#1f1d1a",
+            focusStroke: "#78aaff",
             stroke: "#44403c",
             activeStroke: "#fafaf9",
             placeholder: "#a8a29e",

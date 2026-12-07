@@ -1,44 +1,42 @@
-import { GenerationProgressSurface } from "@/studio-ext/components/generation-progress-surface";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
 import {
     AlertTriangle,
-    Archive,
-    CheckCircle2,
     ChevronDown,
     ChevronUp,
-    ExternalLink,
-    Eye,
-    LoaderCircle,
     Maximize2,
     Minimize2,
-    X,
     Play,
     Plus,
-    RefreshCw,
     SlidersHorizontal,
-    Undo2,
+    X,
 } from "lucide-react";
 import { App, Button, Input, Popover, Tag, Tooltip } from "antd";
 
+import { createPortal } from "react-dom";
+import { VideoCardPromptPane } from "./video-card-prompt-pane";
+import { useCanvasInspectorHeaderSlots, type CanvasInspectorMode } from "@/components/canvas/canvas-inspector-drawer";
 import { canvasThemes } from "@/lib/canvas-theme";
-import { projectFileUrl } from "@/studio-ext/api";
 import { defaultParamsForSchema, FALLBACK_VIDEO_PROFILE_ID, pickDefaultVideoProfile, reconcileParamsForSchema, reconcileSlotsForSchema, getEngineVideoProfiles, snapH3Frames } from "@/studio-ext/schema-helpers";
 import { useEngineProfilesStore } from "@/studio-ext/stores/use-engine-profiles-store";
 import { useStudioStore } from "@/studio-ext/stores/use-studio-store";
 import { useVideoCardsStore } from "@/studio-ext/stores/use-video-cards-store";
-import { pollJobProgress } from "@/studio-ext/job-progress";
 import type { Candidate, ProfileSchema, VideoCard } from "@/studio-ext/types";
 import { useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { DraftAutoSaveController, type DraftSaveStatus } from "./draft-autosave";
-import { FrozenRunDrawer } from "./frozen-run-drawer";
 import { SchemaParamControls } from "./schema-param-controls";
-import { SchemaSlotGrid } from "./schema-slot-grid";
+import { SchemaSlotGrid, type UpstreamImageAsset } from "./schema-slot-grid";
+import { ScreeningDeskSplit } from "./screening-desk-split";
 import { extractCloudModelName, isCloudModelId, VideoCardModelPicker } from "./video-card-model-picker";
+import { VideoCardScreeningStage } from "./video-card-screening-stage";
 import { runCloudVideoCardDispatch } from "./video-card-workbench-panel";
 
 export type CanvasVideoCardPopoverProps = {
+    variant?: "drawer" | "popover";
+    inspectorMode?: CanvasInspectorMode;
+    upstreamImageAssets?: UpstreamImageAsset[];
+    onUpstreamImported?: (nodeId: string, relPath: string) => void;
+    onSyncSlotAssetToCanvas?: (relPath: string, slotLabel: string) => void;
     cardId?: string;
     projectId?: string | null;
     nodeId?: string;
@@ -50,6 +48,11 @@ export type CanvasVideoCardPopoverProps = {
 
 export function CanvasVideoCardPopover({
     cardId,
+    variant = "popover",
+    inspectorMode = "drawer",
+    upstreamImageAssets,
+    onUpstreamImported,
+    onSyncSlotAssetToCanvas,
     projectId: propProjectId,
     initialPrompt = "",
     onCardLinked,
@@ -57,7 +60,6 @@ export function CanvasVideoCardPopover({
     onClose,
 }: CanvasVideoCardPopoverProps) {
     const { message } = App.useApp();
-    const navigate = useNavigate();
     const theme = canvasThemes[useThemeStore((s) => s.theme)];
 
     const activeProjectId = useStudioStore((s) => s.activeProjectId);
@@ -70,9 +72,6 @@ export function CanvasVideoCardPopover({
     const createCard = useVideoCardsStore((s) => s.createCard);
     const updateCard = useVideoCardsStore((s) => s.updateCard);
     const dispatchCard = useVideoCardsStore((s) => s.dispatchCard);
-    const syncCandidate = useVideoCardsStore((s) => s.syncCandidate);
-    const adoptCandidate = useVideoCardsStore((s) => s.adoptCandidate);
-    const rejectCandidate = useVideoCardsStore((s) => s.rejectCandidate);
     const completeCloudCandidate = useVideoCardsStore((s) => s.completeCloudCandidate);
     const failCloudCandidate = useVideoCardsStore((s) => s.failCloudCandidate);
 
@@ -111,15 +110,18 @@ export function CanvasVideoCardPopover({
         }
         setExpanded(next);
     };
-    const widthClass = expanded ? "w-[1040px] max-w-[92vw]" : "w-[760px] max-w-[90vw]";
-    const promptSize = expanded ? { minRows: 8 } : { minRows: 5, maxRows: 10 };
-    const closeButton = <Button type="text" size="small" aria-label="关闭视频卡" icon={<X className="size-4" />} onClick={onClose} />;
-    const [showZhSplit, setShowZhSplit] = useState(false);
+
+    const { metaTarget, actionsTarget } = useCanvasInspectorHeaderSlots();
+    const isStage = variant === "drawer" && inspectorMode === "stage";
+    const isDeskLayout = isStage || (variant !== "drawer" && expanded);
+    const widthClass = variant === "drawer" ? "w-full" : expanded ? "w-[1040px] max-w-[92vw]" : "w-[760px] max-w-[90vw]";
+    const closeButton = variant !== "drawer" && <Button type="text" size="small" aria-label="关闭视频卡" icon={<X className="size-4" />} onClick={onClose} />;
+
+    const [showZhSplit, setShowZhSplit] = useState(() => Boolean(card?.promptZhNote?.trim()));
     const [showSlots, setShowSlots] = useState(true);
     const [dispatching, setDispatching] = useState(false);
     const [creating, setCreating] = useState(false);
     const [selectedCandidateId, setSelectedCandidateId] = useState<string | null>(null);
-    const [frozenCandidate, setFrozenCandidate] = useState<Candidate | null>(null);
 
     type PopoverDraft = {
         promptPrimary: string;
@@ -186,6 +188,7 @@ export function CanvasVideoCardPopover({
             }
             cardIdRef.current = card.id;
             revRef.current = card.revision;
+            setSelectedCandidateId(null);
             const pendingDraft = autoSave.isDirty(card.id) ? autoSave.getLatestDraft(card.id)?.draft : null;
             const nextDraft: PopoverDraft = pendingDraft ?? {
                 promptPrimary: card.promptPrimary || "",
@@ -197,6 +200,7 @@ export function CanvasVideoCardPopover({
             stateRef.current = nextDraft;
             setPromptPrimary(nextDraft.promptPrimary);
             setPromptZhNote(nextDraft.promptZhNote);
+            setShowZhSplit(Boolean(nextDraft.promptZhNote.trim()));
             setProfileId(nextDraft.profileId);
             setSlots(nextDraft.slots);
             setParams(nextDraft.params);
@@ -228,22 +232,6 @@ export function CanvasVideoCardPopover({
             void autoSave.flushAllPending();
         };
     }, [autoSave]);
-
-    // Auto-poll running local candidates on this card
-    const runningLocalIds = (card?.candidates || [])
-        .filter(c => c.dispatchMode === "local" && (c.status === "queued" || c.status === "running"))
-        .map(c => c.id)
-        .join(",");
-    const pollingCardId = card?.id;
-    useEffect(() => {
-        if (!projectId || !pollingCardId || !runningLocalIds) return;
-        return pollJobProgress(async signal => {
-            for (const id of runningLocalIds.split(",")) {
-                if (signal.aborted) return;
-                await syncCandidate(projectId, pollingCardId, id).catch(() => {});
-            }
-        });
-    }, [pollingCardId, projectId, runningLocalIds, syncCandidate]);
 
     const flushSave = useCallback(async (): Promise<VideoCard | null> => {
         if (!projectId || !card) return null;
@@ -297,21 +285,6 @@ export function CanvasVideoCardPopover({
         }
         return "参数";
     }, [activeSchema, effectiveConfig.videoSeconds, effectiveConfig.vquality, isCloud, params]);
-
-    const visibleCandidates = useMemo(() => {
-        if (!card) return [];
-        const nonRejected = card.candidates.filter((c) => !c.rejected);
-        return nonRejected.length ? nonRejected : card.candidates;
-    }, [card]);
-
-    const activeCandidate = useMemo(() => {
-        if (!card) return undefined;
-        return (
-            visibleCandidates.find((c) => c.id === selectedCandidateId) ||
-            visibleCandidates.find((c) => c.id === card.adoptedCandidateId) ||
-            visibleCandidates[0]
-        );
-    }, [card, selectedCandidateId, visibleCandidates]);
 
     const handleCreateAndBind = async () => {
         if (!projectId) return;
@@ -384,6 +357,19 @@ export function CanvasVideoCardPopover({
         }
     };
 
+    const handleModelPick = (nextId: string, schema?: ProfileSchema) => {
+        const nextParams = reconcileParamsForSchema(params, schema);
+        const { slots: nextSlots, removedKeys } = reconcileSlotsForSchema(slots, schema);
+        setSlots(nextSlots);
+        stateRef.current.slots = nextSlots;
+        if (removedKeys.length) message.info(`已清除不兼容的素材槽位：${removedKeys.join("、")}`);
+        setProfileId(nextId);
+        setParams(nextParams);
+        stateRef.current.profileId = nextId;
+        stateRef.current.params = nextParams;
+        scheduleSave(true);
+    };
+
     if (!projectId) {
         return (
             <div
@@ -412,82 +398,114 @@ export function CanvasVideoCardPopover({
                 <Button size="small" type="primary" icon={<Plus className="size-3.5" />} disabled={loadingLinkedCard} loading={creating} onClick={() => void handleCreateAndBind()}>
                     创建并绑定视频卡
                 </Button>
+                {!loadingLinkedCard && cardsProjectId === projectId && cards.length > 0 && (
+                    <select
+                        className="max-w-32 text-xs"
+                        aria-label="绑定已有镜头卡"
+                        value=""
+                        onChange={(event) => {
+                            const selected = cards.find((c) => c.id === event.target.value && c.projectId === projectId);
+                            if (selected) onCardLinked?.(selected);
+                        }}
+                    >
+                        <option value="" disabled>
+                            绑定已有镜头卡…
+                        </option>
+                        {cards
+                            .filter((c) => c.projectId === projectId)
+                            .map((c) => (
+                                <option key={c.id} value={c.id}>
+                                    {c.shotId} {c.title}
+                                </option>
+                            ))}
+                    </select>
+                )}
                 {closeButton}
             </div>
         );
     }
 
-    return (
-        <div
-            data-canvas-no-zoom
-            className={`${widthClass} space-y-2.5 rounded-2xl border p-3 shadow-2xl backdrop-blur`}
-            style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
-            onMouseDown={(e) => e.stopPropagation()}
-            onPointerDown={(e) => e.stopPropagation()}
-            onWheel={(e) => e.stopPropagation()}
-        >
-            {/* Header */}
-            <div className="flex items-center justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-1.5">
-                    {card.shotId ? (
-                        <Tag className="!m-0 font-mono" color="blue">
-                            {card.shotId}
-                        </Tag>
-                    ) : null}
-                    <span className="truncate text-xs font-semibold">{card.title}</span>
-                    {card.missingSlotKeys?.length ? (
-                        <Tag className="!m-0" color="error" icon={<AlertTriangle className="inline size-2.5 mr-0.5" />}>
-                            上游缺失
-                        </Tag>
-                    ) : null}
-                    {saveStatus.error ? (
-                        <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-red-600 dark:text-red-400">
-                            <Tooltip title={saveStatus.error}>
-                                <span className="font-medium">保存失败</span>
-                            </Tooltip>
-                            <button
-                                type="button"
-                                className="rounded px-1 py-0.5 font-medium underline underline-offset-2 transition hover:bg-red-500/10"
-                                onClick={() => void handleRetrySave()}
-                            >
-                                重试
-                            </button>
-                        </span>
-                    ) : saveStatus.saving ? (
-                        <span className="shrink-0 text-[11px]" style={{ color: theme.node.muted }}>
-                            保存中...
-                        </span>
-                    ) : saveStatus.dirty ? (
-                        <span className="shrink-0 text-[11px] text-amber-700 dark:text-amber-400">待保存</span>
-                    ) : null}
-                </div>
+    const effectiveMissingSlotKeys = (card.missingSlotKeys || []).filter(key => Boolean(slots[key]) && slots[key] === card.slots[key]);
+    const slotsPanel = (
+        <div className="space-y-2">
+            {isDeskLayout && <div className="text-xs font-semibold">参考槽位</div>}
+            <SchemaSlotGrid
+                key={`${projectId}:${card.id}:${profileId}`}
+                upstreamImageAssets={upstreamImageAssets}
+                onUpstreamImported={onUpstreamImported}
+                onSyncSlotAssetToCanvas={onSyncSlotAssetToCanvas}
+                compact
+                cardId={card.id}
+                projectId={projectId}
+                schema={activeSchema}
+                slots={slots}
+                missingSlotKeys={effectiveMissingSlotKeys}
+                isCloudMode={isCloud}
+                videoMode={typeof params.videoMode === "string" ? params.videoMode : undefined}
+                onChange={(nextSlots) => {
+                    setSlots(nextSlots);
+                    stateRef.current.slots = nextSlots;
+                    scheduleSave(true);
+                }}
+            />
+        </div>
+    );
 
-                <div className="flex shrink-0 items-center gap-1">
+    const portalHeader = isStage && metaTarget && actionsTarget;
+    const headerMeta = (
+        <div className="flex min-w-0 items-center gap-1.5">
+            {card.shotId ? (
+                <Tag className="!m-0 font-mono" color="blue">
+                    {card.shotId}
+                </Tag>
+            ) : null}
+            {!portalHeader && <span className="truncate text-xs font-semibold">{card.title}</span>}
+            {effectiveMissingSlotKeys.length ? (
+                <Tag className="!m-0" color="error" icon={<AlertTriangle className="mr-0.5 inline size-2.5" />}>
+                    上游缺失
+                </Tag>
+            ) : null}
+            {saveStatus.error ? (
+                <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-red-600 dark:text-red-400">
+                    <Tooltip title={saveStatus.error}>
+                        <span className="font-medium">保存失败</span>
+                    </Tooltip>
                     <button
                         type="button"
-                        className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs transition hover:bg-black/5 dark:hover:bg-white/10"
-                        style={{ color: theme.node.text }}
-                        onClick={() => setShowZhSplit((v) => !v)}
+                        className="rounded px-1 py-0.5 font-medium underline underline-offset-2 transition hover:bg-red-500/10"
+                        onClick={() => void handleRetrySave()}
                     >
-                        {showZhSplit ? "单栏正文" : "双栏对照"}
+                        重试
                     </button>
-                    <button
-                        type="button"
-                        className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs transition hover:bg-black/5 dark:hover:bg-white/10"
-                        style={{ color: theme.node.text }}
-                        onClick={async () => {
-                            try {
-                                await flushSave();
-                            } catch (err) {
-                                message.error(err instanceof Error ? err.message : "保存草稿失败，请先重试保存");
-                                return;
-                            }
-                            navigate(`/video?card=${encodeURIComponent(card.id)}`);
-                        }}
-                    >
-                        <ExternalLink className="size-3" />
-                        大屏精调
-                    </button>
+                </span>
+            ) : saveStatus.saving ? (
+                <span className="shrink-0 text-[11px]" style={{ color: theme.node.muted }}>
+                    保存中...
+                </span>
+            ) : saveStatus.dirty ? (
+                <span className="shrink-0 text-[11px] text-amber-700 dark:text-amber-400">待保存</span>
+            ) : null}
+        </div>
+    );
+    const generateButton = (
+        <Button
+            size="small"
+            type="primary"
+            icon={<Play className="size-3" />}
+            loading={dispatching}
+            onClick={() => void handleDispatch()}
+        >
+            立即生成
+        </Button>
+    );
+    const statusBar = portalHeader ? (
+        <>{createPortal(headerMeta, metaTarget)}{createPortal(generateButton, actionsTarget)}</>
+    ) : (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
+            {headerMeta}
+            <div className="flex shrink-0 items-center gap-1.5">
+                {isDeskLayout && generateButton}
+                {variant !== "drawer" ? (
                     <button
                         type="button"
                         aria-expanded={expanded}
@@ -500,76 +518,131 @@ export function CanvasVideoCardPopover({
                         }}
                     >
                         {expanded ? <Minimize2 className="size-3" /> : <Maximize2 className="size-3" />}
-                        {expanded ? "收起紧凑" : "展开全览"}
+                        {expanded ? "收起紧凑" : "拉片三栏"}
                     </button>
-                    {closeButton}
-                </div>
+                ) : null}
+                {closeButton}
             </div>
+        </div>
+    );
 
-            {/* Compact Dual-column Prompts */}
-            <div className={showZhSplit ? "grid grid-cols-2 gap-2" : "space-y-1.5"}>
-                <div>
-                    <div className="mb-1 text-[11px]" style={{ color: theme.node.muted }}>
-                        生成正文
-                    </div>
-                    <Input.TextArea
-                        autoSize={promptSize}
-                        data-card-id={card?.id}
-                        data-annotation-field="promptPrimary"
-                        value={promptPrimary}
-                        placeholder="输入直接送入引擎的生成正文..."
-                        onChange={(e) => {
-                            const val = e.target.value;
-                            setPromptPrimary(val);
-                            stateRef.current.promptPrimary = val;
-                            scheduleSave(false);
-                        }}
-                    />
-                </div>
-                {showZhSplit ? (
-                    <div>
-                        <div className="mb-1 text-[11px]" style={{ color: theme.node.muted }}>
-                            中文对照 / 导演备注
-                        </div>
-                        <Input.TextArea
-                            autoSize={promptSize}
-                            data-card-id={card?.id}
-                            data-annotation-field="promptZhNote"
-                            value={promptZhNote}
-                            placeholder="中文对照 / 导演备注..."
-                            onChange={(e) => {
-                                const val = e.target.value;
-                                setPromptZhNote(val);
-                                stateRef.current.promptZhNote = val;
-                                scheduleSave(false);
-                            }}
+    function changePrompt(value: string) {
+        setPromptPrimary(value);
+        stateRef.current.promptPrimary = value;
+        scheduleSave(false);
+    }
+    function changeNote(value: string) {
+        setPromptZhNote(value);
+        stateRef.current.promptZhNote = value;
+        scheduleSave(false);
+    }
+    function changeParams(value: Record<string, unknown>) {
+        setParams(value);
+        stateRef.current.params = value;
+        scheduleSave(true);
+    }
+
+    if (isDeskLayout) {
+        return (
+            <div
+                data-canvas-no-zoom
+                className={`${widthClass} flex flex-col gap-3 ${isStage ? "h-full min-h-0 p-3.5" : "h-[78vh] rounded-2xl border p-3 shadow-2xl backdrop-blur"}`}
+                style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+                onMouseDown={(e) => e.stopPropagation()}
+                onPointerDown={(e) => e.stopPropagation()}
+                onWheel={(e) => e.stopPropagation()}
+            >
+                {statusBar}
+                <ScreeningDeskSplit
+                    storageKeyPrefix="studio-canvas-screening-desk"
+                    topLeft={
+                        <VideoCardScreeningStage
+                            fillHeight
+                            showFullActions
+                            projectId={projectId}
+                            card={card}
+                            selectedCandidateId={selectedCandidateId}
+                            onSelectCandidateId={setSelectedCandidateId}
+                            dispatching={dispatching}
+                            onRerollCandidate={handleDispatch}
+                            onCandidateAdopted={onCandidateAdopted}
                         />
-                    </div>
+                    }
+                    bottomLeft={slotsPanel}
+                    right={
+                        <VideoCardPromptPane key={card.id} cardId={card.id} promptPrimary={promptPrimary} promptZhNote={promptZhNote}
+                            onPromptChange={changePrompt} onNoteChange={changeNote}
+                            model={{ value: profileId, onChange: handleModelPick }}
+                            workflow={{ schema: activeSchema, params, isCloudMode: isCloud, onChange: changeParams }} />
+                    }
+                />
+            </div>
+        );
+    }
+
+    return (
+        <div
+            data-canvas-no-zoom
+            className={`${widthClass} space-y-3 p-3 ${variant === "drawer" ? "" : "rounded-2xl border shadow-2xl backdrop-blur"}`}
+            style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+            onMouseDown={(e) => e.stopPropagation()}
+            onPointerDown={(e) => e.stopPropagation()}
+            onWheel={(e) => e.stopPropagation()}
+        >
+            {statusBar}
+
+            <VideoCardScreeningStage
+                compact
+                showFullActions
+                projectId={projectId}
+                card={card}
+                selectedCandidateId={selectedCandidateId}
+                onSelectCandidateId={setSelectedCandidateId}
+                dispatching={dispatching}
+                onRerollCandidate={handleDispatch}
+                onCandidateAdopted={onCandidateAdopted}
+            />
+
+            <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2 text-[11px]" style={{ color: theme.node.muted }}>
+                    <span>生成正文</span>
+                    <button
+                        type="button"
+                        className="rounded px-1.5 py-0.5 text-[11px] transition hover:bg-black/5 dark:hover:bg-white/10"
+                        style={{ color: theme.node.text }}
+                        onClick={() => setShowZhSplit((v) => !v)}
+                    >
+                        {showZhSplit ? "隐藏中文备注" : "+ 中文备注"}
+                    </button>
+                </div>
+                <Input.TextArea
+                    autoSize={{ minRows: 5, maxRows: 11 }}
+                    data-card-id={card.id}
+                    data-annotation-field="promptPrimary"
+                    value={promptPrimary}
+                    placeholder="输入直接送入引擎的生成正文..."
+                    onChange={e => changePrompt(e.target.value)}
+                />
+                {showZhSplit ? (
+                    <Input.TextArea
+                        autoSize={{ minRows: 3, maxRows: 8 }}
+                        data-card-id={card.id}
+                        data-annotation-field="promptZhNote"
+                        value={promptZhNote}
+                        placeholder="中文对照 / 导演备注..."
+                        onChange={e => changeNote(e.target.value)}
+                    />
                 ) : null}
             </div>
 
-
-            {/* Model + Param Popover + Generate/Reroll */}
-            <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+            <div className="space-y-2">
+                <div className="flex min-w-0 items-center gap-1.5">
                     <VideoCardModelPicker
                         compact
                         className="min-w-[180px] max-w-[260px]"
                         value={profileId}
-                        onChange={(nextId, schema) => {
-                            const nextParams = reconcileParamsForSchema(params, schema);
-                            const { slots: nextSlots, removedKeys } = reconcileSlotsForSchema(slots, schema);
-                            setSlots(nextSlots);
-                            stateRef.current.slots = nextSlots;
-                            if (removedKeys.length) message.info(`已清除不兼容的素材槽位：${removedKeys.join("、")}`);
-                            setProfileId(nextId);
-                            setParams(nextParams);
-                            stateRef.current.profileId = nextId;
-                            stateRef.current.params = nextParams;
-                            scheduleSave(true);
-                        }}
+                        onChange={handleModelPick}
                     />
-
                     <Popover
                         trigger="click"
                         placement="topLeft"
@@ -580,11 +653,7 @@ export function CanvasVideoCardPopover({
                                     schema={activeSchema}
                                     params={params}
                                     isCloudMode={isCloud}
-                                    onChange={(nextParams) => {
-                                        setParams(nextParams);
-                                        stateRef.current.params = nextParams;
-                                        scheduleSave(true);
-                                    }}
+                                    onChange={changeParams}
                                 />
                             </div>
                         }
@@ -595,34 +664,24 @@ export function CanvasVideoCardPopover({
                             style={{ borderColor: theme.node.stroke, color: theme.node.text }}
                         >
                             <SlidersHorizontal className="size-3 shrink-0" />
-                            <span className="truncate">{paramSummary}</span>
+                            <span className="truncate" title={paramSummary}>
+                                {paramSummary}
+                            </span>
                         </button>
                     </Popover>
-
+                </div>
+                <div className="flex items-center justify-between gap-2">
                     <button
                         type="button"
                         className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs transition hover:bg-black/5 dark:hover:bg-white/10"
                         style={{ color: theme.node.muted }}
+                        aria-expanded={showSlots}
                         onClick={() => setShowSlots((v) => !v)}
                     >
                         参考槽位
                         {showSlots ? <ChevronUp className="size-3" /> : <ChevronDown className="size-3" />}
                     </button>
-                </div>
 
-                <div className="flex shrink-0 items-center gap-1.5">
-                    {activeCandidate ? (
-                        <Tooltip title="基于当前选中候选换种子重开">
-                            <Button
-                                size="small"
-                                icon={<RefreshCw className="size-3" />}
-                                loading={dispatching}
-                                onClick={() => void handleDispatch(activeCandidate)}
-                            >
-                                重开
-                            </Button>
-                        </Tooltip>
-                    ) : null}
                     <Button
                         size="small"
                         type="primary"
@@ -635,109 +694,7 @@ export function CanvasVideoCardPopover({
                 </div>
             </div>
 
-            {/* Mini Dynamic Slots */}
-            {showSlots ? (
-                <SchemaSlotGrid
-                    compact
-                    cardId={card?.id}
-                    projectId={projectId}
-                    schema={activeSchema}
-                    slots={slots}
-                    missingSlotKeys={card.missingSlotKeys}
-                    isCloudMode={isCloud}
-                    videoMode={typeof params.videoMode === "string" ? params.videoMode : undefined}
-                    onChange={(nextSlots) => {
-                        setSlots(nextSlots);
-                        stateRef.current.slots = nextSlots;
-                        scheduleSave(true);
-                    }}
-                />
-            ) : null}
-
-            {/* Inline Candidate Switcher */}
-            {card.candidates.length ? (
-                <div
-                    className="space-y-1.5 rounded-xl border p-2"
-                    style={{ borderColor: theme.node.stroke, background: "transparent" }}
-                >
-                    <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs">
-                        <div className="flex items-center gap-1.5 overflow-x-auto">
-                            <span style={{ color: theme.node.muted }}>候选 ({visibleCandidates.length}/{card.candidates.length})</span>
-                            {visibleCandidates.slice(0, 6).map((c, idx) => {
-                                const selected = activeCandidate?.id === c.id;
-                                const adopted = card.adoptedCandidateId === c.id;
-                                return (
-                                    <button
-                                        key={c.id}
-                                        type="button"
-                                        onClick={() => setSelectedCandidateId(c.id)}
-                                        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] transition"
-                                        style={{
-                                            background: selected ? theme.toolbar.activeBg : "transparent",
-                                            color: selected ? theme.toolbar.activeText : theme.node.muted,
-                                        }}
-                                    >
-                                        {c.status === "queued" || c.status === "running" ? (
-                                            <LoaderCircle className="size-2.5 animate-spin" />
-                                        ) : adopted ? (
-                                            <CheckCircle2 className="size-2.5 text-emerald-500" />
-                                        ) : null}
-                                        <span>#{idx + 1}</span>
-                                    </button>
-                                );
-                            })}
-                        </div>
-
-                        {activeCandidate ? (
-                            <div className="flex items-center gap-1">
-                                <Button
-                                    size="small"
-                                    type={card.adoptedCandidateId === activeCandidate.id ? "primary" : "text"}
-                                    disabled={activeCandidate.status !== "completed" || activeCandidate.rejected || card.adoptedCandidateId === activeCandidate.id}
-                                    icon={<CheckCircle2 className="size-3" />}
-                                    onClick={async () => {
-                                        const updated = await adoptCandidate(projectId, card.id, activeCandidate.id);
-                                        onCandidateAdopted?.(updated, activeCandidate);
-                                        message.success("已采用定稿");
-                                    }}
-                                >
-                                    {card.adoptedCandidateId === activeCandidate.id ? "已定稿" : "采用"}
-                                </Button>
-                                <Button
-                                    size="small"
-                                    type="text"
-                                    icon={activeCandidate.rejected ? <Undo2 className="size-3" /> : <Archive className="size-3" />}
-                                    onClick={async () => {
-                                        await rejectCandidate(projectId, card.id, activeCandidate.id, !activeCandidate.rejected);
-                                    }}
-                                >
-                                    {activeCandidate.rejected ? "恢复" : "淘汰"}
-                                </Button>
-                                <Button size="small" type="text" icon={<Eye className="size-3" />} onClick={() => setFrozenCandidate(activeCandidate)}>
-                                    溯源
-                                </Button>
-                            </div>
-                        ) : null}
-                    </div>
-
-                    {activeCandidate?.status === "completed" && activeCandidate.outputRelPath ? (
-                        <video
-                            src={projectFileUrl(projectId, activeCandidate.outputRelPath)}
-                            controls
-                            className={`${expanded ? "max-h-[340px]" : "max-h-48"} aspect-video w-full rounded-lg bg-black object-contain`}
-                        />
-                    ) : activeCandidate && (activeCandidate.status === "queued" || activeCandidate.status === "running" || activeCandidate.status === "failed") ? (
-                        <GenerationProgressSurface key={activeCandidate.id} variant="inline" status={activeCandidate.status} progress={activeCandidate.progress} error={activeCandidate.error} rawLog={activeCandidate.rawLog} onRetry={() => void handleDispatch(activeCandidate)} />
-                    ) : null}
-                </div>
-            ) : null}
-
-            <FrozenRunDrawer
-                projectId={projectId}
-                candidate={frozenCandidate}
-                open={Boolean(frozenCandidate)}
-                onClose={() => setFrozenCandidate(null)}
-            />
+            {showSlots ? slotsPanel : null}
         </div>
     );
 }

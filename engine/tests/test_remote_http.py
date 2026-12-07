@@ -1,5 +1,6 @@
 import copy
 import json
+import copy
 import socket
 import sys
 import tempfile
@@ -134,6 +135,36 @@ class RemoteTests(unittest.TestCase):
         with patch.object(executors, "load_engine_config", return_value=self.cfg):
             executors.run_job(job["job_id"])
         return review_store.get_job(job["job_id"])
+
+    def test_local_1080p_adapts_only_video_vae_and_persists_receipt(self):
+        srv = self.endpoint("primary")
+        srv.video = True
+        url = self.cfg.pop("REMOTE_COMFY_PRIMARY_URL")
+        cfg = dict(self.cfg, FEATURE_LOCAL_GPU=True, LOCAL_COMFY_VIDEO_URL=url)
+        shot = compiler.compile_shot(dict(project_id="project", shot_id="s", profile="cloud_u32_1080p",
+                                          output_dir=str(self.root), prompt_zh="雨停了", upscale_2k=False,
+                                          refs=[str(self.root / "甲" / "角色_一一.png")]))
+        original = copy.deepcopy(shot["graph"])
+        staged_inputs = {asset["node_id"] for asset in shot["input_files"]}
+        with patch.object(executors, "update_job"):
+            receipt = executors._execute("local", shot, cfg, None)
+        self.assertEqual(receipt["endpoint_slot"], "local:video")
+        self.assertIs(json.loads(Path(receipt["receipt_path"]).read_text("utf8"))["tiled_vae"], True)
+        graph = srv.graphs[receipt["prompt_id"]]
+        self.assertIn("VAEDecode", [n["class_type"] for n in shot["graph"].values()])
+        for key, node in shot["graph"].items():
+            if node["class_type"] == "VAEDecode":
+                self.assertEqual(graph[key], dict(node, class_type="VAEDecodeTiled", inputs=dict(
+                    node["inputs"], tile_size=512, overlap=64, temporal_size=64, temporal_overlap=8)))
+            elif key not in staged_inputs:
+                self.assertEqual(graph[key], node)
+        self.assertEqual(shot["graph"], original)
+        with patch.object(executors, "update_job"):
+            cloud = executors._execute("cloud", shot, dict(cfg, REMOTE_COMFY_PRIMARY_URL=cfg["LOCAL_COMFY_VIDEO_URL"]), None)
+        self.assertNotIn("tiled_vae", cloud)
+        for key, node in original.items():
+            if key not in staged_inputs:
+                self.assertEqual(srv.graphs[cloud["prompt_id"]][key], node)
 
     def test_concurrent_chinese_uploads_and_route_whitelist(self):
         srv = self.endpoint("primary")
@@ -342,6 +373,9 @@ class AutodlPowerTests(unittest.TestCase):
         self.assertEqual(cfg["AUTODL_TOKEN"], "secret-jwt-token-abc")
         self.assertEqual(cfg["AUTODL_PRIMARY_INSTANCE_UUID"], "pro-1234567890abcdef")
         self.assertEqual(cfg["AUTODL_IDLE_SHUTDOWN_MINUTES"], 25)
+        self.assertEqual(cfg["AUTODL_ERROR_HOLD_MAX_MINUTES"], 60)
+        with patch.object(engine_settings, "ROOT", engine), patch.dict("os.environ", AUTODL_ERROR_HOLD_MAX_MINUTES="7"):
+            self.assertEqual(engine_settings.load_engine_config()["AUTODL_ERROR_HOLD_MAX_MINUTES"], 7)
         self.assertEqual(cfg["AUTODL_API_HOST"], "www.autodl.art")
 
         class FakeClient:
@@ -447,9 +481,11 @@ class AutodlPowerTests(unittest.TestCase):
             executors.run_job(bad_job["job_id"])
         self.assertEqual(review_store.get_job(bad_job["job_id"])["status"], "submission_uncertain")
         self.assertTrue(mgr.get_public_status(cfg)["errorHold"])
-        clock[0] += 60 * 60
+        clock[0] += 59 * 60
         self.assertFalse(mgr.check_idle_shutdown(cfg, has_active_jobs_fn=lambda: False))
-        self.assertEqual(fake_client.power_off_calls, ["pro-backup-222"])
+        clock[0] += 60
+        self.assertTrue(mgr.check_idle_shutdown(cfg, has_active_jobs_fn=lambda: False))
+        self.assertEqual(fake_client.power_off_calls, ["pro-backup-222", "pro-backup-222"])
 
     def test_cloud_http_endpoints_wake_sleep_conflict_guards(self):
         clock = [500.0]

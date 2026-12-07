@@ -4,8 +4,8 @@
   "mode": "ref2va",
   "kind": "video",
   "backend": "tela",
-  "default_target": "local:tela",
-  "enabled": false,
+  "default_target": "cloud:auto",
+  "enabled": true,
   "pro_enabled": true,
   "max_refs": 9,
   "presets": {
@@ -49,7 +49,7 @@
     "vram_budget": "auto",
     "preload_codecs": "auto"
   },
-  "order": 1,
+  "order": 40,
   "summary": "Tela W4A8 + Pika 6步甜点精调 · 480P 极速默认抽卡（纯多图参考 Ref2VA，支持 1–9 张参考图，不含首尾帧与 2K 超分）",
   "steps": 6,
   "sampler": "lcm",
@@ -193,5 +193,7 @@
     "minFrames": 39,
     "maxFrames": 362,
     "promptLanguage": "zh"
-  }
+  },
+  "target_chain": ["cloud:auto"],
+  "vram_tier": "standard"
 }

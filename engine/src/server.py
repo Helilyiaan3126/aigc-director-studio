@@ -23,7 +23,7 @@ from compiler import (
     list_profiles,
 )
 from executors import active_lanes, active_slots, enqueue_job, ensure_worker
-from compute_targets import list_compute_targets
+from compute_targets import cloud_slots, list_compute_targets, tela_available
 import workflow_manager as workflows
 from cloud_preflight import run_preflight
 from review_store import (
@@ -41,9 +41,12 @@ WEB_INDEX = ENGINE_ROOT / "web" / "index.html"
 
 
 def _visible_workflows(rows, cfg):
-    if cfg.get("STUDIO_EDITION") == "pro" and cfg.get("LOCAL_TELA_ENABLED"):
-        return rows
-    return [row for row in rows if row.get("backend") != "tela"]
+    pro = cfg.get("STUDIO_EDITION") == "pro"
+    available = bool(cloud_slots(cfg) or tela_available(cfg))
+    return [row for row in rows if row.get("backend") != "tela"
+            or (available and pro)
+            or (row.get("pro_enabled" if pro else "enabled")
+                and (available or row.get("default_target", "").startswith("cloud:")))]
 
 
 def _busy_cloud_slots(cfg):

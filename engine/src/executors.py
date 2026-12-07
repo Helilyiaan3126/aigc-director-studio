@@ -5,7 +5,7 @@ import time
 from contextlib import contextmanager
 
 from autodl_power import AUTODL_MANAGER, NoCapacity, probe_comfy_queue_busy
-from compute_targets import cloud_slots, local_url, resolve_shot_target, static_url
+from compute_targets import cloud_slots, local_gpu_enabled, local_url, resolve_target_chain, static_url
 from engine_settings import load_engine_config
 from comfy_progress import Progress
 from compiler import load_profiles
@@ -35,7 +35,7 @@ def _candidates(target, cfg, active):
     if target != "cloud:auto":
         return [target]
     parallel = cfg.get("AUTODL_CONCURRENCY_MODE") == "parallel"
-    names = cloud_slots(cfg)
+    names = cloud_slots(cfg, include_manual=False)
     managed = []
     if AUTODL_MANAGER.is_configured(cfg):
         managed = AUTODL_MANAGER.candidates(cfg, {s.split(":")[1] for s in active if s.startswith("cloud:")}, parallel)
@@ -54,12 +54,21 @@ def _lane_free(lane, snapshot, cfg):
 
 
 @contextmanager
-def _reserve(target, cfg, excluded):
+def _reserve(targets, cfg, failures):
+    targets = [targets] if isinstance(targets, str) else targets
     while True:
         snapshot = active_lanes()
-        lanes = [l for l in _candidates(target, cfg, snapshot) if l not in excluded]
-        if not lanes:
-            raise ValueError("没有可用的计算槽位")
+        for target in targets:
+            if target in failures:
+                continue
+            lanes = [lane for lane in _candidates(target, cfg, snapshot) if lane not in failures]
+            if lanes:
+                break
+        else:
+            details = "；".join(f"{lane}：{reason}" for lane, reason in failures.items())
+            hint = "；可手动切至本机显卡执行" if local_gpu_enabled(cfg) and not any(
+                lane.startswith("local:") for lane in failures) else ""
+            raise BeforeSubmission(f"没有可用的计算槽位。{details}{hint}")
         with _CHANGED:
             if snapshot != _ACTIVE_LANES:
                 continue
@@ -97,30 +106,38 @@ def _execute(job_id, shot, cfg, binding):
 
     def report(state):
         update_job(job_id, {"progress": dict(state, elapsed_sec=round(max(0, time.time() - started), 1))})
+    if "backend" not in shot or "target_chain" not in shot and not binding:
+        profiles = load_profiles(include_disabled=True, edition=cfg.get("STUDIO_EDITION", "friend"))
+        profile = profiles.get(shot.get("profile"), {})
+        shot = {**profile, **shot}
     if binding:
         slot = binding["endpoint_slot"]
-        target = slot if binding.get("is_local") else "cloud:" + slot
+        targets = [slot if binding.get("is_local") else "cloud:" + slot]
     else:
-        profile = shot
-        if "default_target" not in shot and shot.get("compute_target", "auto") == "auto":
-            profiles = load_profiles(include_disabled=True, edition=cfg.get("STUDIO_EDITION", "friend"))
-            profile = profiles.get(shot.get("profile"), shot)
-        target = resolve_shot_target(shot, profile, cfg)
-    excluded = set()
+        targets = resolve_target_chain(shot, shot, cfg)
+    failures = {}
     while True:
-        with _reserve(target, cfg, excluded) as lane:
+        with _reserve(targets, cfg, failures) as lane:
             local = lane.startswith("local:")
             slot = lane if local else lane.split(":")[1]
+            remote_tela = not local and (shot.get("backend") == "tela" or (binding or {}).get("backend") == "tela")
             managed = not local and cfg.get("AUTODL_TOKEN") and slot in dict(AUTODL_MANAGER.configured_slots(cfg))
             update_job(job_id, {"lane": lane, "compute_target": shot.get("compute_target", "auto")})
+            lane_shot = shot
+            submitted = bool(binding)
             success = False
             try:
                 if binding and binding["phase"] == "submitting":
                     raise SubmissionUncertain()
                 if managed and not binding:
                     waking = Progress(report, started)
-                    _, url = AUTODL_MANAGER.ensure_ready(cfg, slot=slot, progress_cb=lambda msg: waking.emit(
-                        "waking_gpu", 1, message=msg))
+                    try:
+                        _, url = AUTODL_MANAGER.ensure_ready(cfg, slot=slot, progress_cb=lambda msg: waking.emit(
+                            "waking_gpu", 1, message=msg))
+                    except NoCapacity:
+                        raise
+                    except (RuntimeError, TimeoutError) as exc:
+                        raise BeforeSubmission(str(exc)) from exc
                 else:
                     url = local_url(cfg, lane) if local else static_url(cfg, slot)
                 if managed:
@@ -143,22 +160,41 @@ def _execute(job_id, shot, cfg, binding):
                         _LAST_TELA_URL = url if cfg.get("TELA_EXEC_MODE", "serve") == "serve" else ""
                         return tela_runner.execute(shot, cfg, progress_cb=lambda msg: report(
                             {"stage": "rendering", "message": msg}))
-                    binding = submit(shot, cfg, lambda state: update_job(job_id, {"remote": state}),
-                                     target_slot=slot, target_url=url, is_local=local, progress_cb=report,
-                                     free_before_submit=local and previous is not None and previous != shot["profile"])
+                    def persist(state):
+                        update_job(job_id, {"remote": state})
+
+                    if remote_tela:
+                        binding = tela_runner.submit_remote(shot, cfg, persist, target_slot=slot,
+                                                            target_url=url, progress_cb=report)
+                    else:
+                        if lane == "local:video" and shot.get("local_tiled_vae"):
+                            graph = shot["graph"].copy()
+                            for node_id, node in graph.items():
+                                if node["class_type"] == "VAEDecode":
+                                    graph[node_id] = dict(node, class_type="VAEDecodeTiled", inputs=dict(
+                                        node["inputs"], tile_size=512, overlap=64, temporal_size=64, temporal_overlap=8))
+                            lane_shot = dict(shot, graph=graph, tiled_vae=True)
+                        binding = submit(lane_shot, cfg, persist, target_slot=slot, target_url=url, is_local=local,
+                                         progress_cb=report, free_before_submit=local and previous is not None
+                                         and previous != shot["profile"])
                     if local:
                         _LAST_PROFILE[lane] = shot["profile"]
                         _LAST_LOCAL_LANE = lane
-                receipt = collect(shot, cfg, binding, progress_cb=report)
+                collector = tela_runner.collect_remote if remote_tela else collect
+                submitted = True
+                receipt = collector(lane_shot, cfg, binding, progress_cb=report)
                 success = True
                 return receipt
-            except (BeforeSubmission, NoCapacity):
-                excluded.add(lane)
-                if target != "cloud:auto" or len(excluded) >= len(cloud_slots(cfg)):
+            except SubmissionUncertain:
+                submitted = True
+                raise
+            except (BeforeSubmission, NoCapacity) as exc:
+                if binding:
                     raise
+                failures[lane] = str(exc)
             finally:
                 if managed:
-                    AUTODL_MANAGER.on_job_finished(success, slot)
+                    AUTODL_MANAGER.on_job_finished(success, slot, submitted=submitted)
 
 
 def run_job(job_id):

@@ -3,12 +3,14 @@ import { App, Button, Popconfirm } from "antd";
 import { Check, Copy, LocateFixed, RotateCcw, Trash2 } from "lucide-react";
 import { useAnnotationsStore } from "../../stores/use-annotations-store";
 import type { WorkbenchAnnotation } from "../../types";
-import { buildAnnotationDispatchCommand, isAnnotationDone } from "../../utils/annotation-commands";
+import { buildAnnotationDispatchCommand, isAnnotationDone, resolveAnnotationLane, type AnnotationLane } from "../../utils/annotation-commands";
 import { copyTextToClipboard } from "../../utils/clipboard";
 
-export function AnnotationActions({ projectId, annotation, onLocate }: {
+export function AnnotationActions({ projectId, annotation, onLocate, lane, onDispatched }: {
     projectId: string;
     annotation: WorkbenchAnnotation;
+    lane?: AnnotationLane;
+    onDispatched?: () => void;
     onLocate?: () => void;
 }) {
     const { message } = App.useApp();
@@ -33,7 +35,8 @@ export function AnnotationActions({ projectId, annotation, onLocate }: {
             {onLocate && <Button size="small" icon={<LocateFixed size={12} />} onClick={onLocate}>定位</Button>}
             <Button size="small" aria-label={`复制批注 #${id} 口令`} icon={<Copy size={12} />} disabled={busy}
                 onClick={() => void perform(async () => {
-                    await copyTextToClipboard(buildAnnotationDispatchCommand([id]));
+                    await copyTextToClipboard(buildAnnotationDispatchCommand([id], { lane: resolveAnnotationLane(annotation, lane), selectedOnly: true }));
+                    onDispatched?.();
                     message.success(`已复制 #${id} 口令`);
                 })}>复制口令</Button>
             <Button size="small" aria-label={`${label} #${id}`} loading={busy}

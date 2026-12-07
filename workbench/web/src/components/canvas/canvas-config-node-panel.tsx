@@ -1,7 +1,7 @@
 import { resolveCanvasNodeRole } from "@/lib/canvas/node-role";
 import { GenerationProgressSurface } from "@/studio-ext/components/generation-progress-surface";
-import type { CSSProperties } from "react";
-import { Image as ImageIcon, LoaderCircle, MessageSquare, Music2, Play, Settings2, Square, Video } from "lucide-react";
+import type { ReactNode } from "react";
+import { Image as ImageIcon, LoaderCircle, MessageSquare, Music2, Play, Square, Video } from "lucide-react";
 import { Button, Segmented } from "antd";
 import { useTranslation } from "react-i18next";
 
@@ -18,30 +18,48 @@ import { CanvasTextSettingsPopover } from "./canvas-text-settings-popover";
 import type { CanvasGenerationMode, CanvasNodeData, CanvasNodeMetadata } from "@/types/canvas";
 
 type CanvasConfigNodePanelProps = {
+    children?: ReactNode;
+    preview?: string;
+    inspector?: boolean;
     node: CanvasNodeData;
     isRunning: boolean;
     inputSummary: { textCount: number; imageCount: number; videoCount: number; audioCount: number };
     onConfigChange: (nodeId: string, patch: Partial<CanvasNodeMetadata>) => void;
+    onClearError?: (nodeId: string) => void;
     onGenerate: (nodeId: string) => void;
     onStop: (nodeId: string) => void;
     onComposerToggle: () => void;
 };
 
-export function CanvasConfigNodePanel({ node, isRunning, inputSummary, onConfigChange, onGenerate, onStop, onComposerToggle }: CanvasConfigNodePanelProps) {
+export function CanvasConfigNodePanel({ node, isRunning, inputSummary, onConfigChange, onClearError, onGenerate, onStop, onComposerToggle, inspector, children, preview }: CanvasConfigNodePanelProps) {
     const { t } = useTranslation();
     const globalConfig = useEffectiveConfig();
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const mode = node.metadata?.generationMode || "image";
     const config = buildNodeConfig(globalConfig, node, mode);
-    const chipStyle = { background: theme.node.fill, borderColor: theme.node.stroke, color: theme.node.text };
     const hasAnyInput = Boolean(inputSummary.textCount || inputSummary.imageCount || inputSummary.videoCount || inputSummary.audioCount);
     const hasComposerContent = Boolean((node.metadata?.composerContent ?? node.metadata?.prompt ?? "").trim());
     const canGenerate = hasComposerContent || (mode === "audio" ? inputSummary.textCount > 0 : hasAnyInput);
 
+    if (!inspector) {
+        const counts = [[inputSummary.imageCount, "图"], [inputSummary.textCount, "文"], [inputSummary.videoCount, "视频"], [inputSummary.audioCount, "音频"]]
+            .filter(([count]) => count).map(([count, kind]) => `${count} ${kind}`).join(" · ");
+        const model = config.model.includes("codex") ? "Codex" : config.model;
+        return <div className="flex h-full w-full flex-col justify-between gap-2 px-5 py-3 text-sm" style={{ color: theme.node.text }}>
+            <div className="flex items-center justify-between gap-2"><strong className="truncate">{resolveCanvasNodeRole(node).label} · {model}</strong>
+                <Button size="small" shape="circle" aria-label={isRunning ? "停止" : "生成"} disabled={!isRunning && !canGenerate}
+                    icon={isRunning ? <Square size={13} /> : <Play size={13} />}
+                    onMouseDown={e => e.stopPropagation()} onClick={() => isRunning ? onStop(node.id) : onGenerate(node.id)} />
+            </div>
+            <p className="line-clamp-4 whitespace-pre-wrap leading-relaxed">{preview?.trim() || "双击或点击编排写提示词…"}</p>
+            <div className="flex items-center justify-between text-xs"><span style={{ color: theme.node.muted }}>{counts || "无连线参考"}</span>
+                <button onMouseDown={e => e.stopPropagation()} onClick={onComposerToggle}>编辑</button></div>
+        </div>;
+    }
     return (
-        <div className="flex h-full w-full cursor-move flex-col px-3 pb-3 pt-7 text-sm" style={{ color: theme.node.text }} onWheel={(event) => event.stopPropagation()}>
-            <div className="mb-2 flex items-center justify-between gap-3">
+        <div className="flex w-full flex-col p-3 text-sm" style={{ color: theme.node.text }} onWheel={(event) => event.stopPropagation()}>
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-3">
                 <div className="shrink-0 text-sm font-semibold">{resolveCanvasNodeRole(node).label}</div>
                 <div className="cursor-default" onMouseDown={(event) => event.stopPropagation()}>
                     <Segmented
@@ -91,18 +109,7 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, onConfigC
                 </div>
             </div>
 
-            <div className="mb-2 flex flex-wrap gap-1.5">
-                <InputChip label={t("canvas.configNode.prompt")} value={t("canvas.configNode.items", { count: inputSummary.textCount })} style={chipStyle} />
-                <InputChip label={t("canvas.configNode.references")} value={t("canvas.configNode.images", { count: inputSummary.imageCount })} style={chipStyle} />
-                <InputChip label={t("canvas.configNode.videoReferences")} value={t("canvas.configNode.items", { count: inputSummary.videoCount })} style={chipStyle} />
-                <InputChip label={t("canvas.configNode.audioReferences")} value={t("canvas.configNode.items", { count: inputSummary.audioCount })} style={chipStyle} />
-                <button type="button" className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border px-2 text-[11px]" style={chipStyle} onMouseDown={(event) => event.stopPropagation()} onClick={onComposerToggle}>
-                    <Settings2 className="size-3.5" />
-                    {t("canvas.configNode.compose")}
-                </button>
-            </div>
-
-            <div className="mb-2 grid min-w-0 cursor-default grid-cols-[minmax(0,1fr)_148px] items-center gap-2" onMouseDown={(event) => event.stopPropagation()}>
+            <div className="mb-2 space-y-2">
                 <ModelPicker className="canvas-compact-control h-10" config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model, engineParams: undefined })} capability={mode} includeEngineProfiles={mode === "image"} onMissingConfig={() => openConfigDialog(true)} fullWidth />
                 {mode === "video" ? (
                     <CanvasVideoSettingsPopover config={config} placement="topRight" buttonClassName="canvas-compact-control !h-10 !w-full !justify-start !rounded-lg !px-2" onConfigChange={(key, value) => onConfigChange(node.id, videoConfigPatch(key, value))} />
@@ -117,6 +124,7 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, onConfigC
                 )}
             </div>
 
+            {children}
             {(isRunning || node.metadata?.status === "loading" || node.metadata?.status === "error") && (
                 <div className="mb-2 cursor-default" onMouseDown={(event) => event.stopPropagation()}>
                     <GenerationProgressSurface
@@ -124,6 +132,8 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, onConfigC
                         status={isRunning || node.metadata?.status === "loading" ? "running" : "failed"}
                         progress={node.metadata?.progress}
                         error={node.metadata?.errorDetails}
+                        onDismiss={onClearError ? () => onClearError(node.id) : undefined}
+                        dismissLabel="清除报错"
                         onRetry={() => onGenerate(node.id)}
                     />
                 </div>
@@ -151,15 +161,6 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, onConfigC
                     )}
                 </span>
             </Button>
-        </div>
-    );
-}
-
-function InputChip({ label, value, style }: { label: string; value: string; style: CSSProperties }) {
-    return (
-        <div className="inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px]" style={style}>
-            <span>{label}</span>
-            <span className="font-medium">{value}</span>
         </div>
     );
 }

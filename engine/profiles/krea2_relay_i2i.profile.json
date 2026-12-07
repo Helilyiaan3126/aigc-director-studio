@@ -100,5 +100,6 @@
     "fps": 24,
     "promptLanguage": "en"
   },
-  "enabled": false
+  "enabled": false,
+  "pro_enabled": false
 }

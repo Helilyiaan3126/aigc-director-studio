@@ -53,15 +53,20 @@ it("selects Turbo when installed and U32 in Friend", () => {
 });
 
 it("reconciles settings and reference bindings when changing video profiles", () => {
-    const tela = makeProfile({ backend: "tela", params: [
+    const tela = makeProfile({ backend: "tela", default_target: "cloud:auto", params: [
         { key: "steps", label: "Steps", type: "number", locked: true, default: 4 },
         { key: "sampler", label: "Sampler", type: "text", locked: true, default: "pika" },
         { key: "ref_image_size", label: "Ref", type: "select", options: ["match"], default: "match" },
     ], slots: [{ key: "image1", label: "Reference", mediaType: "image", required: false, maxCount: 1 }] });
     assert.deepEqual(reconcileParamsForSchema({ upscale_2k: true, steps: 8, sampler: "euler",
         compute_target: "cloud:auto", ref_image_size: "1.6" }, tela),
-        { steps: 4, sampler: "pika", compute_target: "auto", ref_image_size: "match" });
-    assert.equal(reconcileParamsForSchema({ compute_target: "local:tela" }, tela).compute_target, "local:tela");
+        { steps: 4, sampler: "pika", compute_target: "cloud:auto", ref_image_size: "match" });
+    for (const target of ["auto", "cloud:quality", "cloud:primary", "local:tela"]) {
+        assert.equal(reconcileParamsForSchema({ compute_target: target }, tela).compute_target, target);
+    }
+    for (const target of ["local:video", "local:image"]) {
+        assert.equal(reconcileParamsForSchema({ compute_target: target }, tela).compute_target, "auto");
+    }
     assert.equal(reconcileParamsForSchema({ compute_target: "local:tela" }, makeProfile({})).compute_target, "auto");
     assert.deepEqual(reconcileSlotsForSchema({ image1: "ref.png", first_frame: "a.png", last_frame: "b.png" }, tela),
         { slots: { image1: "ref.png" }, removedKeys: ["first_frame", "last_frame"] });

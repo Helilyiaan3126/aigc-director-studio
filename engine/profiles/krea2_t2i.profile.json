@@ -116,5 +116,6 @@
       "8 步时用正向词描述期望质感，例如 matte surface、soft diffuse light。"
     ]
   },
-  "enabled": false
+  "enabled": false,
+  "pro_enabled": false
 }

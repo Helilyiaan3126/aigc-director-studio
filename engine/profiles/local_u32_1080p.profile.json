@@ -160,5 +160,6 @@
     "maxFrames": 362,
     "promptLanguage": "zh"
   },
-  "enabled": false
+  "enabled": false,
+  "pro_enabled": false
 }
