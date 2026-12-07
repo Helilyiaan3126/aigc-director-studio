@@ -522,18 +522,20 @@ if ((should_restart)); then
   echo "[patch-cloud] Gracefully restarting ComfyUI (changed_models=$changed_models changed_nodes=$changed_nodes)..."
   if [[ -x /root/start_comfyui_6006.sh && -s /root/.autodl-comfy/comfy_dir ]]; then
     echo "[patch-cloud] Switching/launching canonical ComfyUI via /root/start_comfyui_6006.sh..."
-    for pat in 'runtime_boot\.sh' 'runtime_control\.py' 'cloud_gateway_6006\.py' 'main\.py.*(--port|listen)'; do
+    for pat in 'runtime_boot\.sh' 'runtime_control\.py' 'python[^ ]* .*cloud_gateway_6006\.py' 'main\.py.*(--port|listen)'; do
       for mpid in $(pgrep -f "$pat" 2>/dev/null || true); do
+        [[ $mpid == "$$" || $mpid == "$PPID" ]] && continue
         kill -TERM "$mpid" 2>/dev/null || true
       done
     done
     for _ in {1..15}; do
-      if ! pgrep -f 'runtime_control\.py|cloud_gateway_6006\.py|main\.py.*(--port|listen)' >/dev/null 2>&1; then
+      if ! pgrep -f 'runtime_control\.py|python[^ ]* .*cloud_gateway_6006\.py|main\.py.*(--port|listen)' >/dev/null 2>&1; then
         break
       fi
       sleep 1
     done
-    for mpid in $(pgrep -f 'runtime_control\.py|cloud_gateway_6006\.py|main\.py.*(--port|listen)' 2>/dev/null || true); do
+    for mpid in $(pgrep -f 'runtime_control\.py|python[^ ]* .*cloud_gateway_6006\.py|main\.py.*(--port|listen)' 2>/dev/null || true); do
+      [[ $mpid == "$$" || $mpid == "$PPID" ]] && continue
       kill -KILL "$mpid" 2>/dev/null || true
     done
     nohup /root/start_comfyui_6006.sh >/root/autodl-tmp/comfy-6006.log 2>&1 </dev/null &
