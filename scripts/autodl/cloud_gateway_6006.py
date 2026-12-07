@@ -21,7 +21,7 @@ from email import policy
 from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
@@ -54,8 +54,12 @@ def arguments(argv=None):
 def api(url, path, body=None, timeout=5):
     req = Request(url.rstrip("/") + path, data=None if body is None else json.dumps(body).encode(),
                   headers={"Content-Type": "application/json"})
-    with urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read() or b"{}")
+    try:
+        with urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read() or b"{}")
+    except HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"HTTP {exc.code} {path}: {detail[-1500:]}" if detail else str(exc)) from exc
 
 
 def optional(url, path, body=None):
