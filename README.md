@@ -58,3 +58,4 @@
 | 朋友的 AI Agent | [docs/AGENT_DEPLOY_GUIDE.md](docs/AGENT_DEPLOY_GUIDE.md) | 机器可执行部署、MCP 接驳、微信凭据注入与无损更新 |
 | 写提示词与改画布 | [skills/h3/SKILL.md](skills/h3/SKILL.md) | 唯一外发 V4 MiniMax H3 技能（含 `director-craft.md` 等 3 张按需附页） |
 | 维护者（云端运维） | [docs/AUTODL_IMAGE_CHECKLIST.md](docs/AUTODL_IMAGE_CHECKLIST.md) | AutoDL 基础镜像 10 分钟一键固化与双实例验收单 |
+| 版本更新记录 | [CHANGELOG.md](CHANGELOG.md) | 按时间倒序记录各版本功能演进、工作流调整与修复项 |
