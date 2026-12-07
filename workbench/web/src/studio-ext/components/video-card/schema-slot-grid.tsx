@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Film, FolderOpen, Image as ImageIcon, Music, Trash2, Upload } from "lucide-react";
-import { App, Button, Empty, Input, Modal, Tag, Tooltip } from "antd";
+import { AlertTriangle, Film, HelpCircle, Image as ImageIcon, Music, Trash2, Upload } from "lucide-react";
+import { App, Button, Empty, Input, Modal, Select, Tooltip } from "antd";
 
 import { projectFileUrl } from "@/studio-ext/api";
 import { partitionCardSlots, resolveCardSlotBindings, type ResolvedCardSlot } from "@/studio-ext/schema-helpers";
@@ -70,7 +70,9 @@ export function SchemaSlotGrid({
 
     const fileInputRef = useRef<HTMLInputElement>(null);
     const [uploadTargetSlot, setUploadTargetSlot] = useState<ResolvedCardSlot | null>(null);
-    const [uploadingKey, setUploadingKey] = useState<string | null>(null);
+    const uploadSeqRef = useRef(new Map<string, number>());
+    const [pendingUploads, setPendingUploads] = useState<Record<string, number>>({});
+    const [visibleCount, setVisibleCount] = useState(60);
     const [pickerSlot, setPickerSlot] = useState<ResolvedCardSlot | null>(null);
     const [searchText, setSearchText] = useState("");
 
@@ -96,14 +98,21 @@ export function SchemaSlotGrid({
         return [];
     }, [isCloudMode, missingSlotKeys, schema, slots, videoMode]);
 
-    const bindSlot = (slotKey: string, relPath: string) => {
-        onChange({ ...slots, [slotKey]: relPath });
-        const slot = resolvedSlots.find(s => s.key === slotKey);
-        if (slot?.mediaType === "image") onSyncSlotAssetToCanvas?.(relPath, slot.label);
-    };
-
-    const currentBindings = useRef({ slots, resolvedSlots, onChange, projectId, cardId });
-    currentBindings.current = { slots, resolvedSlots, onChange, projectId, cardId };
+    const currentBindings = useRef({ slots, resolvedSlots, onChange, projectId, cardId, onSyncSlotAssetToCanvas });
+    currentBindings.current = { slots, resolvedSlots, onChange, projectId, cardId, onSyncSlotAssetToCanvas };
+    function nextSequence(key: string) {
+        const seq = (uploadSeqRef.current.get(key) ?? 0) + 1;
+        uploadSeqRef.current.set(key, seq);
+        return seq;
+    }
+    function bindSlot(key: string, path: string, syncCanvas = true) {
+        nextSequence(key);
+        const latest = currentBindings.current;
+        latest.slots = { ...latest.slots, [key]: path };
+        latest.onChange(latest.slots);
+        const slot = latest.resolvedSlots.find(s => s.key === key);
+        if (syncCanvas && slot?.mediaType === "image") latest.onSyncSlotAssetToCanvas?.(path, slot.label);
+    }
     const mounted = useRef(false);
     useEffect(() => {
         mounted.current = true;
@@ -112,9 +121,10 @@ export function SchemaSlotGrid({
     const [importing, setImporting] = useState(false);
     const bindUpstream = async (asset: UpstreamImageAsset, key: string) => {
         if (asset.relPath) {
-            onChange({ ...slots, [key]: asset.relPath });
+            bindSlot(key, asset.relPath, false);
             return;
         }
+        const sequence = nextSequence(key);
         setImporting(true);
         try {
             const response = await fetch(asset.url);
@@ -125,8 +135,8 @@ export function SchemaSlotGrid({
             onUpstreamImported?.(asset.nodeId, imported.relPath);
             const latest = currentBindings.current;
             if (mounted.current && latest.cardId === cardId && latest.projectId === projectId &&
-                latest.resolvedSlots.some(s => s.key === key && s.mediaType === "image") && latest.slots[key] === slots[key]) {
-                latest.onChange({ ...latest.slots, [key]: imported.relPath });
+                latest.resolvedSlots.some(s => s.key === key && s.mediaType === "image") && latest.slots[key] === slots[key] && uploadSeqRef.current.get(key) === sequence) {
+                bindSlot(key, imported.relPath, false);
             }
         } catch (error) {
             message.error(error instanceof Error ? error.message : "绑定画布参考失败");
@@ -135,8 +145,10 @@ export function SchemaSlotGrid({
         }
     };
     const clearSlot = (slotKey: string) => {
-        const next = { ...slots };
+        nextSequence(slotKey);
+        const next = { ...currentBindings.current.slots };
         delete next[slotKey];
+        currentBindings.current.slots = next;
         onChange(next);
     };
 
@@ -151,16 +163,33 @@ export function SchemaSlotGrid({
     const handleFileChange = async (file?: File) => {
         if (!file || !uploadTargetSlot || !projectId) return;
         const targetKey = uploadTargetSlot.key;
-        setUploadingKey(targetKey);
+        const seq = nextSequence(targetKey);
+        const originalPath = currentBindings.current.slots[targetKey];
+        setUploadTargetSlot(null);
+        setPendingUploads(prev => ({ ...prev, [targetKey]: seq }));
+        function stillCurrent() {
+            const latest = currentBindings.current;
+            return mounted.current && latest.projectId === projectId && latest.cardId === cardId
+                && uploadSeqRef.current.get(targetKey) === seq && latest.slots[targetKey] === originalPath
+                && latest.resolvedSlots.some(slot => slot.key === targetKey && slot.mediaType === uploadTargetSlot?.mediaType);
+        }
         try {
             const asset = await uploadAsset(projectId, "assets", file.name, file);
-            bindSlot(targetKey, asset.relPath);
+            if (!stillCurrent()) return;
+            const latest = currentBindings.current;
+            latest.slots = { ...latest.slots, [targetKey]: asset.relPath };
+            latest.onChange(latest.slots);
+            if (uploadTargetSlot.mediaType === "image") latest.onSyncSlotAssetToCanvas?.(asset.relPath, uploadTargetSlot.label);
             message.success(`已上传并绑定：${asset.name}`);
         } catch (err) {
-            message.error(err instanceof Error ? err.message : "上传失败");
+            if (stillCurrent()) message.error(err instanceof Error ? err.message : "上传失败");
         } finally {
-            setUploadingKey(null);
-            setUploadTargetSlot(null);
+            if (mounted.current) setPendingUploads(prev => {
+                if (prev[targetKey] !== seq) return prev;
+                const next = { ...prev };
+                delete next[targetKey];
+                return next;
+            });
         }
     };
 
@@ -192,14 +221,9 @@ export function SchemaSlotGrid({
 
     const { guideSlots, refSlots } = partitionCardSlots(resolvedSlots);
     const gridClassFor = (count: number) =>
-        compact
-            ? "grid grid-cols-2 gap-2"
-            : count === 1
-              ? "grid grid-cols-1 gap-3"
-              : "grid grid-cols-1 gap-3 sm:grid-cols-2";
+        count === 1 ? "grid grid-cols-1 gap-2" : "grid grid-cols-1 gap-2 @[500px]:grid-cols-2";
 
     const renderSlotCard = (slot: ResolvedCardSlot) => {
-        const isGuideSlot = slot.key === "first_frame" || slot.key === "last_frame";
         return (
             <div
                 key={slot.key}
@@ -213,119 +237,53 @@ export function SchemaSlotGrid({
                         ? projectFileUrl(projectId, slot.boundRelPath)
                         : ""
                 }
-                className={`flex flex-col justify-between rounded-lg border p-2.5 transition-colors ${
-                    slot.missingOnDisk
-                        ? "border-red-400 bg-red-50/40 dark:border-red-800 dark:bg-red-950/20"
-                        : isGuideSlot && guideSlots.length > 0
-                          ? "border-cyan-200 bg-cyan-50/35 dark:border-cyan-900/70 dark:bg-cyan-950/20"
-                          : "border-stone-200 bg-stone-50/50 dark:border-stone-800 dark:bg-stone-900/40"
-                }`}
+                className={`flex min-w-0 items-center gap-1 rounded-md border pr-1 ${slot.boundRelPath ? "border-solid" : "border-dashed"} ${slot.missingOnDisk ? "border-red-400/80" : "border-border"}`}
             >
-                <div className="mb-2 flex items-center justify-between gap-1.5">
-                    <div className="flex min-w-0 items-center gap-1.5">
-                        <SlotMediaIcon mediaType={slot.mediaType} />
-                        <span className="truncate text-xs font-medium">{slot.label}</span>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1">
-                        {isGuideSlot && guideSlots.length > 0 ? (
-                            <Tag className="!m-0 !px-1.5 !text-[10px]" color="cyan">
-                                首尾帧锚定
-                            </Tag>
-                        ) : null}
-                        <Tag className="!m-0 !px-1.5 !text-[10px]" color="default">
-                            {MEDIA_LABEL[slot.mediaType]}
-                        </Tag>
-                        <Tag className="!m-0 !px-1.5 !text-[10px]" color={slot.required ? "orange" : "default"}>
-                            {slot.required ? "必填" : "可选"}
-                        </Tag>
-                        {slot.missingOnDisk ? (
-                            <Tag className="!m-0 !px-1.5 !text-[10px]" color="error" icon={<AlertTriangle className="inline size-2.5 mr-0.5" />}>
-                                上游缺失
-                            </Tag>
-                        ) : null}
-                    </div>
-                </div>
-
-                {slot.boundRelPath ? (
-                    <div className="mb-2 flex items-center gap-2 rounded-md border border-stone-200 bg-background/80 p-1.5 dark:border-stone-800">
-                        <SlotPreviewThumb projectId={projectId} relPath={slot.boundRelPath} mediaType={slot.mediaType} missing={slot.missingOnDisk} compact={compact} />
-                        <div className="min-w-0 flex-1">
-                            <Tooltip title={slot.boundRelPath}>
-                                <div className="truncate text-xs font-medium">{slot.boundRelPath.split("/").pop()}</div>
-                            </Tooltip>
-                            <div className="truncate text-[10px] text-stone-500 dark:text-stone-400">{slot.boundRelPath}</div>
-                        </div>
-                    </div>
-                ) : (
-                    <div
-                        className={`mb-2 flex items-center justify-center rounded-md border border-dashed border-stone-300 px-2 text-center text-xs text-stone-400 dark:border-stone-700 ${
-                            compact ? "h-11" : "h-16"
-                        }`}
-                    >
-                        {slot.description || `未绑定${MEDIA_LABEL[slot.mediaType]}`}
-                    </div>
-                )}
-
-                <div className="flex flex-wrap items-center gap-1.5">
-                    <Button
-                        size="small"
-                        icon={<FolderOpen className="size-3" />}
-                        onClick={() => {
-                            setSearchText("");
-                            setPickerSlot(slot);
-                            if (projectId) void loadAssets(projectId);
-                        }}
-                    >
-                        从项目选
-                    </Button>
-                    <Button
-                        size="small"
-                        icon={<Upload className="size-3" />}
-                        loading={uploadingKey === slot.key}
-                        onClick={() => triggerUpload(slot)}
-                    >
-                        上传到项目
-                    </Button>
-                    {slot.boundRelPath ? (
-                        <Button size="small" type="text" danger icon={<Trash2 className="size-3" />} onClick={() => clearSlot(slot.key)}>
-                            清空
-                        </Button>
-                    ) : null}
+                <button type="button" aria-label={`从项目选：${slot.label}`}
+                    className="flex min-w-0 flex-1 items-center gap-2 self-stretch p-2 text-left hover:bg-muted"
+                    onClick={() => { setVisibleCount(60); setSearchText(""); setPickerSlot(slot); void loadAssets(projectId); }}>
+                    {slot.boundRelPath ? <SlotPreviewThumb projectId={projectId} relPath={slot.boundRelPath} mediaType={slot.mediaType} missing={slot.missingOnDisk} compact={compact} /> : <SlotMediaIcon mediaType={slot.mediaType} />}
+                    <span className="min-w-0 text-xs">
+                        <span className="font-medium">{slot.label}{slot.required && <span className="text-red-500"> *</span>}</span>
+                        {slot.missingOnDisk && <span className="ml-1 text-red-500">缺失</span>}
+                        {slot.boundRelPath ? <Tooltip title={slot.boundRelPath}><span className="block truncate text-muted-foreground">{slot.boundRelPath.split("/").pop()}</span></Tooltip>
+                            : <span className="block text-muted-foreground">从项目选</span>}
+                    </span>
+                </button>
+                <div className="flex shrink-0 items-center">
+                    <Tooltip title="上传替换"><Button type="text" size="small" aria-label={`上传替换：${slot.label}`} icon={<Upload className="size-3.5" />} loading={Boolean(pendingUploads[slot.key])} onClick={() => triggerUpload(slot)} /></Tooltip>
+                    {slot.boundRelPath && <Tooltip title="清空"><Button type="text" size="small" aria-label={`清空：${slot.label}`} icon={<Trash2 className="size-3.5" />} onClick={() => clearSlot(slot.key)} /></Tooltip>}
                 </div>
             </div>
         );
     };
 
     return (
-        <div className="space-y-3">
+        <div className="@container space-y-3">
             {upstreamImageAssets.length > 0 && <div className="space-y-1 text-xs">
                 <strong>画布已连入参考（{upstreamImageAssets.length}）</strong>
-                <div className="flex flex-wrap gap-1">{upstreamImageAssets.map(asset =>
-                    <label key={asset.nodeId} className="inline-flex max-w-full items-center gap-1 rounded border px-2 py-1">
-                        <img className="size-5 rounded object-cover" src={asset.url} alt="" /><span className="max-w-24 truncate">{asset.title}</span>
-                        <select value="" disabled={importing} aria-label={`将${asset.title}绑定到槽位`} onChange={e => void bindUpstream(asset, e.target.value)}>
-                            <option value="" disabled>绑定到…</option>
-                            {resolvedSlots.filter(s => s.mediaType === "image").map(s => <option key={s.key} value={s.key}>{s.label}</option>)}
-                        </select>
-                    </label>)}</div>
+                {upstreamImageAssets.map(asset => (
+                    <div key={asset.nodeId} className="flex items-center gap-2">
+                        <img className="size-6 rounded object-cover" src={asset.url} alt="" />
+                        <span className="min-w-0 flex-1 truncate">{asset.title}</span>
+                        <Select size="small" placeholder="绑定到…" value={null} disabled={importing}
+                            aria-label={`将${asset.title}绑定到槽位`} onChange={(key: string) => void bindUpstream(asset, key)}
+                            options={resolvedSlots.filter(s => s.mediaType === "image").map(s => ({ value: s.key, label: s.label }))} />
+                    </div>
+                ))}
             </div>}
-            {guideSlots.length > 0 ? (
-                <div className="space-y-1.5 rounded-xl border border-cyan-200/80 bg-cyan-50/20 p-2.5 dark:border-cyan-900/50 dark:bg-cyan-950/10">
-                    <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] font-medium text-cyan-800 dark:text-cyan-300">
-                        <span>首尾帧锚定（可选 · 锁构图与画风，不占 &lt;Picture N&gt; 编号，留空退化为纯多参）</span>
-                    </div>
-                    <div className={gridClassFor(guideSlots.length)}>{guideSlots.map(renderSlotCard)}</div>
+            {guideSlots.length > 0 && <section className="space-y-1.5 border-t pt-2">
+                <div className="flex items-center gap-1 text-xs font-medium">首尾帧锚定（可选）
+                    <Tooltip title="锁构图与画风，不占 Picture 编号，留空使用纯多参。"><button type="button" aria-label="首尾帧规则"><HelpCircle className="size-3" /></button></Tooltip>
                 </div>
-            ) : null}
-
-            <div className="space-y-1.5">
-                {guideSlots.length > 0 ? (
-                    <div className="text-[11px] font-medium text-stone-600 dark:text-stone-400">
-                        多图参考槽位（&lt;Picture 1..N&gt; · 锁角色脸与设定）
-                    </div>
-                ) : null}
+                <div className={gridClassFor(guideSlots.length)}>{guideSlots.map(renderSlotCard)}</div>
+            </section>}
+            {refSlots.length > 0 && <section className="space-y-1.5 border-t pt-2">
+                {(guideSlots.length > 0 || refSlots.every(slot => slot.key.startsWith("ref_") && slot.mediaType === "image")) && <div className="flex items-center gap-1 text-xs font-medium">参考图（Picture 1..N）
+                    <Tooltip title="参考图按顺序编号，用于固定角色外观与设定。"><button type="button" aria-label="参考图规则"><HelpCircle className="size-3" /></button></Tooltip>
+                </div>}
                 <div className={gridClassFor(refSlots.length)}>{refSlots.map(renderSlotCard)}</div>
-            </div>
+            </section>}
 
             <input
                 ref={fileInputRef}
@@ -351,11 +309,11 @@ export function SchemaSlotGrid({
                         placeholder="按文件名或相对路径筛选"
                         allowClear
                         value={searchText}
-                        onChange={(e) => setSearchText(e.target.value)}
+                        onChange={(e) => { setSearchText(e.target.value); setVisibleCount(60); }}
                     />
                     {filteredPickerAssets.length ? (
                         <div className="thin-scrollbar grid max-h-[55vh] grid-cols-2 gap-2.5 overflow-y-auto sm:grid-cols-3">
-                            {filteredPickerAssets.map((asset) => (
+                            {filteredPickerAssets.slice(0, visibleCount).map((asset) => (
                                 <AssetPickCard
                                     key={asset.relPath}
                                     projectId={projectId}
@@ -368,6 +326,7 @@ export function SchemaSlotGrid({
                                     }}
                                 />
                             ))}
+                            {filteredPickerAssets.length > visibleCount && <Button className="col-span-full" onClick={() => setVisibleCount(n => n + 60)}>显示更多</Button>}
                         </div>
                     ) : (
                         <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无匹配的该类型项目素材，可直接上传到项目" />
@@ -400,20 +359,20 @@ function SlotPreviewThumb({
     const sizeCls = compact ? "size-9" : "size-12";
     if (missing) {
         return (
-            <div className={`flex ${sizeCls} shrink-0 items-center justify-center rounded border border-red-300 bg-red-50 text-red-500 dark:border-red-800 dark:bg-red-950/30`}>
+            <div className={`flex ${sizeCls} shrink-0 items-center justify-center rounded bg-red-50 text-red-500 dark:border-red-800 dark:bg-red-950/30`}>
                 <AlertTriangle className="size-4" />
             </div>
         );
     }
     const url = projectFileUrl(projectId, relPath);
     if (mediaType === "image") {
-        return <img src={url} alt={relPath} className={`${sizeCls} shrink-0 rounded object-cover`} />;
+        return <img loading="lazy" decoding="async" src={url} alt={relPath} className={`${sizeCls} shrink-0 rounded object-cover`} />;
     }
     if (mediaType === "video") {
-        return <video src={url} muted className={`${sizeCls} shrink-0 rounded bg-black object-cover`} />;
+        return <video preload="metadata" src={url} muted className={`${sizeCls} shrink-0 rounded bg-black object-cover`} />;
     }
     return (
-        <div className={`flex ${sizeCls} shrink-0 items-center justify-center rounded border border-stone-200 dark:border-stone-700`}>
+        <div className={`flex ${sizeCls} shrink-0 items-center justify-center rounded bg-muted`}>
             <Music className="size-4 text-stone-500" />
         </div>
     );
@@ -443,9 +402,9 @@ function AssetPickCard({
         >
             <div className="flex h-28 w-full items-center justify-center overflow-hidden bg-stone-100 dark:bg-stone-900">
                 {asset.kind === "image" ? (
-                    <img src={url} alt={asset.name} className="size-full object-cover transition group-hover:scale-105" />
+                    <img loading="lazy" decoding="async" src={url} alt={asset.name} className="size-full object-cover transition group-hover:scale-105" />
                 ) : asset.kind === "video" ? (
-                    <video src={url} muted className="size-full bg-black object-cover" />
+                    <video preload="metadata" src={url} muted className="size-full bg-black object-cover" />
                 ) : (
                     <Music className="size-7 text-stone-400" />
                 )}

@@ -1,12 +1,12 @@
-import { useMemo } from "react";
+import { useId, useMemo } from "react";
 import { useStudioStore } from "@/studio-ext/stores/use-studio-store";
 import { targetOptions, targetStatus } from "@/studio-ext/workflows-helpers";
 import { Lock } from "lucide-react";
-import { Input, InputNumber, Select, Switch, Tag } from "antd";
+import { Input, InputNumber, Select, Switch, Tooltip } from "antd";
 
 import { VideoSettingsPanel } from "@/components/video-settings-panel";
 import { canvasThemes } from "@/lib/canvas-theme";
-import { isTelaProfile, snapH3Frames } from "@/studio-ext/schema-helpers";
+import { computeTargetForSchema, isTelaProfile, snapH3Frames } from "@/studio-ext/schema-helpers";
 import type { ProfileParamSchema, ProfileSchema } from "@/studio-ext/types";
 import { useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -26,9 +26,11 @@ export function SchemaParamControls({
     onChange,
     compact = false,
 }: SchemaParamControlsProps) {
+    const targetLabel = useId();
     const edition = useStudioStore(s => s.edition);
     const targets = useStudioStore(s => s.computeTargets);
-    const showTargets = edition === "pro" || targets.some(t => t.configured && t.kind === "local");
+    const showTargets = edition === "pro" || targets.some(t => t.configured && t.kind === "local")
+        || targets.filter(t => t.configured && t.kind === "cloud").length > 1;
     const refreshTargets = useStudioStore(s => s.refreshTargets);
     const theme = canvasThemes[useThemeStore((s) => s.theme)];
     const effectiveConfig = useEffectiveConfig();
@@ -67,52 +69,51 @@ export function SchemaParamControls({
     };
 
     return (
-        <div className="space-y-3" onMouseDown={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
+        <div className="@container space-y-3" onMouseDown={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
 
             {schema ? (
                 <>
-                    {showTargets && schema.id !== "codex_builtin_image" && <label className="grid gap-1 text-xs">执行显卡
-                        <Select onOpenChange={open => { if (open) void refreshTargets().catch(() => {}); }}
-                            value={isTelaProfile(schema) && params.compute_target !== "local:tela" ? "auto" : String(params.compute_target ?? "auto")}
-                            onChange={value => setParam("compute_target", value)}
-                            options={targetOptions(schema.kind, targets, isTelaProfile(schema) ? "tela" : undefined).map(o => {
-                                const status = targetStatus(targets.find(t => t.id === o.value));
-                                return { ...o, label: o.value.endsWith("auto") ? o.label : <span><span style={{color:status === "在线" ? "green" : status === "忙碌" ? "orange" : "gray"}}>●</span> {o.label} · {status}</span> };
-                            })}/>
-                    </label>}
-                    {schema.params.length ? (
-                        <div className={compact ? "grid grid-cols-2 gap-2" : "grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3"}>
-                            {schema.params.map((param) => (
-                                <ParamField
-                                    key={param.key}
-                                    param={param}
-                                    value={params[param.key] ?? param.default}
-                                    compact={compact}
-                                    onChange={(val) => setParam(param.key, val)}
-                                />
-                            ))}
-                        </div>
-                    ) : null}
+                    <div className="grid grid-cols-1 gap-3 @[420px]:grid-cols-2 @[640px]:grid-cols-3">
+                        {showTargets && schema.id !== "codex_builtin_image" && (
+                            <div className="flex min-w-0 flex-col gap-1">
+                                <span id={targetLabel} className="text-xs font-medium text-stone-700 dark:text-stone-300">执行显卡</span>
+                                <Select aria-labelledby={targetLabel} size={compact ? "small" : "middle"} onOpenChange={open => { if (open) void refreshTargets().catch(() => {}); }}
+                                    value={computeTargetForSchema(String(params.compute_target ?? "auto"), schema)}
+                                    onChange={value => setParam("compute_target", value)}
+                                    options={targetOptions(schema.kind, targets, isTelaProfile(schema) ? "tela" : undefined).map(o => {
+                                        const status = targetStatus(targets.find(t => t.id === o.value));
+                                        return { ...o, label: o.value.endsWith("auto") ? o.label : <span><span className={status === "在线" ? "text-emerald-500" : status === "忙碌" ? "text-amber-500" : "text-stone-400"}>●</span> {o.label} · {status}</span> };
+                                    })}/>
+                            </div>
+                        )}
+                        {schema.params.map((param) => (
+                            <ParamField
+                                key={param.key}
+                                param={param}
+                                value={params[param.key] ?? param.default}
+                                compact={compact}
+                                onChange={(val) => setParam(param.key, val)}
+                            />
+                        ))}
+                    </div>
 
                     {frameSnapInfo ? (
-                        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-stone-200 bg-stone-50/70 px-3 py-1.5 text-xs dark:border-stone-800 dark:bg-stone-900/50">
+                        <div className="flex flex-wrap gap-1 text-[11px] tabular-nums text-muted-foreground">
                             <span className="text-stone-500 dark:text-stone-400">H3 帧对齐 (17k+5)：</span>
-                            <Tag className="!m-0" color="processing">
+                            <span>
                                 {frameSnapInfo.targetSec}s → {frameSnapInfo.frames} 帧 ({frameSnapInfo.actualSec}s @ {frameSnapInfo.fps}fps)
-                            </Tag>
+                            </span>
                         </div>
                     ) : null}
                 </>
             ) : isCloudMode ? (
-                <div className="rounded-lg border border-stone-200 p-3 dark:border-stone-800">
-                    <VideoSettingsPanel
-                        config={cloudPanelConfig}
-                        theme={theme}
-                        showTitle={false}
-                        className="space-y-3"
-                        onConfigChange={(key, value) => setParam(key, value)}
-                    />
-                </div>
+                <VideoSettingsPanel
+                    config={cloudPanelConfig}
+                    theme={theme}
+                    showTitle={false}
+                    className="space-y-3"
+                    onConfigChange={(key, value) => setParam(key, value)}
+                />
             ) : (
                 <div className="text-xs text-stone-500 dark:text-stone-400">未匹配到工作流参数 Schema（引擎离线或自定义模型）</div>
             )}
@@ -131,23 +132,22 @@ function ParamField({
     compact: boolean;
     onChange: (value: unknown) => void;
 }) {
+    const labelId = useId();
     const locked = Boolean(param.locked);
     const size = compact ? "small" : "middle";
 
     return (
         <div className="flex min-w-0 flex-col gap-1">
-            <div className="flex items-center justify-between gap-1.5">
-                <span className="truncate text-xs font-medium text-stone-700 dark:text-stone-300">{param.label}</span>
+            <div className="flex items-center gap-1.5">
+                <span id={labelId} className="truncate text-xs font-medium text-stone-700 dark:text-stone-300">{param.label}</span>
                 {locked ? (
-                    <Tag className="!m-0 !inline-flex !items-center !gap-0.5 !px-1.5 !text-[10px]" color="default">
-                        <Lock className="size-2.5" />
-                        锁定
-                    </Tag>
+                    <Tooltip title="该参数由工作流锁定"><span aria-label="已锁定"><Lock className="size-3 text-muted-foreground" /></span></Tooltip>
                 ) : null}
             </div>
 
             {param.type === "select" ? (
                 <Select
+                    aria-labelledby={labelId}
                     size={size}
                     disabled={locked}
                     value={value as string | number | undefined}
@@ -157,6 +157,7 @@ function ParamField({
                 />
             ) : param.type === "number" ? (
                 <InputNumber
+                    aria-labelledby={labelId}
                     size={size}
                     className="!w-full"
                     disabled={locked}
@@ -168,10 +169,11 @@ function ParamField({
                 />
             ) : param.type === "boolean" ? (
                 <div className="flex h-7 items-center">
-                    <Switch size={compact ? "small" : "default"} disabled={locked} checked={Boolean(value)} onChange={(v) => onChange(v)} />
+                    <Switch aria-labelledby={labelId} size={compact ? "small" : "default"} disabled={locked} checked={Boolean(value)} onChange={(v) => onChange(v)} />
                 </div>
             ) : (
                 <Input
+                    aria-labelledby={labelId}
                     size={size}
                     disabled={locked}
                     value={String(value ?? "")}

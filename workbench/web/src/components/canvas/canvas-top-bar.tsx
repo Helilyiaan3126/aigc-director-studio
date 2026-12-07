@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Bot, Clapperboard, Download, Home, Images, Menu, PanelLeftClose, PanelLeftOpen, Plus, Redo2, Trash2, Undo2, Upload } from "lucide-react";
+import { ArrowLeft, Bot, Clapperboard, Download, Home, Images, Menu, PanelLeftClose, PanelLeftOpen, Plus, Redo2, Trash2, Undo2, Upload } from "lucide-react";
 import { Dropdown, Modal, Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
@@ -26,6 +26,7 @@ export function CanvasTopBar({
     onProjects,
     onCreateProject,
     onDeleteProject,
+    onClearCanvas,
     onExportProject,
     onImportImage,
     onOpenPlugins,
@@ -47,6 +48,7 @@ export function CanvasTopBar({
     onHome: () => void;
     onProjects: () => void;
     onCreateProject: () => void;
+    onClearCanvas?: () => void;
     onDeleteProject: () => void;
     onExportProject: () => void;
     onImportImage: () => void;
@@ -77,8 +79,21 @@ export function CanvasTopBar({
 
     return (
         <>
-            <div className="pointer-events-none absolute left-0 right-0 top-0 z-50 flex h-16 items-center justify-between gap-3 pl-2 pr-4">
+            <div className="pointer-events-none absolute left-0 right-0 top-0 z-50 flex h-16 items-center justify-between gap-3 pl-3 pr-4">
                 <div className="pointer-events-auto flex min-w-0 flex-1 items-center gap-1.5">
+                    <Tooltip title="返回上一级（画布列表与主菜单）">
+                        <button
+                            type="button"
+                            onClick={onProjects}
+                            aria-label="返回上一级"
+                            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full px-2 text-xs font-medium transition hover:bg-black/5 dark:hover:bg-white/10"
+                            style={{ color: theme.node.text }}
+                        >
+                            <ArrowLeft className="size-3.5 shrink-0" />
+                            <span>返回</span>
+                        </button>
+                    </Tooltip>
+                    <span className="mx-0.5 h-4 w-px shrink-0 opacity-60" style={{ background: theme.toolbar.border }} />
                     <Tooltip title={sidePanelOpen ? t("canvas.collapsePanel") : t("canvas.expandPanel")}>
                         <button
                             type="button"
@@ -98,7 +113,6 @@ export function CanvasTopBar({
                                 { key: "projects", icon: <Images className="size-4" />, label: t("canvas.projects"), onClick: onProjects },
                                 { type: "divider" },
                                 { key: "new", icon: <Plus className="size-4" />, label: t("canvas.create"), onClick: onCreateProject },
-                                { key: "delete", danger: true, icon: <Trash2 className="size-4" />, label: t("canvas.deleteCurrent"), onClick: onDeleteProject },
                                 { type: "divider" },
                                 { key: "import", icon: <Upload className="size-4" />, label: t("canvas.importAsset"), onClick: onImportImage },
                                 { key: "export", icon: <Download className="size-4" />, label: t("canvas.exportCurrent"), onClick: onExportProject },
@@ -107,6 +121,9 @@ export function CanvasTopBar({
                                 { key: "redo", disabled: !canRedo, icon: <Redo2 className="size-4" />, label: <MenuLabel text={t("canvas.redo")} shortcut="⌘ ⇧ Z / ⌘ Y" />, onClick: onRedo },
                                 { type: "divider" },
                                 { key: "local-agent", icon: <Bot className="size-4" />, label: agentOpen ? "关闭内置聊天侧栏" : "打开内置聊天侧栏", onClick: onToggleAgent },
+                                { type: "divider" },
+                                ...(onClearCanvas ? [{ key: "clear", danger: true, icon: <Trash2 className="size-4" />, label: "清空画布", onClick: onClearCanvas }] : []),
+                                { key: "delete", danger: true, icon: <Trash2 className="size-4" />, label: t("canvas.deleteCurrent"), onClick: onDeleteProject },
                             ],
                         }}
                     >
@@ -123,6 +140,7 @@ export function CanvasTopBar({
                     <div ref={titleRef} className="flex min-w-0 flex-1 items-center gap-2">
                         {isTitleEditing ? (
                             <input
+                                aria-label="画布名称"
                                 autoFocus
                                 value={titleDraft}
                                 onChange={(event) => onTitleDraftChange(event.target.value)}
@@ -131,13 +149,14 @@ export function CanvasTopBar({
                                     if (event.key === "Enter") onFinishTitleEditing();
                                     if (event.key === "Escape") onCancelTitleEditing();
                                 }}
-                                className="min-w-0 w-full max-w-[280px] bg-transparent p-0 text-left text-base font-semibold tracking-tight outline-none"
+                                className="min-w-0 w-full max-w-[280px] bg-transparent p-0 text-left text-base font-semibold tracking-tight outline-none focus-visible:ring-2"
                                 style={{ color: theme.node.text }}
                             />
                         ) : (
                             <button
                                 type="button"
                                 className="block min-w-0 max-w-full truncate border-b border-dashed border-transparent text-left text-base font-semibold tracking-tight transition hover:border-current"
+                                onClick={(event) => { if (event.detail === 0) onStartTitleEditing(); }}
                                 onDoubleClick={onStartTitleEditing}
                                 title={`${title} · ${t("canvas.renameHint")}`}
                             >

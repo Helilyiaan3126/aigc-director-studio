@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AlertCircle, Check, Copy, LoaderCircle, RotateCcw } from "lucide-react";
+import { AlertCircle, Check, Copy, LoaderCircle, RotateCcw, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { progressDetailParts, progressPercent } from "../job-progress";
 import type { JobProgress } from "../types";
@@ -13,12 +13,14 @@ type Props = {
     rawLog?: string;
     fallbackLabel?: string;
     variant?: "card" | "inline";
+    onDismiss?: () => void;
+    dismissLabel?: string;
     onRetry?: () => void;
     onViewLog?: () => void;
     className?: string;
 };
 
-export function GenerationProgressSurface({ status, progress, error, rawLog, fallbackLabel, variant = "card", onRetry, onViewLog, className }: Props) {
+export function GenerationProgressSurface({ status, progress, error, rawLog, fallbackLabel, variant = "card", onRetry, onViewLog, onDismiss, dismissLabel = "清除报错", className }: Props) {
     const [tick, setTick] = useState(0);
     const [copied, setCopied] = useState(false);
     const elapsed = progress?.elapsedSec;
@@ -97,6 +99,13 @@ export function GenerationProgressSurface({ status, progress, error, rawLog, fal
                         {copied ? <Check className="size-3" /> : <Copy className="size-3" />}
                         <span>{copied ? "已复制" : "复制报错"}</span>
                     </button>
+                    {onDismiss && (
+                        <button type="button" className="inline-flex h-6 items-center gap-1 rounded-md border border-current px-2 text-[11px]"
+                            onPointerDown={(event) => event.stopPropagation()}
+                            onClick={(event) => { event.stopPropagation(); onDismiss(); }}>
+                            <X className="size-3" />{dismissLabel}
+                        </button>
+                    )}
                     <details className="w-full min-w-0">
                         <summary className="cursor-pointer text-[11px] font-medium opacity-80 hover:opacity-100">展开报错详情</summary>
                         <pre className="mt-1 max-h-36 overflow-auto whitespace-pre-wrap break-all rounded-md bg-black/5 p-2 font-mono text-[11px] dark:bg-black/30">

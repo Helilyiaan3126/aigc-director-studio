@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { resolveCanvasNodeRole, getNodeRoleColor, findShotOutput, findSlotImage } from "../../src/lib/canvas/node-role.ts";
+import { resolveCanvasNodeRole, getNodeRoleColor, getNodeAccentColor, findShotOutput, findSlotImage } from "../../src/lib/canvas/node-role.ts";
 import { canvasThemes } from "../../src/lib/canvas-theme.ts";
 
 it("resolves generator mode labels and the legacy default", () => {
@@ -41,6 +41,14 @@ it("preserves group and plugin identities across themes", () => {
     for (const theme of Object.values(canvasThemes)) {
         assert.equal(getNodeRoleColor("plugin", theme), theme.role.asset);
         assert.equal(getNodeRoleColor("shot", theme), theme.role.shot);
+        assert.equal(getNodeAccentColor({ type: "image" }, theme), theme.role.image);
+        assert.equal(getNodeAccentColor({ type: "video", metadata: { content: "clip.mp4" } }, theme), theme.role.video);
+        assert.equal(getNodeAccentColor({ type: "video", metadata: { studioCardId: "c1" } }, theme), theme.role.shot);
+        assert.equal(getNodeAccentColor({ type: "text" }, theme), theme.role.text);
+        assert.equal(getNodeAccentColor({ type: "audio" }, theme), theme.role.audio);
+        assert.equal(getNodeAccentColor({ type: "config", metadata: { generationMode: "image" } }, theme), theme.role.generator);
+        assert.equal(getNodeAccentColor({ type: "group" }, theme), theme.role.group);
+        assert.equal(getNodeAccentColor({ type: "panorama:viewer" }, theme), theme.role.plugin);
     }
 });
 

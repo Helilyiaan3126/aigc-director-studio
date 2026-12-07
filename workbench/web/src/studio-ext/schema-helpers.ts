@@ -44,6 +44,13 @@ export function isTelaProfile(schema?: Pick<ProfileSchema, "backend" | "default_
     return schema?.backend === "tela" || schema?.default_target === "local:tela";
 }
 
+export function computeTargetForSchema(target: string, schema: ProfileSchema) {
+    if (isTelaProfile(schema)) {
+        return target === "auto" || target === "local:tela" || target.startsWith("cloud:") ? target : "auto";
+    }
+    return target === "local:tela" ? "auto" : target;
+}
+
 export function reconcileParamsForSchema(prevParams: Record<string, unknown>, nextSchema?: ProfileSchema | null) {
     if (!nextSchema) return { ...prevParams };
     const params = defaultParamsForSchema(nextSchema);
@@ -69,8 +76,7 @@ export function reconcileParamsForSchema(prevParams: Record<string, unknown>, ne
     }
     const target = prevParams.compute_target;
     if (typeof target === "string" && target.trim()) {
-        const compatible = isTelaProfile(nextSchema) ? target === "local:tela" || target === "auto" : target !== "local:tela";
-        params.compute_target = compatible ? target : "auto";
+        params.compute_target = computeTargetForSchema(target, nextSchema);
     }
     return params;
 }

@@ -3,6 +3,7 @@ import { Button, Drawer, Input, InputNumber, Select, Switch, Tabs, Tag } from "a
 import CodeMirror from "@uiw/react-codemirror";
 import { json } from "@codemirror/lang-json";
 import { studioApi } from "../api";
+import { useStudioStore } from "../stores/use-studio-store";
 import type { WorkflowDetailResponse, WorkflowPreflightResult } from "../types";
 import { targetOptions } from "../workflows-helpers";
 
@@ -11,7 +12,6 @@ export function parseObject(text: string): Record<string, unknown> {
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("请输入 JSON 对象");
     return value;
 }
-export const probeOptions = targetOptions().filter((o) => o.value !== "auto");
 
 export function ProbeReport({ result }: { result: WorkflowPreflightResult }) {
     return (
@@ -61,7 +61,14 @@ export function WorkflowEditor({ detail, close, saved }: { detail: WorkflowDetai
     const [params, setParams] = useState(JSON.stringify(form.params ?? [], null, 2));
     const [presets, setPresets] = useState<Array<[string, string]>>(() => normalizePresetEntries(detail.manifest.presets));
     const isTela = detail.manifest.backend === "tela" || detail.workflow.default_target === "local:tela";
-    const [target, setTarget] = useState(isTela ? "local:tela" : "local:video");
+    const targets = useStudioStore(s => s.computeTargets);
+    const options = targetOptions(detail.workflow.kind, targets, isTela ? "tela" : "remote_http");
+    const preferredTarget = isTela
+        ? (detail.workflow.default_target?.startsWith("local:") ? "local:tela" : "cloud:primary")
+        : (detail.workflow.kind === "image" ? "local:image" : "local:video");
+    const [probeTarget, setTarget] = useState<string>(preferredTarget);
+    const target = options.some(o => o.value === probeTarget) ? probeTarget
+        : options.find(o => o.value.startsWith("cloud:") && o.value !== "cloud:auto")?.value ?? "cloud:auto";
     const [result, setResult] = useState<WorkflowPreflightResult>();
     const [error, setError] = useState("");
     const [busy, setBusy] = useState(false);
@@ -114,7 +121,7 @@ export function WorkflowEditor({ detail, close, saved }: { detail: WorkflowDetai
             ))}
             <label>
                 默认显卡
-                <Select className="w-full" value={String(form.default_target ?? "auto")} options={targetOptions()} onChange={(v) => set("default_target", v)} />
+                <Select className="w-full" value={String(form.default_target ?? "auto")} options={options} onChange={(v) => set("default_target", v)} />
             </label>
             {Object.entries({ order: "排序", steps: "步数", default_duration_sec: "默认时长（秒）", max_refs: "参考图上限" }).map(([k, v]) => (
                 <label key={k}>
@@ -215,7 +222,7 @@ export function WorkflowEditor({ detail, close, saved }: { detail: WorkflowDetai
                                 <div className="flex gap-2">
                                     <Select
                                         value={target}
-                                        options={probeOptions}
+                                        options={options.filter(o => o.value !== "auto")}
                                         onChange={(v) => {
                                             setTarget(v);
                                             setResult(undefined);

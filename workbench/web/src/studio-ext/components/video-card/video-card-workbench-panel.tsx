@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { AlertTriangle, Film, LayoutGrid, Play, RefreshCw, Sparkles, Trash2 } from "lucide-react";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { AlertTriangle, ArrowLeft, LayoutGrid, Play, Trash2 } from "lucide-react";
 import { App, Button, Input, Popconfirm, Tag, Tooltip } from "antd";
 import { nanoid } from "nanoid";
 
 import { readFileAsDataUrl } from "@/lib/image-utils";
 import { createVideoGenerationTask, waitForVideoGenerationTask } from "@/services/api/video";
+import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { frozenBlobUrl, projectFileUrl } from "@/studio-ext/api";
 import { reconcileParamsForSchema, reconcileSlotsForSchema, getEngineVideoProfiles } from "@/studio-ext/schema-helpers";
 import { useEngineProfilesStore } from "@/studio-ext/stores/use-engine-profiles-store";
@@ -14,11 +15,12 @@ import type { Candidate, ProfileSchema, VideoCard } from "@/studio-ext/types";
 import { useConfigStore, useEffectiveConfig, withLocalProxy, type AiConfig } from "@/stores/use-config-store";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
-import { CandidateStrip } from "./candidate-strip";
 import { DraftAutoSaveController, type DraftSaveStatus } from "./draft-autosave";
-import { SchemaParamControls } from "./schema-param-controls";
+import { VideoCardPromptPane } from "./video-card-prompt-pane";
 import { SchemaSlotGrid } from "./schema-slot-grid";
-import { extractCloudModelName, isCloudModelId, VideoCardModelPicker } from "./video-card-model-picker";
+import { ScreeningDeskSplit } from "./screening-desk-split";
+import { extractCloudModelName, isCloudModelId } from "./video-card-model-picker";
+import { VideoCardScreeningStage } from "./video-card-screening-stage";
 
 export async function runCloudVideoCardDispatch(opts: {
     projectId: string;
@@ -88,11 +90,11 @@ export async function runCloudVideoCardDispatch(opts: {
                 }
             }
         } else {
-            for (const relPath of Object.values(dispatchedCard.slots || {})) {
+            for (const [slotKey, relPath] of Object.entries(dispatchedCard.slots || {})) {
                 if (!relPath) continue;
                 const url = projectFileUrl(projectId, relPath);
                 const resp = await fetch(url);
-                if (!resp.ok) continue;
+                if (!resp.ok) throw new Error(`无法读取参考槽位 ${slotKey} 的文件 ${relPath}（HTTP ${resp.status}）`);
                 const blob = await resp.blob();
                 const file = new File([blob], relPath.split("/").pop() || "ref.png", { type: blob.type || "image/png" });
                 if (file.type.startsWith("video/")) {
@@ -187,6 +189,10 @@ type WorkbenchSavePayload = {
 export function VideoCardWorkbenchPanel({ projectId, card }: VideoCardWorkbenchPanelProps) {
     const { message } = App.useApp();
     const navigate = useNavigate();
+    const [searchParams] = useSearchParams();
+    const fromCanvasId = searchParams.get("fromCanvas");
+    const canvasProjects = useCanvasStore((s) => s.projects);
+    const canvasStudioProjectId = useCanvasStore((s) => s.studioProjectId);
 
     const allProfiles = useEngineProfilesStore((s) => s.profiles);
     const profiles = useMemo(() => getEngineVideoProfiles(allProfiles), [allProfiles]);
@@ -203,6 +209,7 @@ export function VideoCardWorkbenchPanel({ projectId, card }: VideoCardWorkbenchP
 
     const [draft, setDraft] = useState<DraftState>(() => draftFromCard(card));
     const [dispatching, setDispatching] = useState(false);
+    const [selectedCandidateId, setSelectedCandidateId] = useState<string | null>(null);
 
     const cardIdRef = useRef(card.id);
     const revisionRef = useRef(card.revision);
@@ -249,6 +256,7 @@ export function VideoCardWorkbenchPanel({ projectId, card }: VideoCardWorkbenchP
             void autoSave.flushInBackground(prevCardId);
             cardIdRef.current = card.id;
             revisionRef.current = card.revision;
+            setSelectedCandidateId(null);
             const pendingDraft = autoSave.isDirty(card.id) ? autoSave.getLatestDraft(card.id)?.draft : null;
             const nextDraft = pendingDraft ?? draftFromCard(card);
             draftRef.current = nextDraft;
@@ -347,10 +355,11 @@ export function VideoCardWorkbenchPanel({ projectId, card }: VideoCardWorkbenchP
                 });
                 message.success("云端视频生成完成");
             } else {
-                await dispatchCard(projectId, savedCard.id, {
+                const res = await dispatchCard(projectId, savedCard.id, {
                     dispatchMode: "local",
                     rerollFromCandidateId: rerollFromCandidate?.id,
                 });
+                setSelectedCandidateId(res.candidate.id);
                 message.success(rerollFromCandidate ? "已换新种子重开生成" : "已立即派发生成任务");
             }
         } catch (err) {
@@ -358,6 +367,18 @@ export function VideoCardWorkbenchPanel({ projectId, card }: VideoCardWorkbenchP
         } finally {
             setDispatching(false);
         }
+    };
+
+    const handleBackToCanvas = async () => {
+        try {
+            await flushSave();
+        } catch (err) {
+            message.error(err instanceof Error ? err.message : "保存草稿失败，请先重试保存");
+            return;
+        }
+        const targetCanvasId =
+            fromCanvasId || (canvasStudioProjectId === projectId ? canvasProjects[0]?.id : undefined);
+        navigate(targetCanvasId ? `/canvas/${encodeURIComponent(targetCanvasId)}` : "/canvas");
     };
 
     const handleSendToCanvas = async () => {
@@ -380,19 +401,16 @@ export function VideoCardWorkbenchPanel({ projectId, card }: VideoCardWorkbenchP
         }
     };
 
-    const latestNonRejected = useMemo(
-        () => card.candidates.find((c) => !c.rejected) || card.candidates[0],
-        [card.candidates],
-    );
-
-    const isZhNativeProfile = activeSchema?.hints?.promptLanguage === "zh";
+    const effectiveMissingSlotKeys = (card.missingSlotKeys || []).filter(key => Boolean(draft.slots[key]) && draft.slots[key] === card.slots[key]);
 
     return (
-        <div className="flex flex-col gap-5">
+        <div className="flex min-h-0 flex-1 flex-col gap-3 lg:h-full lg:overflow-hidden">
             {/* Header Bar */}
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-stone-200 bg-card p-4 shadow-sm dark:border-stone-800">
-                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2.5">
-                    <Film className="size-5 shrink-0 text-stone-500" />
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b pb-3">
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                    <Button icon={<ArrowLeft className="size-4" />} onClick={() => void handleBackToCanvas()}>
+                        返回画布
+                    </Button>
                     <Input
                         className="!w-24 shrink-0 font-mono font-semibold"
                         placeholder="镜头号 S01"
@@ -407,9 +425,9 @@ export function VideoCardWorkbenchPanel({ projectId, card }: VideoCardWorkbenchP
                         onChange={(e) => patchDraft({ title: e.target.value })}
                         onBlur={() => void autoSave.flushInBackground(card.id)}
                     />
-                    {card.missingSlotKeys?.length ? (
-                        <Tag color="error" icon={<AlertTriangle className="inline size-3 mr-1" />}>
-                            上游缺失 ({card.missingSlotKeys.length})
+                    {effectiveMissingSlotKeys.length ? (
+                        <Tag color="error" icon={<AlertTriangle className="mr-1 inline size-3" />}>
+                            上游缺失 ({effectiveMissingSlotKeys.length})
                         </Tag>
                     ) : null}
                     {saveStatus.error ? (
@@ -434,9 +452,7 @@ export function VideoCardWorkbenchPanel({ projectId, card }: VideoCardWorkbenchP
                         <span className="text-xs text-stone-500 dark:text-stone-400">保存中...</span>
                     ) : saveStatus.dirty ? (
                         <span className="text-xs text-amber-700 dark:text-amber-400">待保存</span>
-                    ) : (
-                        <span className="text-xs tabular-nums text-stone-500 dark:text-stone-400">rev.{card.revision}</span>
-                    )}
+                    ) : null}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
@@ -448,16 +464,6 @@ export function VideoCardWorkbenchPanel({ projectId, card }: VideoCardWorkbenchP
                     >
                         立即生成
                     </Button>
-
-                    <Tooltip title="保留当前提示词与参考，换新随机种子生成一版">
-                        <Button
-                            icon={<RefreshCw className="size-4" />}
-                            loading={dispatching}
-                            onClick={() => void executeDispatch(latestNonRejected)}
-                        >
-                            换种子重开
-                        </Button>
-                    </Tooltip>
 
                     <Button icon={<LayoutGrid className="size-4" />} onClick={() => void handleSendToCanvas()}>
                         放上画布
@@ -471,99 +477,50 @@ export function VideoCardWorkbenchPanel({ projectId, card }: VideoCardWorkbenchP
                         okButtonProps={{ danger: true }}
                         onConfirm={() => void handleDeleteCard()}
                     >
-                        <Button danger type="text" icon={<Trash2 className="size-4" />} />
+                        <Button aria-label="删除视频卡" danger type="text" icon={<Trash2 className="size-4" />} />
                     </Popconfirm>
                 </div>
             </div>
 
-            {/* Model + Prompts + Slots + Params */}
-            <div className="space-y-4 rounded-xl border border-stone-200 bg-card p-4 shadow-sm dark:border-stone-800">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                        <Sparkles className="size-4 text-stone-500" />
-                        <span className="text-sm font-semibold">工作流 / 模型选择</span>
-                    </div>
-                    {activeSchema?.summary ? (
-                        <span className="text-xs text-stone-500 dark:text-stone-400">{activeSchema.summary}</span>
-                    ) : null}
-                </div>
-
-                <VideoCardModelPicker value={draft.profileId} onChange={handleModelChange} />
-
-                {/* Dual-column prompts */}
-                <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-                    <div className="space-y-1.5">
-                        <div className="flex items-center justify-between">
-                            <span className="text-xs font-semibold text-stone-700 dark:text-stone-300">生成正文（实际送入模型/引擎）</span>
-                            {activeSchema?.hints?.promptLanguage ? (
-                                <Tag className="!m-0 !text-[10px]" color="default">
-                                    推荐语言：{activeSchema.hints.promptLanguage === "en" ? "英文" : activeSchema.hints.promptLanguage === "zh" ? "中文" : "不限"}
-                                </Tag>
-                            ) : null}
-                        </div>
-                        <Input.TextArea
-                            autoSize={{ minRows: 6 }}
-                            data-card-id={card?.id}
-                            data-annotation-field="promptPrimary"
-                            value={draft.promptPrimary}
-                            onChange={(e) => patchDraft({ promptPrimary: e.target.value })}
-                            placeholder="填写直接送入引擎/模型的权威提示词..."
-                        />
-                    </div>
-
-                    <div className="space-y-1.5">
-                        <div className="flex items-center justify-between">
-                            <span className="text-xs font-semibold text-stone-700 dark:text-stone-300">
-                                中文对照 / 导演备注{isZhNativeProfile ? "（可选）" : ""}
-                            </span>
-                            <span className="text-[11px] text-stone-400">仅用于审阅记录与冻结溯源</span>
-                        </div>
-                        <Input.TextArea
-                            autoSize={{ minRows: 6 }}
-                            data-card-id={card?.id}
-                            data-annotation-field="promptZhNote"
-                            value={draft.promptZhNote}
-                            onChange={(e) => patchDraft({ promptZhNote: e.target.value })}
-                            placeholder={isZhNativeProfile ? "可选：补充导演分镜意图、表演备注..." : "填写中文对照或导演审阅备注..."}
-                        />
-                    </div>
-                </div>
-
-                {/* Dynamic Slots */}
-                <div className="space-y-1.5">
-                    <div className="text-xs font-semibold text-stone-700 dark:text-stone-300">参考槽位</div>
-                    <SchemaSlotGrid
-                        cardId={card.id}
+            {/* 三区可拖拽拉片台：左上成片监看与候选 / 左下参考槽位 / 右侧提示词与模型参数 */}
+            <ScreeningDeskSplit
+                storageKeyPrefix="studio-video-screening-desk"
+                topLeft={
+                    <VideoCardScreeningStage
+                        fillHeight
+                        showFullActions
                         projectId={projectId}
-                        schema={activeSchema}
-                        slots={draft.slots}
-                        missingSlotKeys={card.missingSlotKeys}
-                        isCloudMode={isCloud}
-                        videoMode={typeof draft.params.videoMode === "string" ? draft.params.videoMode : undefined}
-                        onChange={(nextSlots) => patchDraft({ slots: nextSlots }, true)}
+                        card={card}
+                        selectedCandidateId={selectedCandidateId}
+                        onSelectCandidateId={setSelectedCandidateId}
+                        dispatching={dispatching}
+                        onRerollCandidate={(cand) => executeDispatch(cand)}
                     />
-                </div>
-
-                {/* Dynamic Params */}
-                <div className="space-y-1.5">
-                    <div className="text-xs font-semibold text-stone-700 dark:text-stone-300">工作流参数</div>
-                    <SchemaParamControls
-                        schema={activeSchema}
-                        params={draft.params}
-                        isCloudMode={isCloud}
-                        onChange={(nextParams) => patchDraft({ params: nextParams }, true)}
-                    />
-                </div>
-            </div>
-
-            {/* Candidate Strip */}
-            <div className="rounded-xl border border-stone-200 bg-card p-4 shadow-sm dark:border-stone-800">
-                <CandidateStrip
-                    projectId={projectId}
-                    card={card}
-                    onRerollCandidate={(cand) => executeDispatch(cand)}
-                />
-            </div>
+                }
+                bottomLeft={
+                    <div className="space-y-2">
+                        <div className="text-xs font-semibold text-stone-700 dark:text-stone-300">参考槽位</div>
+                        <SchemaSlotGrid
+                            key={`${projectId}:${card.id}:${draft.profileId}`}
+                            cardId={card.id}
+                            projectId={projectId}
+                            schema={activeSchema}
+                            slots={draft.slots}
+                            missingSlotKeys={effectiveMissingSlotKeys}
+                            isCloudMode={isCloud}
+                            videoMode={typeof draft.params.videoMode === "string" ? draft.params.videoMode : undefined}
+                            onChange={(nextSlots) => patchDraft({ slots: nextSlots }, true)}
+                        />
+                    </div>
+                }
+                right={
+                    <VideoCardPromptPane key={card.id} cardId={card.id} promptPrimary={draft.promptPrimary} promptZhNote={draft.promptZhNote}
+                        onPromptChange={value => patchDraft({ promptPrimary: value })}
+                        onNoteChange={value => patchDraft({ promptZhNote: value })}
+                        model={{ value: draft.profileId, onChange: handleModelChange }}
+                        workflow={{ schema: activeSchema, params: draft.params, isCloudMode: isCloud, onChange: params => patchDraft({ params }, true) }} />
+                }
+            />
         </div>
     );
 }

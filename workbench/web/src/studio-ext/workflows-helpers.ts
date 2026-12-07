@@ -15,14 +15,20 @@ export function targetOptions(
 ) {
     const targets = Array.isArray(targetsOrBackend) ? targetsOrBackend : undefined;
     const backend = typeof targetsOrBackend === "string" ? targetsOrBackend : backendArg;
-    return Object.entries(labels)
-        .filter(([id]) =>
-            backend === "tela"
-                ? id === "auto" || id === "local:tela"
-                : !kind || !id.startsWith("local:") || id === (kind === "image" ? "local:image" : "local:video"),
-        )
-        .filter(([id]) => !targets || !id.startsWith("local:") || targets.some(t => t.id === id && t.configured))
-        .map(([value, label]) => ({ value, label: targets?.find(t => t.id === value)?.label || label }));
+    const available = new Map(targets?.map(t => [t.id, t]));
+    const cloudIds = Array.from(available.keys()).filter(id => id.startsWith("cloud:"));
+    const ids = new Set([...Object.keys(labels), ...cloudIds]);
+    return Array.from(ids).filter(id => {
+        if (id === "auto" || id === "cloud:auto") return true;
+        if (id.startsWith("cloud:")) {
+            if (backend !== "tela" && id in labels) return true;
+            return !targets || available.has(id);
+        }
+        if (targets && !available.get(id)?.configured) return false;
+        if (backend === "tela") return id === "local:tela";
+        if (!kind) return !backend || id !== "local:tela";
+        return id === (kind === "image" ? "local:image" : "local:video");
+    }).map(value => ({ value, label: available.get(value)?.label || labels[value] || value }));
 }
 export function targetStatus(target?: ComputeTargetInfo) {
     if (target?.busy || target?.status === "busy") return "忙碌";

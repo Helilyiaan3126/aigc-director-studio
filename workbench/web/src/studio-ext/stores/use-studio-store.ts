@@ -21,6 +21,7 @@ type StudioStore = {
     wakingCloud: boolean;
     sleepingCloud: boolean;
     cloudActionError: string | null;
+    clearCloudActionError: () => void;
     updateStatus: SystemUpdateStatus | null;
     checkingUpdate: boolean;
     updatingStudio: boolean;
@@ -41,6 +42,13 @@ type StudioStore = {
     switchProject: (projectId: string) => Promise<void>;
     createProject: (input: { projectId: string; title: string; summary?: string; aspect?: string }) => Promise<StudioProjectSummary>;
 };
+
+function cloudIsOnline(health: BridgeHealth) {
+    const power = health.cloudPower;
+    const poweredOn = (slot: CloudPowerStatus) => slot.phase === "ready" || slot.comfyReady || slot.instanceStatus === "running";
+    return health.engineHealthy || health.remoteComfy?.primary?.reachable || health.remoteComfy?.backup?.reachable
+        || (power && (poweredOn(power) || power.slots?.some(poweredOn)));
+}
 
 let pollTimer: number | null = null;
 let initPromise: Promise<void> | null = null;
@@ -66,6 +74,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     wakingCloud: false,
     sleepingCloud: false,
     cloudActionError: null,
+    clearCloudActionError: () => set({ cloudActionError: null }),
     updateStatus: null,
     checkingUpdate: false,
     updatingStudio: false,
@@ -112,6 +121,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
                 codexImageAvailable: Boolean(health.codexImageAvailable),
                 remoteComfy: health.remoteComfy ?? null,
                 cloudPower: health.cloudPower ?? null,
+                ...(cloudIsOnline(health) ? { cloudActionError: null } : {}),
                 studioRoot: list.studioRoot || health.studioRoot,
                 activeProjectId: list.activeProjectId ?? health.activeProject ?? null,
                 projects: list.projects,
@@ -155,7 +165,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 
     probeRemote: async () => {
         if (get().probingRemote) return;
-        set({ probingRemote: true, cloudActionError: null });
+        set({ probingRemote: true });
         try {
             const health = await studioApi.getHealth({ probeRemote: true });
             set({
@@ -167,6 +177,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
                 codexImageAvailable: Boolean(health.codexImageAvailable),
                 remoteComfy: health.remoteComfy ?? null,
                 cloudPower: health.cloudPower ?? null,
+                ...(cloudIsOnline(health) ? { cloudActionError: null } : {}),
             });
         } catch {
             // Keep existing status if probe fails

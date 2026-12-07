@@ -5,8 +5,8 @@ import { studioApi } from "../api";
 import { useStudioStore } from "../stores/use-studio-store";
 import { useEngineProfilesStore } from "../stores/use-engine-profiles-store";
 import type { WorkflowDetailResponse, WorkflowPreflightResult, WorkflowRecord } from "../types";
-import { labels, releaseGroup } from "../workflows-helpers";
-import { parseObject, probeOptions, ProbeReport, WorkflowEditor } from "./workflow-editor";
+import { labels, releaseGroup, targetOptions } from "../workflows-helpers";
+import { parseObject, ProbeReport, WorkflowEditor } from "./workflow-editor";
 
 const categories: Record<string, string> = { video: "视频", image: "生图", upscale: "超分" };
 export default function WorkflowsPage() {
@@ -26,8 +26,11 @@ function Manager() {
     const [kind, setKind] = useState("全部"),
         [edition, setEdition] = useState("全部"),
         [query, setQuery] = useState("");
-    const [target, setTarget] = useState("local:video"),
+    const targets = useStudioStore(s => s.computeTargets);
+    const probeOptions = targetOptions(undefined, targets).filter(o => o.value !== "auto" && o.value !== "cloud:auto");
+    const [probeTarget, setTarget] = useState("local:video"),
         [results, setResults] = useState<Record<string, WorkflowPreflightResult>>({});
+    const target = probeOptions.some(o => o.value === probeTarget) ? probeTarget : "cloud:primary";
     const [detail, setDetail] = useState<WorkflowDetailResponse>(),
         [report, setReport] = useState<WorkflowPreflightResult[]>();
     const [creating, setCreating] = useState(false),
@@ -85,7 +88,7 @@ function Manager() {
                     <Select
                         aria-label="批量预检显卡"
                         value={target}
-                        options={probeOptions.filter((o) => o.value !== "cloud:auto")}
+                        options={probeOptions}
                         onChange={(v) => {
                             setTarget(v);
                             setResults({});
@@ -151,7 +154,7 @@ function Manager() {
                                 {w.version && <Tag>{w.version}</Tag>}
                                 <div className="font-mono text-xs text-stone-500">{w.id}</div>
                                 <div className="mt-2 text-xs">
-                                    {labels[w.default_target ?? "auto"]} · {Object.values(w.presets ?? {}).join(" / ")} · {w.steps} 步 {w.sampler}
+                                    {targets.find(t => t.id === w.default_target)?.label || labels[w.default_target ?? "auto"] || w.default_target} · {Object.values(w.presets ?? {}).join(" / ")} · {w.steps} 步 {w.sampler}
                                 </div>
                             </div>
                             <div className="flex flex-wrap items-center gap-3 text-xs">

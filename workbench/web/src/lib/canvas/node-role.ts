@@ -41,6 +41,19 @@ export function getNodeRoleColor(role: CanvasNodeVisualRole, theme: CanvasTheme)
     return theme.role[role === "plugin" ? "asset" : role];
 }
 
+export function getNodeAccentColor(node: Pick<CanvasNodeData, "type" | "metadata">, theme: CanvasTheme): string {
+    const info = resolveCanvasNodeRole(node);
+    if (info.role === "shot") return theme.role.shot;
+    if (info.role === "generator") return theme.role.generator;
+    if (info.role === "group") return theme.role.group;
+    if (info.role === "plugin") return theme.role.plugin;
+    if (node.type === "image") return theme.role.image;
+    if (node.type === "video") return theme.role.video;
+    if (node.type === "text") return theme.role.text;
+    if (node.type === "audio") return theme.role.audio;
+    return theme.role.asset;
+}
+
 export function findShotOutput(shotId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
     const videos = nodes.filter(node => node.type === "video" && resolveCanvasNodeRole(node).role === "asset");
     const marked = videos.find(node => node.metadata?.sourceShotNodeId === shotId);

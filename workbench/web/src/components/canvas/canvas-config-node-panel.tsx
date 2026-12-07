@@ -25,12 +25,13 @@ type CanvasConfigNodePanelProps = {
     isRunning: boolean;
     inputSummary: { textCount: number; imageCount: number; videoCount: number; audioCount: number };
     onConfigChange: (nodeId: string, patch: Partial<CanvasNodeMetadata>) => void;
+    onClearError?: (nodeId: string) => void;
     onGenerate: (nodeId: string) => void;
     onStop: (nodeId: string) => void;
     onComposerToggle: () => void;
 };
 
-export function CanvasConfigNodePanel({ node, isRunning, inputSummary, onConfigChange, onGenerate, onStop, onComposerToggle, inspector, children, preview }: CanvasConfigNodePanelProps) {
+export function CanvasConfigNodePanel({ node, isRunning, inputSummary, onConfigChange, onClearError, onGenerate, onStop, onComposerToggle, inspector, children, preview }: CanvasConfigNodePanelProps) {
     const { t } = useTranslation();
     const globalConfig = useEffectiveConfig();
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
@@ -58,7 +59,7 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, onConfigC
     }
     return (
         <div className="flex w-full flex-col p-3 text-sm" style={{ color: theme.node.text }} onWheel={(event) => event.stopPropagation()}>
-            <div className="mb-2 flex items-center justify-between gap-3">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-3">
                 <div className="shrink-0 text-sm font-semibold">{resolveCanvasNodeRole(node).label}</div>
                 <div className="cursor-default" onMouseDown={(event) => event.stopPropagation()}>
                     <Segmented
@@ -110,7 +111,6 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, onConfigC
 
             <div className="mb-2 space-y-2">
                 <ModelPicker className="canvas-compact-control h-10" config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model, engineParams: undefined })} capability={mode} includeEngineProfiles={mode === "image"} onMissingConfig={() => openConfigDialog(true)} fullWidth />
-                <details><summary className="cursor-pointer text-xs">高级参数</summary>
                 {mode === "video" ? (
                     <CanvasVideoSettingsPopover config={config} placement="topRight" buttonClassName="canvas-compact-control !h-10 !w-full !justify-start !rounded-lg !px-2" onConfigChange={(key, value) => onConfigChange(node.id, videoConfigPatch(key, value))} />
                 ) : mode === "image" ? (
@@ -122,7 +122,6 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, onConfigC
                 ) : (
                     <CanvasTextSettingsPopover config={config} count={node.metadata?.textCount || 1} placement="topRight" buttonClassName="canvas-compact-control !h-10 !w-full !justify-start !rounded-lg !px-2" onConfigChange={(_, value) => onConfigChange(node.id, { reasoningEffort: value })} onCountChange={(textCount) => onConfigChange(node.id, { textCount })} />
                 )}
-                </details>
             </div>
 
             {children}
@@ -133,6 +132,8 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, onConfigC
                         status={isRunning || node.metadata?.status === "loading" ? "running" : "failed"}
                         progress={node.metadata?.progress}
                         error={node.metadata?.errorDetails}
+                        onDismiss={onClearError ? () => onClearError(node.id) : undefined}
+                        dismissLabel="清除报错"
                         onRetry={() => onGenerate(node.id)}
                     />
                 </div>

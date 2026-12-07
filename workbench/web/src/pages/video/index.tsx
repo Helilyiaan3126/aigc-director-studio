@@ -166,13 +166,24 @@ function StudioVideoWorkbench({ projectId }: { projectId: string }) {
 
     const selectCard = (cardId: string) => {
         setSelectedCardId(cardId);
-        setSearchParams({ card: cardId }, { replace: true });
+        const nextParams = new URLSearchParams(searchParams);
+        nextParams.set("card", cardId);
+        setSearchParams(nextParams, { replace: true });
         setDrawerOpen(false);
     };
 
+    const sortedCards = useMemo(() => [...cards].sort((a, b) => {
+        const aShot = a.shotId?.trim() || "";
+        const bShot = b.shotId?.trim() || "";
+        if (aShot && bShot) return naturalCompareShotId(aShot, bShot);
+        if (aShot) return -1;
+        if (bShot) return 1;
+        return b.updatedAt.localeCompare(a.updatedAt);
+    }), [cards]);
+
     const filteredCards = useMemo(() => {
         const q = searchText.trim().toLowerCase();
-        const list = cards.filter((c) => {
+        return sortedCards.filter((c) => {
             const hasShot = Boolean(c.shotId?.trim());
             if (filter === "shots" && !hasShot) return false;
             if (filter === "free" && hasShot) return false;
@@ -183,15 +194,7 @@ function StudioVideoWorkbench({ projectId }: { projectId: string }) {
                 c.promptPrimary.toLowerCase().includes(q)
             );
         });
-        return [...list].sort((a, b) => {
-            const aShot = a.shotId?.trim() || "";
-            const bShot = b.shotId?.trim() || "";
-            if (aShot && bShot) return naturalCompareShotId(aShot, bShot);
-            if (aShot) return -1;
-            if (bShot) return 1;
-            return b.updatedAt.localeCompare(a.updatedAt);
-        });
-    }, [cards, filter, searchText]);
+    }, [sortedCards, filter, searchText]);
 
     const selectedCard = useMemo(
         () => cards.find((c) => c.id === selectedCardId) || filteredCards[0] || cards[0] || null,
@@ -282,7 +285,7 @@ function StudioVideoWorkbench({ projectId }: { projectId: string }) {
                     {sidebarContent}
                 </aside>
 
-                <section className="thin-scrollbar min-h-0 overflow-y-auto pr-0.5">
+                <section className="thin-scrollbar flex min-h-0 flex-col overflow-y-auto pr-0.5 lg:overflow-hidden">
                     <div className="mb-3 flex items-center justify-between gap-2 lg:hidden">
                         <Button icon={<ListVideo className="size-4" />} onClick={() => setDrawerOpen(true)}>
                             视频卡列表 ({cards.length})
