@@ -285,8 +285,8 @@ class GatewayTests(unittest.TestCase):
         import executors
 
         for rel in (
-            "diffusion_models/minimax-h3-ref2va-int4.safetensors",
-            "diffusion_models/minimax-h3-fl2va-int4.safetensors",
+            "diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+            "nested/minimax_h3_fl2va_pruned_int8_convrot.safetensors",
             "loras/pika_h3_flex_ref2va_v1_bf16.safetensors",
             "loras/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors",
             "text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
@@ -365,3 +365,23 @@ class GatewayTests(unittest.TestCase):
                 last_fl = [ev[1] for ev in self.events if ev[0] == "tela/render"][-1]
                 self.assertTrue(Path(last_fl["first_frame"]).is_file())
                 self.assertTrue(Path(last_fl["last_frame"]).is_file())
+                for shot, receipt, render in ((ref_shot, rec1, last_render), (fl_shot, rec2, last_fl)):
+                    spec = shot["tela_spec"]
+                    expected = gw.CHECKPOINT_FALLBACKS[spec["checkpoint"]]
+                    quant = ["dit=int8" if q == "dit=w4a8" else q for q in spec["quant"]]
+                    snapshot = self.g.snapshot(receipt["tela_job_id"])
+                    disk = json.loads(Path(receipt["receipt_path"]).read_text("utf8"))
+                    self.assertEqual((disk["actual_checkpoint"], disk["actual_quant"], disk["variant_adapted"]),
+                                     (expected, quant, True))
+                    self.assertEqual((snapshot["resolved_checkpoint"], snapshot["resolved_quant"], snapshot["variant_adapted"]),
+                                     (expected, quant, True))
+                    import tela_runner
+                    options = tela_runner.build_render_payload(spec, is_remote=True)["options"]
+                    replacements = {"checkpoint=" + spec["checkpoint"]: "checkpoint=" + expected,
+                                    "quant=dit=w4a8": "quant=dit=int8"}
+                    self.assertEqual(render["options"], [replacements.get(opt, opt) for opt in options])
+                    (self.g.models / "diffusion_models" / spec["checkpoint"]).write_bytes(b"int4")
+                    resolved, info = self.g.resolve_options(options)
+                    self.assertEqual(resolved, options)
+                    self.assertFalse(info["variant_adapted"])
+                    self.assertEqual(info["resolved_checkpoint"], spec["checkpoint"])

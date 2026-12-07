@@ -47,7 +47,8 @@ class MockTela(BaseHTTPRequestHandler):
         raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         if self.path == "/tela/upload":
             self.server.calls.append((self.path, self.headers.get("Authorization"), raw))
-            return self.reply(dict(asset_id=f"assets/{len(self.server.calls)}"))
+            count = sum(route == "/tela/upload" for route, _, _ in self.server.calls)
+            return self.reply(dict(asset_id=f"assets/{count}"))
         data = json.loads(raw) if raw else None
         self.server.calls.append((self.path, self.headers.get("Authorization"), data))
         if self.path == "/tela/jobs":
@@ -71,7 +72,7 @@ class TelaTests(unittest.TestCase):
         self.daemon = ThreadingHTTPServer(("127.0.0.1", 0), MockTela)
         self.daemon.calls = []
         self.daemon.states = []
-        self.daemon.health = dict(ok=True, tela_bin_ready=True, busy=True)
+        self.daemon.health = dict(ok=True, available=True, tela_bin_ready=True, busy=True)
         threading.Thread(target=lambda: self.daemon.serve_forever(.01), daemon=True).start()
         self.addCleanup(lambda: (self.daemon.shutdown(), self.daemon.server_close()))
         self.url = f"http://127.0.0.1:{self.daemon.server_port}"
@@ -98,20 +99,20 @@ class TelaTests(unittest.TestCase):
 
     def test_friend_and_implicit_opt_in(self):
         _, api = self._start_test_server()
-        with patch.dict(os.environ, STUDIO_EDITION="friend", TELA_BIN=sys.executable):
+        with patch.dict(os.environ, STUDIO_EDITION="friend", FEATURE_LOCAL_GPU="false", TELA_BIN=sys.executable):
             cfg = engine_settings.load_engine_config()
             self.assertFalse(cfg["LOCAL_TELA_ENABLED"])
             self.assertNotIn("local:tela", [row["id"] for row in self._http(api, "GET", "/api/targets")[2]["targets"]])
             for path, key in [("/api/profiles?scope=all", "profiles"), ("/api/workflows", "workflows")]:
                 rows = self._http(api, "GET", path)[2][key]
-                self.assertFalse(any(r["backend"] == "tela" for r in rows))
+                self.assertEqual(len([r for r in rows if r["backend"] == "tela"]), 6)
             with self.assertRaisesRegex(compiler.CompileError, "Tela"):
                 compiler.compile_shot(self.spec)
             with self.assertRaisesRegex(ValueError, "Tela"):
                 tela_runner.execute({}, cfg)
         for url, binary, expected in [("", "", False), ("off", "", False), (self.url, "", True),
                                       ("", sys.executable, True)]:
-            with patch.dict(os.environ, LOCAL_TELA_ENABLED="", LOCAL_TELA_URL=url, TELA_BIN=binary):
+            with patch.dict(os.environ, LOCAL_TELA_ENABLED="", LOCAL_TELA_URL=url, TELA_BIN=binary), patch("shutil.which", return_value=None):
                 self.assertEqual(engine_settings.load_engine_config()["LOCAL_TELA_ENABLED"], expected)
 
     def test_compile_profiles_and_inputs(self):
@@ -253,6 +254,9 @@ class TelaTests(unittest.TestCase):
         self.assertEqual(review_store.get_job(job["job_id"])["status"], "done")
         rec = json.loads((self.root / "shot_receipt.json").read_text(encoding="utf8"))
         self.assertEqual(Path(rec["video_path"]).read_bytes(), b"video")
+        spec = compiler.compile_shot(self.spec)["tela_spec"]
+        self.assertEqual((rec["actual_checkpoint"], rec["actual_quant"], rec["variant_adapted"]),
+                         (spec["checkpoint"], spec["quant"], False))
         self.assertEqual(rec["tela_metrics"], dict(wall_ms=25, frames=73, cache_hit=False))
         render_req = next(data for route, _, data in self.daemon.calls if route == "/render")
         self.assertEqual(Path(render_req["out"]).name, "out.mp4")
@@ -426,7 +430,35 @@ ThreadingHTTPServer(('127.0.0.1', int(addr.split(':')[-1])), Handler).serve_fore
             binding, = [call.args[1]["remote"] for call in update.call_args_list if "remote" in call.args[1]]
             with self.assertRaises(executors.SubmissionUncertain):
                 executors._execute("restored", shot, cfg, binding)
-        self.assertEqual([route for route, _, _ in self.daemon.calls], ["/tela/jobs"])
+        self.assertEqual([route for route, _, _ in self.daemon.calls], ["/tela/health", "/tela/jobs"])
+
+    def test_unready_gateway_skips_upload_and_expires_on_idle(self):
+        from test_pro_and_concurrency import FakeCloud
+        from autodl_power import AutodlPowerManager
+        rejected = ThreadingHTTPServer(("127.0.0.1", 0), MockTela)
+        rejected.calls = []
+        rejected.health = {"ok": True, "available": False}
+        threading.Thread(target=lambda: rejected.serve_forever(.01), daemon=True).start()
+        self.addCleanup(lambda: (rejected.shutdown(), rejected.server_close()))
+        cloud = FakeCloud({"q": f"http://127.0.0.1:{rejected.server_port}", "p": self.url})
+        clock = [0.0]
+        manager = AutodlPowerManager(client_factory=lambda *_: cloud, probe_ready_fn=lambda *_: True,
+                                     probe_queue_busy_fn=lambda *_: False, monotonic_fn=lambda: clock[0])
+        cfg = dict(engine_settings.load_engine_config(), AUTODL_TOKEN="test", AUTODL_PRIMARY_INSTANCE_UUID="p",
+                   AUTODL_EXTRA_INSTANCES_JSON=[dict(slot="quality", uuid="q", manualOnly=True)],
+                   AUTODL_IDLE_SHUTDOWN_MINUTES=1)
+        ref = self.root / "ref.png"
+        ref.write_bytes(b"image")
+        shot = compiler.compile_shot(dict(self.spec, profile="tela_w4a8_pika_1080p", refs=[str(ref)]))
+        with patch.object(executors, "AUTODL_MANAGER", manager), patch.object(executors, "update_job"):
+            receipt = executors._execute("failover", shot, cfg, None)
+        self.assertEqual(cloud.wakes, ["q", "p"])
+        self.assertEqual(receipt["endpoint_slot"], "primary")
+        self.assertEqual([path for path, _, _ in rejected.calls], ["/tela/health"])
+        self.assertFalse(manager._pool(cfg)["quality"].error_hold)
+        clock[0] += 60
+        self.assertTrue(manager.check_idle_shutdown(cfg, has_active_jobs_fn=lambda: False))
+        self.assertIn("q", cloud.stops)
 
     def test_cloud_preflight_and_target_probe(self):
         cfg = dict(engine_settings.load_engine_config(), REMOTE_COMFY_PRIMARY_URL=self.url)

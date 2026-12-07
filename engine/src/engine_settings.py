@@ -73,12 +73,17 @@ def load_engine_config():
         value = env.get(key, cfg.get(key, default))
         return str(value if value is not None else "").strip()
 
-    binary = setting("TELA_BIN")
+    try:
+        cfg["AUTODL_ERROR_HOLD_MAX_MINUTES"] = max(0, int(setting("AUTODL_ERROR_HOLD_MAX_MINUTES", "60")))
+    except ValueError:
+        cfg["AUTODL_ERROR_HOLD_MAX_MINUTES"] = 60
+    binary = setting("TELA_BIN") or shutil.which("tela") or ""
     url = setting("LOCAL_TELA_URL")
     flag = setting("LOCAL_TELA_ENABLED").lower()
-    enabled = flag in ("1", "true", "yes", "on") if flag else bool(binary or url)
-    enabled = enabled and cfg["STUDIO_EDITION"] == "pro" and url.lower() not in ("off", "none", "disabled")
-    cfg.update(LOCAL_TELA_ENABLED=enabled, TELA_BIN=(binary or shutil.which("tela") or "") if enabled else "",
+    enabled = (cfg["FEATURE_LOCAL_GPU"] and flag not in ("0", "false", "no", "off")
+               and url.lower() not in ("off", "none", "disabled")
+               and bool(flag in ("1", "true", "yes", "on") or binary or url))
+    cfg.update(LOCAL_TELA_ENABLED=enabled, TELA_BIN=binary if enabled else "",
                LOCAL_TELA_URL=(url or "http://127.0.0.1:8765").rstrip("/") if enabled else "",
                TELA_MODELS=setting("TELA_MODELS") if enabled else "", TELA_EXEC_MODE=setting("TELA_EXEC_MODE", "serve").lower(),
                TELA_VRAM_BUDGET=setting("TELA_VRAM_BUDGET", "auto"), TELA_PIX_FMT=setting("TELA_PIX_FMT", "yuv420p"),

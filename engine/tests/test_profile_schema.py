@@ -154,20 +154,24 @@ class ProfileSchemaTests(unittest.TestCase):
             return exc.code, dict(exc.headers.items()), parsed
 
     def test_builtin_profiles_schema_completeness_and_backward_compat(self) -> None:
-        with mock.patch.dict("os.environ", STUDIO_EDITION="friend"):
-            enabled_profiles = compiler.list_profiles(self._orig_profiles_dir)
-        self.assertEqual(
-            [p["id"] for p in enabled_profiles],
-            [
-                "cloud_u32_768p",
-                "cloud_u32_480p",
-                "cloud_u32_1080p",
-                "fl2va_8step",
-                "relayvsr_2k",
-                "h3_image_t2i",
-                "h3_image_edit",
-            ],
-        )
+        active = [f"{family}_{tier}p" for family in ("cloud_u32", "tela_w4a8_pika", "tela_fl2va_w4a8")
+                  for tier in (480, 768, 1080)] + ["relayvsr_2k", "h3_image_t2i", "h3_image_edit"]
+        for edition in ("friend", "pro"):
+            with mock.patch.dict("os.environ", STUDIO_EDITION=edition, FEATURE_LOCAL_GPU="false"):
+                enabled_profiles = compiler.list_profiles(self._orig_profiles_dir)
+            self.assertEqual([p["id"] for p in enabled_profiles], active)
+            self.assertEqual([p["order"] for p in enabled_profiles], list(range(10, 121, 10)))
+            for p in enabled_profiles:
+                self.assertEqual(p["default_target"], "cloud:auto")
+                if p["id"] in active[:9]:
+                    high = p["id"].endswith("1080p")
+                    self.assertEqual(p["target_chain"], ["cloud:quality", "cloud:auto"] if high else ["cloud:auto"])
+                    self.assertEqual(p["vram_tier"], "high" if high else "standard")
+                    self.assertEqual(p.get("tolerations", []), ["high-vram"] if high else [])
+        for path in self._orig_profiles_dir.glob("*.profile.json"):
+            manifest = json.loads(path.read_text(encoding="utf8"))
+            self.assertIs(manifest["enabled"], manifest["id"] in active)
+            self.assertIs(manifest["pro_enabled"], manifest["id"] in active)
         with mock.patch.dict("os.environ", STUDIO_EDITION="pro", LOCAL_TELA_ENABLED="true"):
             shot = compiler.compile_shot(dict(project_id="p", shot_id="s", output_dir=str(self.tmp_out),
                                               prompt_zh="柔光", refs=[str(self._make_dummy_png("turbo.png"))]),

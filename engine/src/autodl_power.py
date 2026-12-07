@@ -460,12 +460,12 @@ class AutodlPowerManager:
     def on_job_started(self, slot=None):
         self.on_job_finished(True, slot)
 
-    def on_job_finished(self, success, slot=None):
+    def on_job_finished(self, success, slot=None, *, submitted=True):
         state = self._states.get(slot or self._active_slot)
         if state:
             with state.op_lock:
                 state.last_activity_mono = self._clock()
-                state.error_hold = not success
+                state.error_hold = submitted and not success
 
     def _stop(self, client, cfg, state, name, active):
         if active(name):
@@ -503,20 +503,22 @@ class AutodlPowerManager:
 
     def check_idle_shutdown(self, cfg, *, has_active_jobs_fn, active_slots_fn=None):
         minutes = self.idle_minutes(cfg)
-        if not minutes:
-            return False
+        hold_minutes = cfg.get("AUTODL_ERROR_HOLD_MAX_MINUTES", 60)
         active = lambda name: name in active_slots_fn() if active_slots_fn else has_active_jobs_fn()
         stopped = False
         for name, state in self._pool(cfg).items():
-            if not state.op_lock.acquire(False):
+            if not (minutes or state.error_hold) or not state.op_lock.acquire(False):
                 continue
             try:
                 self._refresh(cfg, state, 30)
-                if state.instance_status == "running" and not state.error_hold and state.last_activity_mono is not None:
-                    if self._clock() - state.last_activity_mono >= minutes * 60:
-                        stopped |= self._stop(self._client(cfg), cfg, state, name, active)
+                if state.instance_status != "running" or state.last_activity_mono is None:
+                    continue
+                timeout = hold_minutes if state.error_hold else minutes
+                if self._clock() - state.last_activity_mono >= timeout * 60:
+                    stopped |= self._stop(self._client(cfg), cfg, state, name, active)
             except ConflictError:
-                state.last_activity_mono = self._clock()
+                if not state.error_hold:
+                    state.last_activity_mono = self._clock()
             except Exception:
                 continue
             finally:

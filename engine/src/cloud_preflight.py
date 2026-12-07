@@ -198,7 +198,7 @@ def resolve_target_comfy_url(cfg, target=None, explicit_url=None, *, tela_only=F
     if target in ("local:video", "local:image"):
         url = (explicit_url or local_url(cfg, target) or "").strip().rstrip("/")
         if not url:
-            return None, f"{target} 未配置（仅超测服 Pro 模式可用）"
+            return None, f"{target} 未配置或本机显卡未启用"
         return url, f"本机 ComfyUI ({target})"
     if target not in ("auto", "cloud:auto") and target not in ["cloud:" + s for s in cloud_slots(cfg)]:
         raise ValueError("预检目标无效或未配置")
@@ -210,7 +210,7 @@ def resolve_target_comfy_url(cfg, target=None, explicit_url=None, *, tela_only=F
         status, _ = _comfy_get_json(url, "/tela/health" if tela_only else "/history?max_items=1", cfg, timeout=6)
         return 200 <= status < 300 or (tela_only and status == 404)
 
-    names = cloud_slots(cfg) if target in ("auto", "cloud:auto") else [target.split(":")[1]]
+    names = cloud_slots(cfg, include_manual=False) if target in ("auto", "cloud:auto") else [target.split(":")[1]]
     for slot in names:
         url = str(cfg.get(f"REMOTE_COMFY_{slot.upper()}_URL") or "").strip().rstrip("/")
         if url and reachable(url):
@@ -295,20 +295,19 @@ def run_preflight(
         items = [(str(name), draft_graph, schema)]
     else:
         items = _resolve_targets(list(targets or []), include_disabled=include_all or target == "local:tela")
-    from compute_targets import cloud_slots, tela_available
+    from compute_targets import _has_tela_bin, cloud_slots, tela_available
     tela_results = [dict(target=name, backend="tela", ok=tela_available(active_cfg), missing_nodes=[],
                          note="Tela 独立后端，跳过 ComfyUI 节点检查")
                     for name, _, schema in items if schema and schema.get("backend") == "tela"]
     items = [item for item in items if (item[2] or {}).get("backend") != "tela"]
     if target == "local:tela":
-        import shutil
         profiles = load_profiles(include_disabled=True)
         directory = active_cfg.get("TELA_MODELS")
         for row in tela_results:
             settings = profiles.get(row["target"], {}).get("tela", {})
             names = [settings.get("checkpoint"), *settings.get("loras", [])]
             paths = [re.sub(r":-?[0-9.]+(?::(?:fold|branch|ref))?$", "", n) for n in names if n]
-            row["binaryReady"] = bool(shutil.which(active_cfg.get("TELA_BIN") or ""))
+            row["binaryReady"] = _has_tela_bin(active_cfg)
             row["missing_models"] = [p for p in paths if not directory or not (Path(directory) / p).is_file()
                                      and not any(x.is_file() for x in Path(directory).rglob(Path(p).name))]
             row["ok"] = row["ok"] and row["binaryReady"] and not row["missing_models"]
@@ -346,8 +345,9 @@ def run_preflight(
                 video.append("minimax_h3_video_vae_fp16.safetensors")
             required = [("vae", video), ("vae", ["minimax_h3_audio_vae_fp32.safetensors"]),
                         ("text_encoders", ["qwen3vl_32b_minimax_h3_int8_convrot.safetensors"])]
-            if settings.get("checkpoint"):
-                required.append(("diffusion_models", [settings["checkpoint"]]))
+            checkpoint = settings.get("checkpoint")
+            if checkpoint and not (health.get("checkpoint_fallbacks") or {}).get(checkpoint):
+                required.append(("diffusion_models", [checkpoint]))
             for lora in settings.get("loras", []):
                 required.append(("loras", [re.sub(r":-?[0-9.]+(?::(?:fold|branch|ref))?$", "", lora)]))
             for field, choices in required:

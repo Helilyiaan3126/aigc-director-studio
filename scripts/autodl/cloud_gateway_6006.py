@@ -26,6 +26,10 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 CHUNK = 1024 * 1024
+CHECKPOINT_FALLBACKS = {
+    "minimax-h3-ref2va-int4.safetensors": "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+    "minimax-h3-fl2va-int4.safetensors": "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+}
 GROUPS = ("diffusion_models", "text_encoders", "vae", "loras")
 EXT = set(".png .jpg .jpeg .webp .bmp .mp4 .mov .mkv .webm .wav .mp3 .flac".split())
 FIELDS = set("prompt prompt_neg refs first_frame last_frame width height frames seed cfg sampler steps audio ref_cache vram_budget crf pix_fmt options media_type".split())
@@ -167,7 +171,8 @@ class Gateway:
             path = self.outputs / jid / ("out.png" if media == "image" else "out.mp4")
             payload["out"] = str(path)
             self.jobs[jid] = dict(payload=payload, assets=assets, created=time.time(), status="queued",
-                                  metrics={}, error=None, output_filename=None, output_size=0)
+                                  metrics={}, error=None, output_filename=None, output_size=0,
+                                  resolved_checkpoint=None, resolved_quant=[], variant_adapted=False)
             self.pending.append(jid)
             self.state.notify()
             return dict(ok=True, job_id=jid, status="queued", queue_position=len(self.pending))
@@ -178,7 +183,8 @@ class Gateway:
             return dict(ok=True, job_id=jid, stage=j["status"], message=j["error"] or j["status"],
                         elapsed_sec=j.get("finished", time.time()) - j["created"],
                         queue_position=self.pending.index(jid)+1 if jid in self.pending else 0,
-                        **{k: j[k] for k in ("status", "metrics", "error", "output_filename", "output_size")})
+                        **{k: j[k] for k in ("status", "metrics", "error", "output_filename", "output_size",
+                                             "resolved_checkpoint", "resolved_quant", "variant_adapted")})
 
     def queue(self):
         data = optional(self.cfg.comfy_url, "/queue") or {}
@@ -188,6 +194,24 @@ class Gateway:
                 data.setdefault(key, []).extend([i, "tela:"+jid, {}, {}, []] for i, jid in enumerate(ids))
             data["tela_active"] = bool(self.running or self.pending)
         return data
+
+    def has_checkpoint(self, name):
+        return ((self.models / "diffusion_models" / name).is_file()
+                or any(path.is_file() for path in self.models.rglob(name)))
+
+    def resolve_options(self, options):
+        checkpoint = next((opt.removeprefix("checkpoint=") for opt in reversed(options)
+                           if opt.startswith("checkpoint=")), None)
+        fallback = CHECKPOINT_FALLBACKS.get(checkpoint)
+
+        adapted = bool(fallback and not self.has_checkpoint(checkpoint) and self.has_checkpoint(fallback))
+        if adapted:
+            substitutions = {"checkpoint=" + checkpoint: "checkpoint=" + fallback,
+                             "quant=dit=w4a8": "quant=dit=int8"}
+            options = [substitutions.get(opt, opt) for opt in options]
+        quant = [opt.removeprefix("quant=") for opt in options if opt.startswith("quant=")]
+        return options, dict(resolved_checkpoint=fallback if adapted else checkpoint,
+                             resolved_quant=quant, variant_adapted=adapted)
 
     def ensure(self, options):
         flags = []
@@ -239,7 +263,11 @@ class Gateway:
                             raise RuntimeError("ComfyUI queue did not drain")
                     optional(self.cfg.comfy_url, "/free", {"unload_models": True, "free_memory": True})
                     payload = j["payload"]
-                    self.ensure(payload.get("options", []))
+                    options, provenance = self.resolve_options(payload.get("options", []))
+                    with self.state:
+                        payload["options"] = options
+                        j.update(provenance)
+                    self.ensure(options)
                     self.active_backend = "tela"
                     path = Path(payload["out"])
                     path.parent.mkdir()
@@ -276,9 +304,11 @@ class Gateway:
             pass
         models = {k: sorted(p.relative_to(self.models/k).as_posix() for p in (self.models/k).rglob("*")
                             if p.is_file() and p.stat().st_size) for k in GROUPS}
+        fallbacks = {name: fallback for name, fallback in CHECKPOINT_FALLBACKS.items()
+                     if self.has_checkpoint(fallback)}
         ready = daemon is not None and daemon.get("ready", True)
         with self.state:
-            return dict(ok=True, gateway_version="1", tela_bin_ready=version is not None, tela_bin_version=version,
+            return dict(ok=True, checkpoint_fallbacks=fallbacks, gateway_version="1", tela_bin_ready=version is not None, tela_bin_version=version,
                         tela_daemon_running=daemon is not None, tela_ready=ready, available=ready or version is not None,
                         active_backend=self.active_backend, busy=bool(self.running or self.pending),
                         running_job_id=self.running, queue_depth=len(self.pending), gpu=gpu, vram_free_mb=free,

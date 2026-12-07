@@ -104,6 +104,8 @@ def submit(shot, cfg, persist, progress_cb=None, *, target_slot=None, target_url
         folder = f"aigc_job_{int(time.time())}_{uuid.uuid4().hex[:8]}"
         binding = dict(endpoint_slot=slot, is_local=is_local, base_url=base, upload_subfolder=folder, prompt_id=None,
                        client_id=uuid.uuid4().hex, progress_started=progress.started)
+        if is_local and shot.get("tiled_vae"):
+            binding["tiled_vae"] = True
         graph = copy.deepcopy(shot["graph"])
         try:
             count = len(shot["input_files"])

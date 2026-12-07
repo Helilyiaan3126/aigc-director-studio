@@ -6,7 +6,7 @@
   "backend": "tela",
   "default_target": "local:tela",
   "enabled": false,
-  "pro_enabled": true,
+  "pro_enabled": false,
   "max_refs": 2,
   "presets": {
     "16:9": [

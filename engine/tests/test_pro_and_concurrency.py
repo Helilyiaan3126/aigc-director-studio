@@ -118,7 +118,7 @@ class ProTests(unittest.TestCase):
             self.assertEqual(list(pro), ["local_demo"])
             self.assertEqual(compiler.build_profile_schema(pro["local_demo"])["backend"], "local")
             self.assertEqual(list(compiler.load_profiles(self.profiles, edition="friend")), ["legacy"])
-            self.assertEqual(list(compiler.load_profiles(self.profiles, edition="pro", include_disabled=False)), ["legacy"])
+            self.assertEqual(list(compiler.load_profiles(self.profiles, edition="pro", include_disabled=False)), ["local_demo"])
             self.assertEqual(len(compiler.load_profiles(self.profiles, include_disabled=True)), 3)
 
     def test_four_lane_overlap_and_local_profile_switch(self):
@@ -195,7 +195,10 @@ class ProTests(unittest.TestCase):
         self.assertTrue(mgr.check_idle_shutdown(cfg, has_active_jobs_fn=lambda: True, active_slots_fn=lambda: {"backup"}))
         self.assertEqual(fake.stops, ["primary-test"])
         busy.clear()
-        mgr.power_off_now(cfg, slot="gpu3", has_active_jobs_fn=lambda: False)
+        cfg.update(AUTODL_ERROR_HOLD_MAX_MINUTES=3, AUTODL_IDLE_SHUTDOWN_MINUTES=0)
+        now[0] += 60
+        self.assertFalse(mgr.check_idle_shutdown(cfg, has_active_jobs_fn=lambda: True))
+        self.assertTrue(mgr.check_idle_shutdown(cfg, has_active_jobs_fn=lambda: False))
         self.assertEqual(fake.running, {"backup-test"})
         status = mgr.get_public_status(cfg)
         self.assertEqual(len(status["slots"]), 3)
@@ -372,6 +375,35 @@ class ProTests(unittest.TestCase):
                 self.assertFalse(acquired.wait(.05))
             future.result(timeout=1)
             self.assertTrue(acquired.is_set())
+
+    def test_profile_chain_respects_manual_quality_and_aggregates_failures(self):
+        cfg = dict(AUTODL_TOKEN="test", AUTODL_PRIMARY_INSTANCE_UUID="p",
+                   AUTODL_EXTRA_INSTANCES_JSON=[dict(slot="quality", uuid="q", manualOnly=True)],
+                   FEATURE_LOCAL_GPU=True)
+        cloud = FakeCloud({"p": "http://primary.invalid", "q": "http://quality.invalid"})
+        mgr = power.AutodlPowerManager(client_factory=lambda *_: cloud, probe_ready_fn=lambda *_: True)
+        self.patch(executors, "AUTODL_MANAGER", mgr)
+        self.enterContext(patch.object(executors, "update_job"))
+        self.enterContext(patch.object(executors, "submit", side_effect=lambda *args, target_slot, **kw: {"slot": target_slot}))
+        self.enterContext(patch.object(executors, "collect", side_effect=lambda shot, cfg, binding, **kw: binding))
+        def run(tier, config=cfg):
+            return executors._execute("job", dict(profile=f"cloud_u32_{tier}p", compute_target="auto"), config, None)
+        for tier in (480, 768):
+            self.assertEqual(run(tier)["slot"], "primary")
+        self.assertEqual(cloud.wakes, ["p"])
+        self.assertEqual(run(1080)["slot"], "quality")
+        self.assertEqual(cloud.wakes, ["p", "q"])
+        self.assertEqual(run(1080, dict(cfg, AUTODL_EXTRA_INSTANCES_JSON=[]))["slot"], "primary")
+        cloud.running.clear()
+        wake = cloud.power_on
+        with patch.object(cloud, "power_on", side_effect=lambda uid: {"code": "InternalError"} if uid == "q" else wake(uid)) as attempts:
+            self.assertEqual(run(1080)["slot"], "primary")
+            self.assertEqual([c.args[0] for c in attempts.call_args_list], ["q", "p"])
+        self.assertFalse(mgr._pool(cfg)["quality"].error_hold)
+        cloud.running.clear()
+        with patch.object(cloud, "power_on", return_value={"code": "InternalError"}):
+            with self.assertRaisesRegex(executors.BeforeSubmission, "cloud:quality.*库存不足.*cloud:primary.*库存不足.*可手动切至本机显卡执行"):
+                run(1080)
 
     def test_manual_only_extra_slot_never_auto_wakes_but_supports_explicit_and_idle(self):
         cfg = dict(

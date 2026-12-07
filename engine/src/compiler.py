@@ -80,7 +80,7 @@ def load_profiles(profiles_dir: Path | None = None, *, include_disabled: bool | 
 
     config = load_engine_config()
     edition = edition or config["STUDIO_EDITION"]
-    visibility = "pro_enabled" if include_disabled is None and edition == "pro" else "enabled"
+    visibility = "pro_enabled" if edition == "pro" else "enabled"
     if include_disabled is None:
         include_disabled = os.environ.get("H3_SHOW_ALL_PROFILES", "").strip() == "1"
 
@@ -96,7 +96,8 @@ def load_profiles(profiles_dir: Path | None = None, *, include_disabled: bool | 
         pid = str(data.get("id") or manifest_path.name.removesuffix(".profile.json")).strip()
         tpl = str(data.get("template") or "").strip()
         tela = data.get("backend") == "tela"
-        if tela and not include_disabled and not (tela_available(dict(config, STUDIO_EDITION=edition)) or cloud_slots(config)):
+        if (tela and not include_disabled and not default_target(data, edition).startswith("cloud:")
+                and not (tela_available(dict(config, STUDIO_EDITION=edition)) or cloud_slots(config))):
             continue
         if not pid or (not tela and not tpl):
             continue
@@ -272,13 +273,13 @@ def _derive_hints(kind: str, fps: int, uses_speed_slider: bool) -> dict[str, Any
 
 
 def default_target(profile, edition=None):
+    if profile.get("default_target"):
+        return profile["default_target"]
     if profile.get("backend") == "tela":
         cfg = load_engine_config()
         if edition:
             cfg = dict(cfg, STUDIO_EDITION=edition)
         return "cloud:auto" if not tela_available(cfg) and cloud_slots(cfg) else "local:tela"
-    if profile.get("default_target"):
-        return profile["default_target"]
     if profile["id"].startswith("local_") and _profile_kind(profile) == "video":
         if (edition or load_engine_config()["STUDIO_EDITION"]) == "pro":
             return "local:video"
@@ -322,6 +323,7 @@ def build_profile_schema(profile: dict[str, Any]) -> dict[str, Any]:
         "label": profile["label"],
         "backend": "tela" if profile.get("backend") == "tela" else "local" if default_target(profile).startswith("local:") else "remote_http",
         "default_target": default_target(profile),
+        **{key: profile[key] for key in ("target_chain", "vram_tier", "tolerations", "local_tiled_vae") if key in profile},
         "enabled": profile.get("enabled") is True if profile.get("backend") == "tela" else bool(profile.get("enabled", True)),
         "pro_enabled": bool(profile.get("pro_enabled", True)),
         "order": int(profile.get("order", 999)),
@@ -1193,6 +1195,7 @@ def compile_shot(spec: dict[str, Any], profiles_dir: Path | None = None) -> dict
         "profile_label": profile["label"],
         "compute_target": compute_target,
         "default_target": profile["default_target"],
+        **{key: profile[key] for key in ("target_chain", "vram_tier", "tolerations", "local_tiled_vae") if key in profile},
         "backend": backend,
         "mode": mode,
         "media_type": "image" if kind == "image" else "video",

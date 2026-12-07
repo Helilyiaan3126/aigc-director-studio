@@ -15,6 +15,7 @@ import uuid
 from urllib.parse import quote, urlsplit
 
 import remote_http_runner as remote
+from autodl_power import _comfy_get_json
 from comfy_progress import Progress
 
 from compute_targets import tela_available
@@ -297,6 +298,7 @@ def execute(shot, cfg, progress_cb=None):
                                         "fps", "seed", "input_files", "prompt_zh")}
         path = root / (shot["shot_id"] + "_receipt.json")
         receipt.update(resolution=f"{shot['width']}x{shot['height']}", backend="tela", exec_mode=mode,
+                       actual_checkpoint=spec["checkpoint"], actual_quant=spec["quant"], variant_adapted=False,
                        endpoint_slot="local:tela", is_local=True, finished_at=now_iso(), tela_metrics=metrics,
                        tela_spec_summary={k: v for k, v in spec.items() if k not in ("prompt", "prompt_neg")},
                        receipt_path=str(path))
@@ -330,6 +332,10 @@ def upload_remote(cfg, base_url, source_path):
 
 
 def submit_remote(shot, cfg, persist, progress_cb=None, *, target_slot, target_url):
+    status, health = _comfy_get_json(target_url, "/tela/health", cfg, timeout=4)
+    if (status != 200 or not isinstance(health, dict)
+            or health.get("ok") is not True or health.get("available") is not True):
+        raise remote.BeforeSubmission("云端实例未安装或未就绪 Tela 网关")
     spec = shot["tela_spec"]
     progress = Progress(progress_cb)
     progress.emit("uploading", 4)
@@ -436,7 +442,8 @@ def collect_remote(shot, cfg, binding, progress_cb=None):
         receipt.update(exec_mode="remote_gateway", backend="tela", endpoint_slot=binding["endpoint_slot"],
                        tela_job_id=binding["tela_job_id"], is_local=False, finished_at=now_iso(),
                        resolution=f"{shot['width']}x{shot['height']}", media_type=media,
-                       tela_metrics=state.get("metrics"), receipt_path=str(path),
+                       actual_checkpoint=state.get("resolved_checkpoint"), actual_quant=state.get("resolved_quant"),
+                       variant_adapted=state.get("variant_adapted"), tela_metrics=state.get("metrics"), receipt_path=str(path),
                        tela_spec_summary={k: v for k, v in shot["tela_spec"].items() if k not in ("prompt", "prompt_neg")})
         receipt[media + "_path"] = str(dest)
         receipt["all_" + media + "s"] = [str(dest)]

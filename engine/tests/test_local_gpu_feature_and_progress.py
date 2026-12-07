@@ -2,6 +2,7 @@ import base64
 import hashlib
 import io
 import json
+import os
 import shutil
 import struct
 import subprocess
@@ -62,11 +63,34 @@ class LocalGpuFeatureTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             route({"compute_target": "local:image"}, {}, friend_cfg)
 
+    def test_friend_local_tela_uses_feature_switch_and_opt_out(self):
+        (self.root / "engine_config.json").write_text("{}")
+        self.enterContext(patch.object(engine_settings, "ROOT", self.root))
+        self.enterContext(patch.object(compute_targets, "_comfy_get_json", return_value=(503, None)))
+        self.enterContext(patch.dict(os.environ, {"FEATURE_LOCAL_GPU": "true", "STUDIO_EDITION": "friend",
+                                                 "TELA_BIN": sys.executable}, clear=True))
+        self.enterContext(patch("shutil.which", return_value=None))
+        cfg = engine_settings.load_engine_config()
+        self.assertTrue(cfg["LOCAL_TELA_ENABLED"])
+        self.assertTrue(compute_targets.tela_available(dict(cfg, LOCAL_TELA_URL="")))
+        def lanes(cfg):
+            return [row["id"] for row in compute_targets.list_compute_targets(cfg)["targets"] if row["kind"] == "local"]
+        self.assertEqual(lanes(cfg), ["local:video", "local:image", "local:tela"])
+        for flags in ({"FEATURE_LOCAL_GPU": "false"}, {"LOCAL_TELA_ENABLED": "off"}, {"LOCAL_TELA_URL": "disabled"}):
+            with patch.dict(os.environ, flags):
+                cfg = engine_settings.load_engine_config()
+                self.assertFalse(cfg["LOCAL_TELA_ENABLED"])
+                self.assertEqual((cfg["TELA_BIN"], cfg["LOCAL_TELA_URL"]), ("", ""))
+                self.assertEqual(lanes(cfg), ["local:video", "local:image"] if cfg["FEATURE_LOCAL_GPU"] else [])
+        with patch.dict(os.environ, TELA_BIN=""), patch("shutil.which", return_value=sys.executable):
+            self.assertTrue(engine_settings.load_engine_config()["LOCAL_TELA_ENABLED"])
+
     def make_cli(self):
         scripts = self.root / "scripts"
         scripts.mkdir()
         for name in ("studio.mjs", "shared.mjs"):
             shutil.copy(ROOT / "scripts" / name, scripts)
+        shutil.copytree(ROOT / "scripts/lib", scripts / "lib")
         subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
 
     def cli(self, *args, ok=True):
@@ -74,6 +98,11 @@ class LocalGpuFeatureTests(unittest.TestCase):
                                 capture_output=True, encoding="utf8")
         self.assertEqual(result.returncode, 0 if ok else 1, result.stdout + result.stderr)
         return result.stdout
+
+    def test_release_check_with_tela_profiles(self):
+        self.make_cli()
+        shutil.copytree(ROOT / "engine/profiles", self.root / "engine/profiles")
+        self.assertIn("tela_w4a8_pika_480p", self.cli("release-check"))
 
     def test_release_guards_friend_local_default(self):
         self.make_cli()

@@ -4,8 +4,8 @@
   "mode": "i2va",
   "kind": "video",
   "backend": "tela",
-  "default_target": "local:tela",
-  "enabled": false,
+  "default_target": "cloud:auto",
+  "enabled": true,
   "pro_enabled": true,
   "max_refs": 2,
   "presets": {
@@ -49,7 +49,7 @@
     "vram_budget": "auto",
     "preload_codecs": "auto"
   },
-  "order": 6,
+  "order": 90,
   "summary": "Tela W4A8 + 8步 FL2VA 加速 · 1080P 极速高清首尾帧（纯首尾帧，严格 32 倍数分辨率）",
   "steps": 8,
   "sampler": "euler",
@@ -134,5 +134,8 @@
     "minFrames": 39,
     "maxFrames": 362,
     "promptLanguage": "zh"
-  }
+  },
+  "target_chain": ["cloud:quality", "cloud:auto"],
+  "vram_tier": "high",
+  "tolerations": ["high-vram"]
 }
