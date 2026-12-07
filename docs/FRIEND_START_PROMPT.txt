@@ -14,24 +14,24 @@
    - 注意：一旦 Node.js 就位，一律优先跑 node scripts/studio.mjs <子命令> 绕开 Windows PowerShell 脚本拦截；如果电脑里没有安装 Codex CLI 属于正常可选项，绝不要报错阻断，工作台会自动切换云端生图。
 
 2. 初始化依赖与示范工程：
-   - 运行 node scripts/studio.mjs setup，等待后台依赖与《植青小屋》示范工程（zhiqing-demo）拉取完成（如国内网络拉取示范工程超时，按指南带代理重试或提醒我问朋友拿离线包，先 --skip-demo 也能先用）。
+   - 运行 node scripts/studio.mjs setup，等待后台依赖与《植青小屋》示范工程（zhiqing-demo）拉取完成（如当前沙箱不能写默认 ~/AIGC-Studio，请按 doctor/setup 提示传 --studio-root "<可写目录>"；如国内网络受限，可传 --proxy "<代理URL>"，下载支持断点续传，中断后直接重跑即可继续，不会从 0% 重来）。
 
 3. 加载最新 V4 导演提示词技能与连接画布 MCP：
    - 加载并对齐仓库内最新版已适配好友版的 skills/h3 技能（主入口 skills/h3/SKILL.md，配合按需附页 references/modes-and-tags.md、references/director-craft.md、references/workbench-and-profiles.md），以后写或改分镜提示词严格遵守该规范。
-   - 按你当前的客户端类型运行 node scripts/install-mcp.mjs --client <codex|t3|cursor|trae|workbuddy> 注册 aigc-workbench 的 stdio MCP（若无对应参数或不支持自动写入，运行 --client print 打印配置引导我或改用 node scripts/workbench-cli.mjs）。
+   - 按你当前的客户端类型运行 node scripts/install-mcp.mjs --client <codex|t3|cursor|trae|workbuddy> 注册 aigc-workbench 的 stdio MCP（如遇权限拦截，直接把脚本自动打印的 JSON/TOML 片段给我复制进设置，或改用 node scripts/workbench-cli.mjs）。
 
 4. 安全写入云端按需自动开机配置（严禁提交到 Git，严禁在屏幕或聊天里打印完整 Token）：
-   - 运行以下命令把自动开机参数写入本地 .env.local（以后我点生成视频就会自动开机、自动获取最新云端地址，用完空闲 20 分钟自动关机停表，报错不关机）：
-     node scripts/studio.mjs set-remote --autodl-token "<AutoDL Token>" --autodl-primary "<主实例 ID>" [--autodl-backup "<备用实例 ID>"] --idle-minutes 20
-     （如果这次提供的是临时静态云端网址而非实例 ID，则改跑 node scripts/studio.mjs set-remote --primary "<网址>"。）
-   - 请填入以下凭据：
-     AutoDL Token：【这里替换成微信收到的开发者 Token】
+   - 优先引导我在本机终端使用隐藏输入（--prompt-token）或通过环境变量写入，避免把完整 Token 留在聊天和命令历史中；写入完成后立即生效：
+     node scripts/studio.mjs set-remote --autodl-primary "<主实例 ID>" [--autodl-backup "<备用实例 ID>"] --idle-minutes 20 --prompt-token
+     （或在终端通过临时环境变量：--autodl-token-env AUTODL_TOKEN；若本次只给了静态云端网址而非实例 ID，改用 --primary "<网址>"。）
+   - 若下面已直接附带了临时部署凭据，请用 --autodl-token-env 写入并在完成后提醒我尽快让朋友轮换该 Token：
+     AutoDL Token：【尽量留空并在本机终端隐藏输入；如临时粘贴，部署后请让维护者轮换】
      主实例 ID：【这里替换成微信收到的主实例 ID，如 pro-xxxxxxxxxxxx】
      备用实例 ID（没有请整行删掉）：【可选】
 
 5. 启动工作台并做健康验收：
-   - 运行 node scripts/studio.mjs start 启动全部本地服务；
-   - 运行 node scripts/studio.mjs health 逐项确认引擎、Bridge、前端、生图通路与云端自动开机配置均正常。
+   - 运行 node scripts/studio.mjs start 启动全部本地服务（如某一步失败会自动回滚清理并给出修复建议）；
+   - 运行 node scripts/studio.mjs health 逐项确认引擎、Bridge、前端、生图通路与云端自动开机配置均正常；如遇异常运行 node scripts/studio.mjs diagnose 输出一键脱敏诊断报告。
 
 6. 全部完成后，用简单直白的大白话告诉我：
    - 我可以直接打开的两个本地网址（优先推荐嵌在右侧小窗口用的 http://127.0.0.1:17372/embed，以及大屏总控台 http://127.0.0.1:17372）；

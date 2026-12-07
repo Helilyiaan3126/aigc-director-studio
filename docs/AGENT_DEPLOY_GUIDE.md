@@ -38,11 +38,15 @@ node scripts/studio.mjs doctor
 | **pnpm** | 可选（推荐 >= 10） | `npm install -g pnpm` | `npm install -g pnpm` | 未装时 `setup` 自动降级走 `npm` |
 | **Codex CLI** | 可选 | `npm install -g @openai/codex` | `npm install -g @openai/codex` | **未装绝不报错**：工作台自动切换为云端 `H3 Image` 生图 |
 
-### 常见裸机排障 3 条（直接对照处理）
+### 常见裸机与 macOS 沙箱排障 4 条（直接对照处理）
 
-1. **Windows PowerShell 禁止运行脚本（执行策略拦截）**：一旦 Node 装好，一律直接跑 `node scripts/studio.mjs <子命令>`，天然不受 PowerShell 执行策略拦截；尚未装 Node 前如需跑 `.ps1`，使用 `powershell -ExecutionPolicy Bypass -File .\scripts\doctor.ps1`。
-2. **Windows 微软商店假 Python（`WindowsApps\python.exe`）**：部分 Win10/11 默认把 `python` 指向应用商店跳转页，导致建 `.venv` 失败；`doctor` 会标红点破，按上表装真 Python 3.12，并在 Windows「系统设置 → 应用 → 高级应用设置 → 应用执行别名」里关掉 `python.exe` 和 `python3.exe` 即可。
-3. **示范工程下载超时或较慢（约 270MB）**：`setup` 会实时打印下载百分比；若国内直连 GitHub Releases 过慢，可开启代理后附带 `NODE_USE_ENV_PROXY=1` 重试，或先传 `--skip-demo` 跑通服务再补跑 `node scripts/studio.mjs download-demo --zip <本地压缩包路径>`。
+1. **macOS 应用内签名 Node 导致前端启动报 `ERR_DLOPEN_FAILED` / `Team IDs`**：如果当前 AI 客户端内置的 Node 来自 `/Applications/*.app/Contents/...`，macOS 会拦截 Rollup、Tailwind Oxide 与 LightningCSS 的原生 `.node` 模块。`doctor` 会标出签名宿主风险，`setup` 会优先查找本机独立 Node（Homebrew / nvm / fnm / volta / mise / asdf），无独立 Node 时在 macOS 自动通过 Homebrew 或拉取官方校验版 Node 22 LTS 到仓库内 `.studio-tools/node/` 并写入 `.env.local` 的 `STUDIO_NODE_BIN`。`start` 会自动切换至独立 Node 启动 Bridge 与 Web。
+2. **默认 `~/AIGC-Studio` 在沙箱内无写入权限（`EPERM`）**：`doctor` 和 `setup` 会前置实测目录写权限并给出仓库外可用候选路径；直接传参指定即可（`setup` 会把实际绝对路径自动写入 `.env.local` 的 `STUDIO_ROOT`）：
+   ```bash
+   node scripts/studio.mjs setup --studio-root "<可写的独立目录>/AIGC-Studio"
+   ```
+3. **Python 版本过低（如 macOS 自带 3.9）或 Windows 微软商店假 Python**：`doctor` 会自动扫描 `uv`、Homebrew、`pyenv`、官方 Framework 与 Conda（无需手动改 `PATH`）；macOS/Linux 缺 Python >= 3.10 时，`setup` 会自动尝试 `uv python install 3.12`（主目录不可写时自动落到仓库内 `.studio-tools/python/`）并持久化 `STUDIO_PYTHON_BIN`。Windows 如命中 `WindowsApps\python.exe`，装完 Python 3.12 后在系统设置「应用执行别名」关闭 `python.exe` / `python3.exe`。
+4. **网络受限或示范工程下载中断（约 258MB）**：`setup` 开跑前会探测 `registry.npmjs.org`、`pypi.org`、`github.com`，区分 DNS、超时、代理、权限与包缺失；支持 `--proxy <URL>` 透传代理。示范工程支持 HTTP `Range` 断点续传与预计剩余时间显示，中途断开后直接重跑 `node scripts/studio.mjs setup` 或 `node scripts/studio.mjs download-demo` 即可接着下，不会从 0% 重来；也可用 `--skip-demo` 先启动服务，后续再补 `--demo-zip <本地压缩包路径>`。
 
 ---
 
@@ -54,34 +58,40 @@ cd aigc-director-studio
 node scripts/studio.mjs doctor
 ```
 
-体检全绿（`Codex` 标提示属正常，不阻塞）后，执行一键首次安装（自动创建独立 `STUDIO_ROOT`、初始化 `.env.local`、建立 `engine/.venv`、安装工作台依赖，并带进度条拉取示范工程到 `STUDIO_ROOT/projects/zhiqing-demo/`）：
+体检通过（`Codex` 标提示属正常，不阻塞）后，执行一键首次安装（自动写入实际 `STUDIO_ROOT` 到 `.env.local`、补齐 macOS 独立 Node/Python、建立 `engine/.venv`、安装工作台依赖，并带速度与剩余时间提示断点续传拉取示范工程到 `STUDIO_ROOT/projects/zhiqing-demo/`）：
 
 - **通用首选（Win / Mac 均可用，免 PowerShell 执行策略问题）**：
   ```bash
   node scripts/studio.mjs setup
+  # 沙箱无法写主目录或需要代理时：
+  node scripts/studio.mjs setup --studio-root "<可写独立路径>/AIGC-Studio" --proxy "http://127.0.0.1:7890"
   ```
 - **Windows (PowerShell)**：`powershell -ExecutionPolicy Bypass -File .\scripts\setup.ps1`
 - **macOS / Linux (Terminal)**：`bash scripts/setup.sh`
 
-如果用户本地已有离线示范压缩包 `zhiqing-demo-v1.0.0.zip`，可传 `--demo-zip <路径>` 离线解压；如果 `STUDIO_ROOT/projects/zhiqing-demo` 已存在，脚本会自动跳过，绝不覆盖。
+`setup` 会把进度记在 `.studio-logs/setup-state.json`，中途失败后直接重跑（默认续跑，也可显式加 `--resume`）会跳过已完成项并保留已有依赖；需要重装依赖可加 `--force`（仍绝不覆盖已有 `zhiqing-demo`）。本地已有离线压缩包时可传 `--demo-zip <路径>`。
 
 ---
 
 ## 3. 注入云端按需自动开机凭据（AutoDL Pro API / 或静态地址）
 
 ### 方式 A（推荐，一次配置永久自动开机与空闲 20 分钟停表）
-拿到维护者通过微信私发的 `AUTODL_TOKEN` 与主/备实例 ID（如 `pro-xxxxxxxxxxxx`）后，直接用内置命令安全写入 `.env.local`（**严禁把 Token 或实例 ID 写进 Git 或打印在终端**）：
+拿到维护者通过微信私发的 `AUTODL_TOKEN` 与主/备实例 ID（如 `pro-xxxxxxxxxxxx`）后，优先用**交互式隐藏输入**或**环境变量/文件**写入 `.env.local`，尽量不要把完整 Token 留在聊天记录或命令行历史里（如曾粘贴进聊天，请通知维护者尽快轮换 Token）：
 
 ```bash
-# 仅主实例
+# 推荐 1：终端交互隐藏输入（输入时显示星号，不留 shell 历史）
 node scripts/studio.mjs set-remote \
-  --autodl-token "<AUTODL_TOKEN>" \
   --autodl-primary "<pro-primary-uuid>" \
-  --idle-minutes 20
+  --idle-minutes 20 \
+  --prompt-token
 
-# 主 + 备实例（推荐：主实例无库存自动切备实例）
+# 推荐 2：通过临时环境变量写入（适合自动化终端）
+# macOS / Linux: AUTODL_TOKEN="<TOKEN>" node scripts/studio.mjs set-remote --autodl-token-env AUTODL_TOKEN --autodl-primary "<pro-primary-uuid>" --idle-minutes 20
+# Windows PowerShell: $env:AUTODL_TOKEN="<TOKEN>"; node scripts/studio.mjs set-remote --autodl-token-env AUTODL_TOKEN --autodl-primary "<pro-primary-uuid>" --idle-minutes 20
+
+# 主 + 备实例（也支持 --autodl-token-file <路径> 或 --autodl-token-stdin；旧的 --autodl-token 仍兼容但会打印安全提醒）
 node scripts/studio.mjs set-remote \
-  --autodl-token "<AUTODL_TOKEN>" \
+  --autodl-token-env AUTODL_TOKEN \
   --autodl-primary "<pro-primary-uuid>" \
   --autodl-backup "<pro-backup-uuid>" \
   --idle-minutes 20
@@ -119,6 +129,7 @@ node scripts/install-mcp.mjs --client trae
 node scripts/install-mcp.mjs --client workbuddy   # 写入 ~/.workbuddy/mcp.json
 ```
 
+> **权限不足自动降级**：若沙箱拦截写入 `~/.codex/config.toml` 或客户端配置文件，脚本会明确提示「权限不足，无法写入配置」，并自动打印脱敏后的完整 JSON（Codex/T3 同时给出可直接粘贴的 TOML 片段），手动复制进客户端设置即可。
 > **实测状态说明**：Codex 与 T3 Code 的 stdio MCP 路径已在维护者环境验证通过；Cursor、TRAE、腾讯 WorkBuddy 按公开标准 MCP 配置文件位置提供自动生成，暂未在全部客户端上做冷机实测。若客户端版本更新导致路径变化，使用 `--client print` 复制 JSON 到客户端设置里即可。
 > **普通聊天版豆包**（网页/App 纯对话版）无法连接本地 `127.0.0.1` 与 stdio MCP，不支持本工作台联动。
 
@@ -211,7 +222,12 @@ node scripts/studio.mjs health
 
 ## 7. 常见故障定位
 
-- **画布打开空白或接口 502**：先跑 `node scripts/studio.mjs status`，查看 `.studio-logs/` 下的 `engine.log`、`bridge.log`、`web.log`。
-- **端口冲突（17372 / 17373 / 8199 被占用）**：在 `.env.local` 修改 `WORKBENCH_WEB_PORT`、`WORKBENCH_BRIDGE_PORT`、`H3_ENGINE_PORT` 后重启；Vite 代理与 MCP 会自动读取新端口。
+- **一键收集脱敏诊断信息（排障首选）**：
+  ```bash
+  node scripts/studio.mjs diagnose
+  ```
+  一次性输出系统版本、Node/Python/工具链、端口占用进程、服务健康状态、脱敏配置摘要、三份日志最后 50 行（自动过滤 Token、实例 ID 与远端地址）以及修复建议，可直接复制发给维护者。
+- **Web 启动失败或部分启动**：`start` 遇到任意服务（如 Web）启动失败时，会直接打印日志根因诊断并自动回滚清理已启动的 Engine 与 Bridge，不留残留占用端口；若刻意要保留后台服务排查，可传 `node scripts/studio.mjs start --keep-partial`，事后用 `node scripts/studio.mjs stop` 清理。
+- **端口冲突（17372 / 17373 / 8199 被占用或无权探测）**：`doctor` 会区分「当前工作台运行中」「外部进程占用（含 PID 与进程名）」和「沙箱无权监听本地端口」。若确实被其他软件占用，在 `.env.local` 修改 `WORKBENCH_WEB_PORT`、`WORKBENCH_BRIDGE_PORT`、`H3_ENGINE_PORT` 后重启即可。
 - **提交任务提示 `submission_uncertain`**：说明请求已发往云端但在等回执时网络断开；为防重复计费，引擎不会自动重提，请先联系维护者或在云端确认是否已在排队，再决定是否重新提交。
-- **云端地址不可达**：AutoDL 实例关机重开后 6006 公网地址可能变化；向维护者确认最新地址并用 `set-remote` 更新 `.env.local` 后重启引擎即可。
+- **云端地址不可达**：AutoDL 实例关机重开后 6006 公网地址可能变化；若使用静态地址模式，向维护者确认最新地址并用 `set-remote` 更新 `.env.local` 后重启引擎即可。

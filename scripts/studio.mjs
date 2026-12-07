@@ -1,23 +1,29 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
-import net from 'node:net';
+import {createInterface} from 'node:readline/promises';
 import {spawn,spawnSync,execFile} from 'node:child_process';
 import {setTimeout as delay} from 'node:timers/promises';
-import {Transform} from 'node:stream';
-import {pipeline} from 'node:stream/promises';
+import {inspectWebNode,tsFlags} from './lib/runtime-env.mjs';
+import {ensureNode,ensurePython,installCommand} from './lib/bootstrap.mjs';
+import {download,networkPreflight,networkHint,proxyEnv} from './lib/network.mjs';
+import {setupSteps} from './lib/setup-state.mjs';
+import {alive,identity,probePort,portLabel,serviceHealth,stopTracked,waitPortsFree} from './lib/ports.mjs';
+import {diagnosticReport,diagnoseServiceFailure,logTail,redactor} from './lib/diagnose.mjs';
+import {tokenChanges} from './lib/tokens.mjs';
 import {parseArgs} from 'node:util';
-import {repo,local,template,env,win,userRoot,run,python,inspectPython,maskRemoteHost,archive} from './shared.mjs';
+import {repo,local,env,win,rootPath,userRoot,run,python,inspectPython,maskRemoteHost,archive,checkDirWritable,upsertEnvFile,atomicWrite} from './shared.mjs';
 
 const [command,...args]=process.argv.slice(2);
 if(command==='branch') {
   const {runCli}=await import('./branch-launcher.mjs');
   process.exit(await runCli(args));
 }
-const options=Object.fromEntries(['demo-zip','zip','primary','backup','token','autodl-token','autodl-primary','autodl-backup','idle-minutes','concurrency','preferred-slot','edition','local-gpu','local-video','local-image','delay-ms','url','target'].map(k=>[k,{type:'string'}]));
-for(const k of ['skip-demo','force-stop','restart','help','all','json']) options[k]={type:'boolean'};
-const {values:v}=parseArgs({args,options,allowPositionals:command==='check-workflow'});
-const usage='studio.mjs branch <list|create|start|stop|shortcut|remove> | doctor | setup [--demo-zip PATH | --skip-demo] | start | stop | status | health | check-workflow [profile|api.json ...] [--target local:video|local:image|cloud:primary|cloud:backup] [--all] [--json] | release-check | update [--force-stop] [--restart] [--delay-ms MS] | download-demo [--zip PATH] | set-remote [--edition pro|friend] [--local-gpu on|off] [--local-video URL] [--local-image URL] [--autodl-token TOK --autodl-primary UUID] [--autodl-backup UUID] [--concurrency failover|parallel] [--preferred-slot primary|backup] [--idle-minutes N] [--primary URL] [--backup URL] [--token TOKEN]';
+const options=Object.fromEntries(['demo-zip','zip','primary','backup','token','autodl-token','autodl-primary','autodl-backup','idle-minutes','concurrency','preferred-slot','edition','local-gpu','local-video','local-image','delay-ms','url','target','studio-root','proxy','lines','autodl-token-env','autodl-token-file','token-env'].map(k=>[k,{type:'string'}]));
+for(const k of ['skip-demo','force-stop','restart','help','all','json','skip-network-check','resume','force','keep-partial','autodl-token-stdin','prompt-token']) options[k]={type:'boolean'};
+let v;
+try {({values:v}=parseArgs({args,options,allowPositionals:command==='check-workflow'}));}
+catch {console.error('参数格式错误，请查看 node scripts/studio.mjs --help');process.exit(1);}
+const usage='studio.mjs branch <list|create|start|stop|shortcut|remove> | doctor | diagnose [--lines N] [--json] | setup [--studio-root PATH] [--resume | --force] [--proxy URL] [--skip-network-check] [--demo-zip PATH | --skip-demo] | start [--keep-partial] | stop | status | health | check-workflow [profile|api.json ...] [--target local:video|local:image|cloud:primary|cloud:backup] [--all] [--json] | release-check | update [--force-stop] [--restart] [--delay-ms MS] | download-demo [--zip PATH] | set-remote [--edition pro|friend] [--local-gpu on|off] [--local-video URL] [--local-image URL] [--autodl-token-env VAR | --autodl-token-file PATH | --autodl-token-stdin | --prompt-token] [--token-env VAR] [--autodl-primary UUID] [--autodl-backup UUID] [--concurrency failover|parallel] [--preferred-slot primary|backup] [--idle-minutes N] [--primary URL] [--backup URL] [--token TOKEN]';
 const p=(...a)=>path.join(repo,...a);
 const runtime=p('.studio-runtime.json');
 const updateStatusPath=p('.studio-logs','update-status.json');
@@ -26,26 +32,48 @@ const ports=[env.H3_ENGINE_PORT||8199,env.WORKBENCH_BRIDGE_PORT||17373,env.WORKB
 const urls=ports.map(n=>'http://127.0.0.1:'+n);
 const endpoints=[urls[0]+'/api/health',urls[1]+'/api/health',urls[2]+'/'];
 const services=['engine','bridge','web'];
-function copyLocal() {
-  if(!fs.existsSync(local)) fs.copyFileSync(template,local,fs.constants.COPYFILE_EXCL);
+const webDir=p('workbench/web');
+const readState=()=>fs.existsSync(runtime)?JSON.parse(fs.readFileSync(runtime,'utf8')):null;
+const saveState=state=>atomicWrite(runtime,JSON.stringify(state,null,2));
+const portInfo=(state=readState())=>Promise.all(ports.map((port,i)=>probePort(port,services[i],state?.processes.find(s=>s.name===services[i] && state.ports?.[i]===port))));
+function rootAdvice(info) {
+  return '数据目录无法写入（'+info.reason+'）。可运行 '+(info.alternatives.length?info.alternatives:['<可写的独立目录>']).map(dir=>'node scripts/studio.mjs setup --studio-root "'+dir+'"').join(' 或 ');
+}
+async function setupRoot(){
+  let root=rootPath(v['studio-root'] || process.env.STUDIO_ROOT || env.STUDIO_ROOT);
+  let info=checkDirWritable(root,repo);
+  if(!info.ok && !v['studio-root'] && process.stdin.isTTY){
+    console.log(rootAdvice(info));
+    const rl=createInterface({input:process.stdin,output:process.stdout});
+    try {const answer=await rl.question('请输入可写的数据目录：');root=rootPath(answer.trim());} finally {rl.close();}
+    info=checkDirWritable(root,repo);
+  }
+  if(!info.ok) throw Error(rootAdvice(info));
+  return userRoot(root);
 }
 function dependencies(name) {
+  const dependencyDir=name==='engine'?p('engine','.venv'):p('workbench',name,'node_modules');
+  const shared=fs.lstatSync(dependencyDir,{throwIfNoEntry:false})?.isSymbolicLink();
   if(name==='engine') {
-    if(!fs.existsSync(venv)) {
+    if(shared || !fs.existsSync(venv) || spawnSync(venv,['-c','import sys;sys.exit(sys.version_info < (3,10))'],{env,stdio:'ignore',windowsHide:true}).status!==0) {
       const [cmd,...a]=python();
-      run(cmd,[...a,'-m','venv',p('engine','.venv')]);
+      // A branch launcher may share its venv with the main checkout.
+      const executable=shared?fs.realpathSync(cmd):cmd;
+      if(shared) fs.unlinkSync(dependencyDir);
+      run(executable,[...a,'-m','venv',dependencyDir]);
     }
-    run(venv,['-m','pip','install','-r',p('engine','requirements.txt')]);
+    installCommand(venv,['-m','pip','install','-r',p('engine','requirements.txt')],{env,cwd:repo,service:'PyPI'});
   } else {
+    if(shared) fs.unlinkSync(dependencyDir);
     const cwd=p('workbench',name);
     const check=win?['where.exe',['pnpm']]:['pnpm',['--version']];
-    const install=(manager,...args)=>win?run('cmd.exe',['/d','/c',manager,...args],{cwd}):run(manager,args,{cwd});
-    if(spawnSync(...check,{stdio:'ignore'}).status===0){
+    const install=(manager,...args)=>installCommand(win?'cmd.exe':manager,win?['/d','/c',manager,...args]:args,{env,cwd,service:'npm registry'});
+    if(spawnSync(...check,{env,stdio:'ignore',windowsHide:true}).status===0){
       try {
         const flags=fs.existsSync(path.join(cwd,'pnpm-lock.yaml'))?['--frozen-lockfile']:[];
         install('pnpm','install',...flags);
         return;
-      } catch {console.log('pnpm 安装未完成，改用 npm');}
+      } catch(e) {console.log(e.message+' 尝试 npm。');}
     }
     // The web lock includes antd 6 alongside pro-components' antd 5 peer range.
     const peerFlags=name==='web'?['--legacy-peer-deps']:[];
@@ -57,59 +85,27 @@ async function demo(root, supplied) {
   if(fs.lstatSync(path.join(projects,'zhiqing-demo'),{throwIfNoEntry:false})) return console.log('已保留现有 zhiqing-demo');
   const name='zhiqing-demo-v1.0.0.zip';
   let file=supplied?path.resolve(supplied):p('release-artifacts',name);
-  let temp;
-  try {
-    if(!supplied && !fs.existsSync(file)) {
-      temp=fs.mkdtempSync(path.join(os.tmpdir(),'studio-demo-'));
-      file=path.join(temp,name);
-      const url='https://github.com/'+env.STUDIO_GITHUB_REPO+'/releases/download/'+encodeURIComponent(env.STUDIO_DEMO_RELEASE_TAG)+'/'+name;
-      console.log('开始下载示范工程 '+name+' ...');
-      try {
-        const res=await fetch(url,{signal:AbortSignal.timeout(300000)});
-        if(!res.ok) throw Error('HTTP '+res.status);
-        const totalBytes=Number(res.headers.get('content-length')||0);
-        let downloaded=0;
-        let lastPct=-1;
-        let lastLogAt=Date.now();
-        const tracker=new Transform({
-          transform(chunk,enc,cb){
-            downloaded+=chunk.length;
-            const now=Date.now();
-            if(totalBytes>0){
-              const pct=Math.min(100,Math.floor((downloaded/totalBytes)*100));
-              if((pct>=lastPct+5 || now-lastLogAt>=1500) && (pct!==lastPct || now-lastLogAt>=1500)){
-                lastPct=pct;
-                lastLogAt=now;
-                console.log('下载示范工程：'+pct+'% ('+(downloaded/1048576).toFixed(1)+' / '+(totalBytes/1048576).toFixed(1)+' MB)');
-              }
-            } else if(now-lastLogAt>=1500){
-              lastLogAt=now;
-              console.log('下载示范工程：已下载 '+(downloaded/1048576).toFixed(1)+' MB');
-            }
-            cb(null,chunk);
-          }
-        });
-        await pipeline(res.body,tracker,fs.createWriteStream(file));
-        if(totalBytes>0 && lastPct<100) console.log('下载示范工程：100% ('+(downloaded/1048576).toFixed(1)+' / '+(totalBytes/1048576).toFixed(1)+' MB)');
-      } catch(err) {
-        const detail=err instanceof Error?err.message:String(err);
-        throw Error('示范工程下载失败（'+detail+'）。国内网络如连接 GitHub 较慢，可先设置代理并附带 NODE_USE_ENV_PROXY=1 重试，或手动下载 '+name+' 后运行：node scripts/studio.mjs setup --demo-zip <文件路径>');
-      }
+  let part;
+  if(!supplied && !fs.existsSync(file)) {
+    part=p('.studio-logs','downloads',name+'.part');
+    const url='https://github.com/'+env.STUDIO_GITHUB_REPO+'/releases/download/'+encodeURIComponent(env.STUDIO_DEMO_RELEASE_TAG)+'/'+name;
+    try {file=await download(url,part,{env});}
+    catch(e){throw Error(networkHint(e,'GitHub')+' 已保留下载进度，再次运行 download-demo 即可续传。');}
+  }
+  archive('install',file,projects);
+  const cfg=path.join(root,'studio.json');
+  if(fs.existsSync(cfg)) {
+    const parsed=JSON.parse(fs.readFileSync(cfg,'utf8'));
+    if(parsed && (parsed.active_project==null || parsed.active_project==='')) {
+      parsed.active_project='zhiqing-demo';
+      atomicWrite(cfg,JSON.stringify(parsed,null,2));
     }
-    archive('install',file,projects);
-    const cfg=path.join(root,'studio.json');
-    if(fs.existsSync(cfg)) {
-      const parsed=JSON.parse(fs.readFileSync(cfg,'utf8'));
-      if(parsed && (parsed.active_project===null || parsed.active_project===undefined || parsed.active_project==='')) {
-        parsed.active_project='zhiqing-demo';
-        fs.writeFileSync(cfg,JSON.stringify(parsed,null,2));
-      }
-    }
-    console.log(path.join(projects,'zhiqing-demo'));
-  } finally { if(temp) fs.rmSync(temp,{recursive:true,force:true}); }
+  }
+  console.log(path.join(projects,'zhiqing-demo'));
+  if(part) fs.unlinkSync(part);
 }
 async function probe(url,headers={}) {
-  try {return (await fetch(url,{headers,redirect:'error',signal:AbortSignal.timeout(2500)})).ok;}
+  try {const res=await fetch(url,{headers,redirect:'error',signal:AbortSignal.timeout(2500)});await res.body?.cancel();return res.ok;}
   catch {return false;}
 }
 async function probeJson(url,headers={}) {
@@ -136,6 +132,7 @@ function localComfyEndpoints() {
   return {video,image};
 }
 async function status() {
+  console.log('STUDIO_ROOT',redactor(env)(rootPath()));
   const edition=resolveEdition();
   console.log('edition', edition==='pro'?'超测服 (pro · 本机+云端全量工作流)':'好友发布版 (friend)');
   const checks=endpoints.map((url,i)=>[services[i],url,{}]);
@@ -146,14 +143,14 @@ async function status() {
     const url=env['REMOTE_COMFY_'+slot+'_URL'];
     const key=env.REMOTE_COMFY_AUTH_HEADER||'Authorization';
     const token=env.REMOTE_COMFY_TOKEN;
-    checks.push([slot,url && url.replace(/\/$/,'')+'/history?max_items=1',token?{[key]:key.toLowerCase()==='authorization'?'Bearer '+token:token}:{}]);
+    if(url) checks.push([slot, url.replace(/\/$/,'')+'/history?max_items=1',token?{[key]:key.toLowerCase()==='authorization'?'Bearer '+token:token}:{}]);
   }
   const results=await Promise.all(checks.map(async ([label,url,headers])=>{
     if(!url) return [label,null,null];
     if(label==='bridge') {const r=await probeJson(url,headers);return [label,r.ok,r.data];}
     return [label,await probe(url,headers),null];
   }));
-  for(const [label,ok] of results) console.log(label, ok===null?'未配置':ok?'在线':'无响应');
+  for(const [label,ok] of results.filter(([label])=>!['PRIMARY','BACKUP'].includes(label))) console.log(label,ok?'在线':'无响应');
   const bridgeHealth=results[1]?.[2];
   if(bridgeHealth && typeof bridgeHealth.codexImageAvailable==='boolean') {
     console.log('codex_image', bridgeHealth.codexImageAvailable?'可用（默认优先 · 免云端显卡）':'未检测到（回退云端 H3 Image）');
@@ -162,16 +159,30 @@ async function status() {
   const cloudPower=bridgeHealth?.cloudPower;
   const hasAutodl=hasAutodlEnv || Boolean(cloudPower?.configured);
   if(hasAutodl) {
+    const slots=Array.isArray(cloudPower?.slots)?cloudPower.slots:[];
+    const ids=['primary','backup'].flatMap((slot,i)=>{
+      const id=env['AUTODL_'+slot.toUpperCase()+'_INSTANCE_UUID'] || slots.find(s=>s.slot===slot)?.maskedInstance;
+      return id?[(i?'备实例 ':'主实例 ')+maskId(id)]:[];
+    });
+    console.log('AutoDL Pro API: 已配置'+(ids.length?'（'+ids.join(' / ')+'）':''));
+    const idle=Number(cloudPower?.idleShutdownMinutes??env.AUTODL_IDLE_SHUTDOWN_MINUTES??20);
+    console.log('自动关机: '+(Number.isFinite(idle)?idle:20)+' 分钟（报错保机）');
     const phase=cloudPower?.phase;
-    const mode=(cloudPower?.concurrencyMode||env.AUTODL_CONCURRENCY_MODE||'failover').toLowerCase()==='parallel'?'双机并发':'主备容灾';
-    const label=phase==='ready'?'已开机就绪':(phase==='waking'||phase==='waiting_comfy')?'开机中':phase==='error'?'开机异常':'待机中（发片自动开机 · 空闲自动停表）';
-    console.log('autodl_power', label+' · '+mode);
-    if(Array.isArray(cloudPower?.slots) && cloudPower.slots.length) {
-      for(const s of cloudPower.slots) {
-        console.log('  slot:'+s.slot, (s.phase||'idle')+(s.maskedInstance?' ('+s.maskedInstance+')':''));
-      }
-    }
+    const mode=(cloudPower?.concurrencyMode||env.AUTODL_CONCURRENCY_MODE)==='parallel'?'双机并发':'主备容灾';
+    const phaseLabels={
+      ready:'已开机就绪',
+      waking:'开机中',
+      waiting_comfy:'开机中（等待 ComfyUI 就绪）',
+      stopping:'关机中',
+      error:'开机异常',
+      idle:'待机中（发片自动开机 · 空闲自动停表）',
+      unconfigured:'未配置',
+    };
+    const phaseText=phaseLabels[phase]||(hasAutodlEnv && !bridgeHealth?'待机中（发片自动开机 · 空闲自动停表）':'状态未知');
+    console.log('云端显卡状态: '+phaseText+' · '+mode);
   }
+  const staticSlots=results.filter(([label])=>['PRIMARY','BACKUP'].includes(label));
+  console.log('静态 ComfyUI 地址: '+(staticSlots.length?staticSlots.map(([name,ok])=>name+' '+(ok?'在线':'无响应')).join(' / '):'未配置'));
   if(command==='health') {
     const failed=results.some(([label,ok])=>{
       if(label==='LOCAL_VIDEO' || label==='LOCAL_IMAGE') return false;
@@ -211,90 +222,80 @@ function writeUpdateStatus(payload) {
     fs.writeFileSync(updateStatusPath,data,'utf8');
   }
 }
-async function waitPortsFree(portList, timeoutMs=8000) {
-  const deadline=Date.now()+timeoutMs;
-  while(true) {
-    try {
-      await Promise.all(portList.map(free));
-      return;
-    } catch(err) {
-      if(Date.now()>=deadline) throw err;
-      await delay(200);
-    }
-  }
-}
-function identity(pid) {
-  if(!Number.isSafeInteger(pid)||pid<2) return '';
-  const r=win?spawnSync('powershell.exe',['-NoProfile','-Command','(Get-Process -Id '+pid+' -ErrorAction SilentlyContinue).StartTime.ToUniversalTime().Ticks'],{encoding:'utf8',windowsHide:true}):spawnSync('ps',['-o','lstart=','-p',String(pid)],{encoding:'utf8'});
-  return r.status===0?r.stdout.trim():'';
-}
-async function stop(state) {
-  for(const {pid,birth} of [...state.processes].reverse()) {
-    if(!birth || identity(pid)!==birth) continue;
-    if(win) {
-      // Omit /T when killing our own parent (Bridge) so the detached updater survives to pull and restart.
-      const killArgs=pid===process.ppid?['/PID',String(pid),'/F']:['/PID',String(pid),'/T','/F'];
-      spawnSync('taskkill.exe',killArgs,{stdio:'ignore',windowsHide:true});
-    } else {
-      try{process.kill(-pid,'SIGTERM');}catch{}
-      for(let i=0;i<20 && identity(pid)===birth;i++) await delay(100);
-      if(identity(pid)===birth) {try{process.kill(-pid,'SIGKILL');}catch{}}
-    }
+async function stop(state,opts={}) {
+  const remaining=await stopTracked(state,opts);
+  if(remaining.length){
+    saveState({...state,status:'partial',processes:remaining});
+    throw Error('部分进程仍存活，已保留运行记录，请重新运行 stop。');
   }
   fs.rmSync(runtime,{force:true});
 }
-function free(port) {
-  return new Promise((resolve,reject)=>{
-    const s=net.createServer();
-    s.once('error',()=>reject(Error('端口已占用 '+port)));
-    s.listen(port,'127.0.0.1',()=>s.close(resolve));
-  });
-}
 async function start(root) {
-  if(fs.existsSync(runtime)) throw Error('已有运行记录，请先执行 status 或 stop');
-  await Promise.all(ports.map(free));
+  const previous=readState();
+  if(previous) {
+    const active=previous.processes.some(s=>{
+      if(!alive(s.pid)) return false;
+      const now=identity(s.pid);
+      return !s.birth || !now || now===s.birth;
+    });
+    if((previous.status==='starting' && alive(previous.ownerPid)) || active) throw Error('已有运行记录，请先执行 status 或 stop');
+    fs.rmSync(runtime,{force:true});
+  }
+  const blocked=(await portInfo(null)).filter(s=>s.state!=='free');
+  if(blocked.length) throw Error(blocked.map(portLabel).join('\n'));
+  const node=inspectWebNode(webDir,env,{allowWasmHost:true});
+  if(!node.ok) throw Error(diagnoseServiceFailure('web',node.signedHost || node.attempts.some(a=>a.reason==='native_signature')?'Team ID':'MODULE_NOT_FOUND'));
+  if(node.executable!==process.execPath) console.log('Bridge 和 Web 切换至独立 Node '+node.executable);
   versionCheck();
-  const specs=[[venv,[p('engine/src/server.py')],p('engine')],[process.execPath,[...tsFlags(),p('workbench/bridge/src/index.ts')],p('workbench/bridge')],[process.execPath,[p('workbench/web/node_modules/vite/bin/vite.js'),'--host','127.0.0.1','--port',String(ports[2]),'--strictPort'],p('workbench/web')]];
-  const state={STUDIO_ROOT:root,ports,processes:[]};
-  fs.writeFileSync(runtime,JSON.stringify(state),{flag:'wx'});
+  const preload=env.STUDIO_ROLLUP_WASM==='1'?['--require',p('scripts/lib/rollup-wasm-preload.cjs')]:[];
+  const specs=[[venv,[p('engine/src/server.py')],p('engine')],[node.executable,[...tsFlags(node.version),p('workbench/bridge/src/index.ts')],p('workbench/bridge')],[node.executable,[...preload,p('workbench/web/node_modules/vite/bin/vite.js'),'--host','127.0.0.1','--port',String(ports[2]),'--strictPort'],webDir]];
+  const state={status:'starting',ownerPid:process.pid,STUDIO_ROOT:root,ports,processes:[]};
+  fs.writeFileSync(runtime,JSON.stringify(state),{flag:'wx',mode:0o600});
+  let service='engine',logOffset=0;
   try {
     fs.mkdirSync(p('.studio-logs'),{recursive:true});
     for(const [i,[cmd,a,cwd]] of specs.entries()) {
+      service=services[i];
+      logOffset=fs.statSync(p('.studio-logs',service+'.log'),{throwIfNoEntry:false})?.size||0;
       const log=fs.openSync(p('.studio-logs',services[i]+'.log'),'a');
       let child;
       try {
         child=spawn(cmd,a,{cwd,detached:true,windowsHide:true,stdio:['ignore',log,log],env:{...env,STUDIO_ROOT:root,H3_ENGINE_PORT:String(ports[0]),H3_ENGINE_URL:urls[0],STUDIO_BRIDGE_PORT:String(ports[1]),WORKBENCH_BRIDGE_PORT:String(ports[1]),WORKBENCH_BRIDGE_URL:urls[1]}});
         await new Promise((ok,bad)=>{child.once('spawn',ok);child.once('error',bad);});
       } finally {fs.closeSync(log);}
-      const birth=identity(child.pid);
-      if(!birth) {child.kill();throw Error(services[i]+' 启动失败');}
-      state.processes.push({name:services[i],pid:child.pid,birth});
-      fs.writeFileSync(runtime,JSON.stringify(state,null,2));
+      const entry={name:services[i],pid:child.pid,birth:''};
+      state.processes.push(entry);
       child.unref();
+      saveState(state);
+      entry.birth=identity(child.pid);
+      if(entry.birth) saveState(state);
       const deadline=Date.now()+45000;
-      while(!await probe(endpoints[i])) {
-        if(child.exitCode!==null || Date.now()>deadline) throw Error(services[i]+' 启动失败，请查看 .studio-logs');
+      while(!await serviceHealth(ports[i],services[i])) {
+        if(child.exitCode!==null || child.signalCode!==null || Date.now()>deadline) throw Error(services[i]+' 启动失败，请查看 .studio-logs');
         await delay(250);
       }
     }
+    state.status='running';saveState(state);
     console.log('工作台 '+urls[2]+'\n嵌入式 '+urls[2]+'/embed');
-  } catch(e) {await stop(state);throw e;}
-}
-function tsFlags(){
-  const [major,minor]=process.versions.node.split('.').map(Number);
-  if(major===22 && minor<6) throw Error('原生 TypeScript 服务需要 Node 22.6 或更高版本');
-  return major===22&&minor<18?['--experimental-strip-types']:[];
-}
-function maskId(id) {
-  const raw=String(id||'').trim();
-  if(!raw) return '';
-  return raw.length>8?raw.slice(0,8)+'***':'***';
-}
-function setRemote() {
-  if(!v.primary && !v['autodl-token'] && !v['autodl-primary'] && !v['autodl-backup'] && !v.edition && !v['local-gpu'] && !v['local-video'] && !v['local-image'] && !v.concurrency && !v['preferred-slot'] && !v['idle-minutes']) {
-    throw Error('需要提供至少一项配置参数（如 --edition pro、--local-gpu on|off、--concurrency parallel、--autodl-token/--autodl-primary 或 --primary URL）');
+  } catch(e) {
+    let log='';
+    try {log=logTail(p('.studio-logs',service+'.log'),50,logOffset);}
+    catch {console.error(service+' 日志无法读取');}
+    console.error(diagnoseServiceFailure(service,log+'\n'+e.message));
+    if(log) console.error(redactor(env)(log));
+    const started=state.processes.filter(s=>alive(s.pid));
+    if(v['keep-partial'] && started.length) saveState({...state,status:'partial',processes:started});
+    else {
+      await stop(state,{forceRollback:true});
+      await waitPortsFree(started.map(s=>ports[services.indexOf(s.name)]));
+      if(started.length) console.error('已自动回滚并清理已启动的 '+started.map(s=>s.name).join('、'));
+    }
+    throw Error(service+' 启动失败'+(v['keep-partial'] && started.length?'，已保留部分运行服务，可用 stop 清理':''));
   }
-  const changes={};
+}
+function maskId(id) {return String(id).startsWith('pro-')?'pro-******':'******';}
+async function setRemote() {
+  const changes=await tokenChanges(v,env);
   if(v.edition!==undefined) {
     const ed=v.edition.trim().toLowerCase();
     if(!['pro','friend'].includes(ed)) throw Error('无效的 --edition（仅支持 pro 或 friend）');
@@ -335,12 +336,6 @@ function setRemote() {
     if(!['https:','http:'].includes(u.protocol)||u.username||u.password||u.search||u.hash||/\s/.test(url)) throw Error('需要 HTTP(S) 服务根地址');
     changes['REMOTE_COMFY_'+slot+'_URL']=url.replace(/\/$/,'');
   }
-  if(v.token!==undefined) changes.REMOTE_COMFY_TOKEN=v.token;
-  if(v['autodl-token']!==undefined) {
-    const tok=v['autodl-token'].trim();
-    if(!tok) throw Error('AutoDL Token 不能为空');
-    changes.AUTODL_TOKEN=tok;
-  }
   for(const [slot,uid] of [['PRIMARY',v['autodl-primary']],['BACKUP',v['autodl-backup']]]) {
     if(uid===undefined) continue;
     const clean=uid.trim();
@@ -352,48 +347,51 @@ function setRemote() {
     if(!/^\d+$/.test(raw) || Number(raw)<0 || Number(raw)>1440) throw Error('无效的空闲关机分钟数（需 0–1440）');
     changes.AUTODL_IDLE_SHUTDOWN_MINUTES=String(Number(raw));
   }
-  let content=fs.readFileSync(fs.existsSync(local)?local:template,'utf8');
-  for(const [key,value] of Object.entries(changes)) {
-    if(/[\r\n\0]/.test(value)) throw Error('配置值包含非法字符');
-    const quote=['"',"'"].find(q=>!value.includes(q));
-    if(!quote) throw Error('配置值包含不兼容引号');
-    const line=key+'='+quote+value+quote;
-    const re=new RegExp('^\\s*'+key+'\\s*=.*$','gm');
-    content=re.test(content)?content.replace(re,()=>line):content+'\n'+line+'\n';
-  }
-  const temp=local+'.'+process.pid;
-  fs.writeFileSync(temp,content,{flag:'wx',mode:0o600});
-  fs.renameSync(temp,local);
+  if(!Object.keys(changes).length) throw Error('需要提供至少一项配置参数');
+  upsertEnvFile(local,changes);
   console.log('远端配置已保存，重启工作台后生效');
 }
-function probeCmd(cmd,args) {
-  const r=win&&['pnpm','npm'].includes(cmd)?spawnSync('cmd.exe',['/d','/c',cmd,...args],{encoding:'utf8',windowsHide:true,stdio:['ignore','pipe','pipe']}):spawnSync(cmd,args,{encoding:'utf8',windowsHide:true,stdio:['ignore','pipe','pipe']});
+function probeCmd(cmd,args,childEnv=env) {
+  const options={env:childEnv,encoding:'utf8',windowsHide:true,timeout:6000,stdio:['ignore','pipe','pipe']};
+  const r=win&&['pnpm','npm'].includes(cmd)?spawnSync('cmd.exe',['/d','/c',cmd,...args],options):spawnSync(cmd,args,options);
   return {ok:!r.error&&r.status===0, out:(r.stdout||'').trim()};
+}
+function nodeToolEnv(bin){
+  if(!bin) return env;
+  const key=Object.keys(env).find(k=>k.toLowerCase()==='path')||'PATH';
+  return {...env,[key]:path.dirname(bin)+path.delimiter+(env[key]||'')};
 }
 async function doctor() {
   let hasBlockingError=false;
-  const line=(tag,name,detail)=>console.log(tag+' '+name+'：'+detail);
+  const scrub=redactor(env);
+  const line=(tag,name,detail)=>console.log(tag+' '+name+'：'+scrub(detail));
 
+  try {
+    const root=rootPath(),info=checkDirWritable(root,repo);
+    if(!info.ok) throw Error(rootAdvice(info));
+    line('[通过]','数据目录可写',root);
+  } catch(e){hasBlockingError=true;line('[缺失]','数据目录',e.message);}
   // 1. Git
   const gitRes=probeCmd('git',['--version']);
   if(gitRes.ok) line('[通过]','Git',gitRes.out);
   else { hasBlockingError=true; line('[缺失]','Git','未检测到 Git。Windows: winget install -e --id Git.Git | macOS: brew install git'); }
 
   // 2. Node.js
-  const [nMajor,nMinor]=process.versions.node.split('.').map(Number);
-  if(nMajor>22 || (nMajor===22 && nMinor>=18)) line('[通过]','Node.js',process.version+'（满足 >=22.18 推荐要求）');
-  else if(nMajor===22 && nMinor>=6) line('[提示]','Node.js',process.version+'（可用，但建议升级到 Node 22.18 LTS 以上）');
-  else { hasBlockingError=true; line('[缺失]','Node.js',process.version+' 版本过低，需要 >=22.6（推荐 22.18 LTS 以上）。Windows: winget install -e --id OpenJS.NodeJS.LTS | macOS: brew install node@22'); }
+  const node=inspectWebNode(webDir,env);
+  if(node.ok) line('[通过]','Node.js',node.version+' '+node.executable+(node.signedHost?'（当前为 macOS 应用内 Node，启动时切换）':''));
+  else {hasBlockingError=true;line('[缺失]','Node.js',node.signedHost?'macOS 应用签名限制。运行 node scripts/studio.mjs setup 安装独立 Node。':'需要能加载前端依赖的 Node >=22.6，请运行 setup 或设置 STUDIO_NODE_BIN');}
 
   // 3. Python
   const py=inspectPython();
-  if(py.ok) line('[通过]','Python','Python '+py.version);
+  if(py.ok) line('[通过]','Python','Python '+py.version+'（'+py.source+'）');
   else if(py.isStoreAlias) { hasBlockingError=true; line('[缺失]','Python','检测到 Windows 应用商店占位假命令 WindowsApps\\python.exe，不是可用 Python；请安装 Python 3.12：winget install -e --id Python.Python.3.12，并在系统设置「应用执行别名」中关闭 python.exe'); }
   else { hasBlockingError=true; line('[缺失]','Python',(py.version?'当前为 '+py.version+'，':'未检测到可用版本，')+'需要 Python >= 3.10。Windows: winget install -e --id Python.Python.3.12 | macOS: brew install python@3.12'); }
 
+  if(!py.ok) line('[提示]','Python 自动修复','安装器 '+(Object.entries(py.installers).filter(([,value])=>value).map(([name])=>name).join(' / ')||'未发现')+'。运行 node scripts/studio.mjs setup 自动安装（macOS / Linux），Windows 可用 winget install -e --id Python.Python.3.12');
   // 4. pnpm / npm
-  const pnpmRes=probeCmd('pnpm',['--version']);
-  const npmRes=probeCmd('npm',['--version']);
+  const toolEnv=nodeToolEnv(node.executable);
+  const pnpmRes=probeCmd('pnpm',['--version'],toolEnv);
+  const npmRes=probeCmd('npm',['--version'],toolEnv);
   if(pnpmRes.ok) line('[通过]','包管理器','pnpm '+pnpmRes.out);
   else if(npmRes.ok) line('[提示]','包管理器','npm '+npmRes.out+'（未装 pnpm，安装依赖时将自动降级用 npm）');
   else { hasBlockingError=true; line('[缺失]','包管理器','未检测到 pnpm 或 npm，请重装 Node.js 22 LTS'); }
@@ -413,13 +411,10 @@ async function doctor() {
   }
 
   // 6. Local ports
-  const running=fs.existsSync(runtime);
-  const portStates=await Promise.all(ports.map(async (port,i)=>{
-    if(running && await probe(endpoints[i])) return port+' 运行中（当前工作台）';
-    try { await free(port); return port+' 空闲可用'; }
-    catch { return port+' 被占用（可在 .env.local 调整端口）'; }
-  }));
-  line('[通过]','本地端口',portStates.join(' | '));
+  const portStates=await portInfo();
+  const blockedPorts=portStates.some(s=>['occupied','permission_denied'].includes(s.state));
+  if(blockedPorts) hasBlockingError=true;
+  line(blockedPorts?'[提示]':'[通过]','本地端口',portStates.map(portLabel).join(' | '));
 
   // 7. Codex CLI (optional, never blocking)
   const codexDisabled=['false','0','no','off'].includes((env.CODEX_IMAGE_ENABLED||'').trim().toLowerCase());
@@ -438,8 +433,8 @@ async function doctor() {
   const localComfy=localComfyEndpoints();
   if(localComfy.video || localComfy.image) {
     const localChecks=await Promise.all([
-      localComfy.video ? probe(localComfy.video+'/system_stats').then(ok=>'视频('+localComfy.video+') '+(ok?'在线':'离线')) : Promise.resolve(null),
-      localComfy.image ? probe(localComfy.image+'/system_stats').then(ok=>'生图('+localComfy.image+') '+(ok?'在线':'离线')) : Promise.resolve(null),
+      localComfy.video ? probe(localComfy.video+'/system_stats').then(ok=>'视频 '+(ok?'在线':'离线')) : Promise.resolve(null),
+      localComfy.image ? probe(localComfy.image+'/system_stats').then(ok=>'生图 '+(ok?'在线':'离线')) : Promise.resolve(null),
     ]);
     line('[通过]','本机 ComfyUI',localChecks.filter(Boolean).join(' | '));
   }
@@ -459,7 +454,7 @@ async function doctor() {
   const remoteSlots=[['PRIMARY','主槽'],['BACKUP','备槽']].map(([slot,name])=>[name,(env['REMOTE_COMFY_'+slot+'_URL']||'').trim()]);
   const configuredSlots=remoteSlots.filter(([,u])=>Boolean(u));
   if(!configuredSlots.length && !hasAutodl) {
-    line('[提示]','云端显卡配置','尚未配置（拿到 AutoDL Token 与实例 ID 后运行 node scripts/studio.mjs set-remote --autodl-token "..." --autodl-primary "..." 写入；或用 --primary URL）');
+    line('[提示]','云端显卡配置','尚未配置（拿到 AutoDL Token 与实例 ID 后运行 node scripts/studio.mjs set-remote --autodl-token-env TOKEN --autodl-primary "..." 写入；或用 --primary URL）');
   } else if(configuredSlots.length) {
     const key=env.REMOTE_COMFY_AUTH_HEADER||'Authorization';
     const token=env.REMOTE_COMFY_TOKEN;
@@ -480,9 +475,8 @@ async function doctor() {
 }
 function checkWorkflow() {
   const pyArgs=[p('engine','src','cloud_preflight.py'),...args];
-  const r=fs.existsSync(venv)
-    ? spawnSync(venv,pyArgs,{cwd:repo,env,stdio:'inherit',windowsHide:true})
-    : (()=>{const [cmd,...base]=python();return spawnSync(cmd,[...base,...pyArgs],{cwd:repo,env,stdio:'inherit',windowsHide:true});})();
+  const [cmd,...base]=python();
+  const r=spawnSync(cmd,[...base,...pyArgs],{cwd:repo,env,stdio:'inherit',windowsHide:true});
   if(r.error) throw r.error;
   process.exitCode=r.status??1;
 }
@@ -503,14 +497,27 @@ function releaseCheck() {
   for(const f of files) {
     const data=JSON.parse(fs.readFileSync(path.join(profilesDir,f),'utf8').replace(/^\uFEFF/,''));
     const id=data.id||f.replace(/\.profile\.json$/,'');
-    if(data.enabled!==false && String(data.default_target || '').startsWith('local:')) {
-      hasIssue=true;
-      console.log('[拦截] 好友工作流 '+id+' 默认使用 '+data.default_target);
+    if(data.enabled!==false) {
+      if(![undefined,'remote_http','tela'].includes(data.backend)) {
+        hasIssue=true;
+        console.log('[拦截] 好友工作流 '+id+' 使用不支持的后端 '+data.backend);
+      }
+      const targets=[data.default_target,...(Array.isArray(data.target_chain)?data.target_chain:[])];
+      const localTarget=targets.find(target=>String(target).startsWith('local:'));
+      if(localTarget) {
+        hasIssue=true;
+        console.log('[拦截] 好友工作流 '+id+' 的默认目标或兜底链包含 '+localTarget);
+      }
     }
-    const tpl=data.template;
-    if(!tpl || !fs.existsSync(path.join(profilesDir,tpl))) {
+    if(data.backend==='tela') {
+      if(typeof data.tela?.checkpoint!=='string' || !data.tela.checkpoint.trim()) {
+        hasIssue=true;
+        console.log('[缺失] 工作流 '+id+' 缺少 tela.checkpoint');
+        continue;
+      }
+    } else if(typeof data.template!=='string' || !data.template.trim() || !fs.statSync(path.join(profilesDir,data.template),{throwIfNoEntry:false})?.isFile()) {
       hasIssue=true;
-      console.log('[缺失] 工作流 '+id+' 缺少模板文件 '+tpl);
+      console.log('[缺失] 工作流 '+id+' 缺少模板文件 '+data.template);
       continue;
     }
     if(data.enabled!==false) friendList.push(id+' ('+(data.label||'')+')');
@@ -529,28 +536,72 @@ function releaseCheck() {
     console.log('\n发版前体检通过！合入 main 并推送即可向好友发布。');
   }
 }
+async function setup(root) {
+  env.STUDIO_ROOT=root;
+  upsertEnvFile(local,{STUDIO_ROOT:root});
+  if(!v['skip-network-check']){
+    for(const result of await networkPreflight(env)) console.log((result.ok?'[通过]':'[提示]')+' '+result.host+' '+(result.reason||'可达'));
+  }
+  console.log('[进行中] 检查 Node 和 Python 运行环境');
+  const node=await ensureNode(repo,env);
+  if(node.executable!==process.execPath || env.STUDIO_NODE_BIN){
+    env.STUDIO_NODE_BIN=node.executable;
+    upsertEnvFile(local,{STUDIO_NODE_BIN:node.executable});
+    Object.assign(env,nodeToolEnv(node.executable));
+  }
+  const py=await ensurePython(repo,env);
+  if(py.source!=='PATH' && py.source!=='venv'){
+    env.STUDIO_PYTHON_BIN=py.executable;
+    upsertEnvFile(local,{STUDIO_PYTHON_BIN:py.executable});
+  }
+  console.log('[已完成] Node '+node.version+'，Python '+py.version+'（'+py.source+'）');
+  fs.mkdirSync(path.join(root,'projects'),{recursive:true});
+  const cfg=path.join(root,'studio.json');
+  if(!fs.existsSync(cfg)) fs.writeFileSync(cfg,JSON.stringify({studio_root:root,active_project:null},null,2),{flag:'wx'});
+  const artifacts={
+    engine:()=>fs.existsSync(venv) && spawnSync(venv,['-c','import PIL,sys;sys.exit(sys.version_info < (3,10))'],{env,stdio:'ignore',windowsHide:true}).status===0,
+    bridge:()=>['zod','@modelcontextprotocol/sdk'].every(pkg=>fs.existsSync(p('workbench/bridge/node_modules',pkg,'package.json'))),
+    web:()=>fs.existsSync(p('workbench/web/node_modules/vite/bin/vite.js')) && inspectWebNode(webDir,env).ok,
+    demo:()=>fs.existsSync(path.join(root,'projects/zhiqing-demo')),
+  };
+  await setupSteps({repo,root,artifacts,actions:{engine:()=>dependencies('engine'),bridge:()=>dependencies('bridge'),web:()=>dependencies('web'),demo:()=>demo(root,v['demo-zip'])},force:v.force,skipDemo:v['skip-demo']});
+}
+async function diagnose(){
+  const lines=Number(v.lines??50);
+  if(!Number.isSafeInteger(lines) || lines<0) throw Error('--lines 需要非负整数');
+  const node=inspectWebNode(webDir,env),py=inspectPython();
+  const tools=Object.fromEntries(['pnpm','npm','git'].map(name=>[name,probeCmd(name,['--version'],nodeToolEnv(node.executable)).out||null]));
+  for(const name of ['uv','brew']) tools[name]=py.installers[name]?probeCmd(py.installers[name],['--version']).out:null;
+  let state;
+  try {state=readState();} catch {state={status:'运行记录无法读取',processes:[]};}
+  const [portStates,health]=await Promise.all([portInfo(state),Promise.all(ports.map((port,i)=>serviceHealth(port,services[i])))]);
+  const report=diagnosticReport({env,root:rootPath(),node,python:py,tools,ports:portStates,health:Object.fromEntries(services.map((name,i)=>[name,health[i]])),runtime:state,logsDir:p('.studio-logs'),lines});
+  const rootInfo=checkDirWritable(rootPath(),repo);
+  if(!rootInfo.ok) report.fixes.push(rootAdvice(rootInfo));
+  const scrub=redactor(env);
+  const formatted=JSON.stringify(report,(_key,value)=>typeof value==='string'?scrub(value):value,2);
+  if(v.json) return console.log(formatted);
+  for(const [section,value] of Object.entries(JSON.parse(formatted))){
+    console.log('\n'+section);
+    if(section==='logs'){
+      for(const [name,tail] of Object.entries(value)) console.log(name+'.log\n'+tail);
+    } else console.log(typeof value==='string'?value:JSON.stringify(value,null,2));
+  }
+}
 async function main(){
   if(!command||command==='--help'||v.help) return console.log(usage);
   if(command==='doctor') return doctor();
   if(command==='check-workflow') return checkWorkflow();
   if(command==='release-check') return releaseCheck();
   if(Number(process.versions.node.split('.')[0])<22) throw Error('需要 Node >=22');
-  const root=userRoot();
-  const readState=()=>JSON.parse(fs.readFileSync(runtime,'utf8'));
+  if(command==='diagnose') return diagnose();
+  if(v.proxy) Object.assign(env,proxyEnv(v.proxy));
   switch(command){
-    case 'setup': {
-      tsFlags();python();copyLocal();
-      fs.mkdirSync(path.join(root,'projects'),{recursive:true});
-      const cfg=path.join(root,'studio.json');
-      if(!fs.existsSync(cfg)) fs.writeFileSync(cfg,JSON.stringify({studio_root:root,active_project:null},null,2),{flag:'wx'});
-      for(const name of services) dependencies(name);
-      if(!v['skip-demo']) await demo(root,v['demo-zip']);
-      break;
-    }
-    case 'start':return start(root);
+    case 'setup':return setup(await setupRoot());
+    case 'start':return start(userRoot());
     case 'stop':if(fs.existsSync(runtime)) await stop(readState());else console.log('无运行记录');break;
     case 'status':case 'health':return status();
-    case 'download-demo':return demo(root,v.zip);
+    case 'download-demo':return demo(userRoot(),v.zip);
     case 'set-remote':return setRemote();
     case 'update':{
       const delayMs=Math.min(5000,Math.max(0,Number(v['delay-ms']||0)||0));
@@ -567,7 +618,7 @@ async function main(){
           if(!v['force-stop']) throw Error('请确认生成任务已结束，再 stop 或 update --force-stop');
           const state=readState();
           const engine=state.processes.find(s=>s.name==='engine');
-          if(engine && identity(engine.pid)===engine.birth) {
+          if(engine && alive(engine.pid)) {
             const reply=await fetch('http://127.0.0.1:'+state.ports[0]+'/api/jobs',{signal:AbortSignal.timeout(3000)});
             if(!reply.ok || (await reply.json()).jobs.some(j=>['queued','running'].includes(j.status))) throw Error('任务尚未结束或无法确认，请稍后更新');
           }
@@ -613,5 +664,5 @@ async function main(){
     default:throw Error(usage);
   }
 }
-main().catch(e=>{console.error(e.message);process.exitCode=1;});
+main().catch(e=>{console.error(redactor(env)(e.message));process.exitCode=1;});
 
