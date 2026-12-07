@@ -44,7 +44,7 @@ type GeneratedImage = {
 };
 
 type VideoHandoffTarget =
-    | { mode: "new"; profileId: "cloud_u32_768p" | "fl2va_8step" }
+    | { mode: "new"; profileId: "cloud_u32_768p" | "tela_fl2va_w4a8_768p" }
     | { mode: "existing"; cardId: string; slot: "first_frame" | "last_frame" };
 
 type GenerationResult = {
@@ -347,8 +347,11 @@ export default function ImagePage() {
         try {
             const relPath = await ensureImageUploadedToProject(image);
             const allProfiles = useEngineProfilesStore.getState().profiles;
-            const fl2vaSchema = allProfiles.find((p) => p.id === "fl2va_8step") || allProfiles.find((p) => p.kind === "video");
-            const targetProfileId = fl2vaSchema?.id || "fl2va_8step";
+            const fl2vaSchema =
+                allProfiles.find((p) => p.id === "tela_fl2va_w4a8_768p") ||
+                allProfiles.find((p) => p.id === "fl2va_8step") ||
+                allProfiles.find((p) => p.kind === "video");
+            const targetProfileId = fl2vaSchema?.id || "tela_fl2va_w4a8_768p";
 
             if (target.mode === "new") {
                 const schema = allProfiles.find(p => p.id === target.profileId) ?? allProfiles.find(p => p.kind === "video");
@@ -760,9 +763,9 @@ function ResultImageCard({
             onClick: () => onSendToVideo({ mode: "new", profileId: "cloud_u32_768p" }),
         },
         {
-            key: "fl2va_8step",
-            label: "新建轻量首尾帧视频卡 (FL2VA 8步)",
-            onClick: () => onSendToVideo({ mode: "new", profileId: "fl2va_8step" }),
+            key: "tela_fl2va_w4a8_768p",
+            label: "新建极速首尾帧视频卡 (Tela FL2VA 768P · 8步)",
+            onClick: () => onSendToVideo({ mode: "new", profileId: "tela_fl2va_w4a8_768p" }),
         },
         ...(recentCards.length
             ? [

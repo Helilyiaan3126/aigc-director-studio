@@ -20,7 +20,7 @@
 - 更新前须确认 `http://127.0.0.1:8199/api/jobs` 无运行中任务，绝不中途强杀出片进程；网页顶栏点击「一键更新并重启」或运行 `node scripts/studio.mjs update --force-stop --restart` 会自动完成任务检查、同步拉取界面/后台/技能并安全重启。
 
 ## 5. 生图优先策略与画布拓扑铁律（Codex 优先，严禁绕开画布黑箱偷跑）
-- 只要当前运行环境为 Codex 或本机检测到 Codex CLI（`codex_image` / `codex_builtin_image` 可用），**所有静态生图、参考改图与局部重绘一律默认走 Codex 内置生图，绝不占用云端 AutoDL 显卡**；云端 GPU 默认仅承接视频生成（`cloud_u32_768p` / `cloud_u32_480p` / `cloud_u32_1080p` / `fl2va_8step`）与 2K 超分（`relayvsr_2k`）。
+- 只要当前运行环境为 Codex 或本机检测到 Codex CLI（`codex_image` / `codex_builtin_image` 可用），**所有静态生图、参考改图与局部重绘一律默认走 Codex 内置生图，绝不占用云端 AutoDL 显卡**；云端 GPU 默认仅承接视频生成（`cloud_u32_{480p,768p,1080p}` / `tela_w4a8_pika_{480p,768p,1080p}` / `tela_fl2va_w4a8_{480p,768p,1080p}`）与 2K 超分（`relayvsr_2k`）。
 - 仅在以下两种情况回退到云端 `h3_image_t2i` / `h3_image_edit`：（1）本机未安装或未登录 Codex CLI / 内置生图不可用；（2）用户在当前轮次显式指定改用云端 `H3 Image`。
 - **画布拓扑先行，严禁黑箱绕行**：凡在工作台项目中推进的静态生图与参考改图，**严禁绕开画布私下脚本黑箱出图后再往画布贴孤立图片节点**。必须严格遵循以下顺序：
   1. 先通过 `workbench_apply_canvas_ops` 在主画布挂入视觉母标/参考资产（`nodeType: "image"`，带 `studioProjectId` 与 `studioAssetRelPath`）、统一画风头或提示词源头（`nodeType: "text"`）以及对应的生图配置卡（`nodeType: "config"`，`generationMode: "image"`，`model: "engine:codex_builtin_image"`，`engineParams` 写明画幅与质量），并用 `connect_nodes` 建好完整上游连线；
