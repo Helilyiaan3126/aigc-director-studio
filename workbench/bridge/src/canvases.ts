@@ -19,6 +19,26 @@ function canvasFilePath(projectDir: string, canvasId: string): string {
     return path.join(projectDir, ".workbench", "canvases", `${safeId}.json`);
 }
 
+// Queue the whole read/modify/write operation, including undo history for ops.
+const pendingWrites = new Map<string, Promise<unknown>>();
+
+export async function withCanvasWrite<T>(
+    projectDir: string,
+    canvasId: string,
+    write: () => Promise<T>,
+): Promise<T> {
+    const file = path.resolve(canvasFilePath(projectDir, canvasId));
+    const key = process.platform === "win32" ? file.toLowerCase() : file;
+    const previous = pendingWrites.get(key) ?? Promise.resolve();
+    const current = previous.then(write, write);
+    pendingWrites.set(key, current);
+    try {
+        return await current;
+    } finally {
+        if (pendingWrites.get(key) === current) pendingWrites.delete(key);
+    }
+}
+
 function normalizeRevision(value: unknown, fallback = 1): number {
     return typeof value === "number" && Number.isFinite(value) && value >= 1
         ? Math.floor(value)
@@ -143,17 +163,19 @@ export async function createCanvas(
     let id: string;
     if (!payload.duplicateFromCanvasId && typeof payload.canvas?.id === "string" && payload.canvas.id.trim()) {
         id = validateCanvasId(payload.canvas.id.trim());
-        const existing = await readJsonIfExists<CanvasDocument>(canvasFilePath(projectDir, id));
-        if (existing) {
-            throw new HttpError(409, `画布已存在: ${id}`);
-        }
     } else {
         id = `canvas_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
     }
 
-    const doc = normalizeCanvasDoc(id, { ...base, title: defaultTitle }, undefined, 1);
-    await atomicWriteJson(canvasFilePath(projectDir, id), doc);
-    return { canvas: doc };
+    return withCanvasWrite(projectDir, id, async () => {
+        const file = canvasFilePath(projectDir, id);
+        if (await readJsonIfExists<CanvasDocument>(file)) {
+            throw new HttpError(409, `画布已存在: ${id}`);
+        }
+        const doc = normalizeCanvasDoc(id, { ...base, title: defaultTitle }, undefined, 1);
+        await atomicWriteJson(file, doc);
+        return { canvas: doc };
+    });
 }
 
 export async function saveCanvas(
