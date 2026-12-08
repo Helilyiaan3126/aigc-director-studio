@@ -172,6 +172,75 @@ describe("Studio Bridge Annotations, Realtime SSE & Sync", () => {
         assert.equal(getLoc.data.canvasId, "c1");
     });
 
+    test("concurrent saves with the same canvas revision only acknowledge one edit", async () => {
+        const { data: { canvas } } = await apiJson<{ canvas: CanvasDocument }>(
+            bridgeUrl, "/api/projects/clean-proj/canvases", { method: "POST" },
+        );
+        const url = `/api/projects/clean-proj/canvases/${canvas.id}`;
+        const edits = await Promise.all(["draft A", "draft B", "draft C"].map((title) =>
+            apiJson<{ canvas: CanvasDocument }>(bridgeUrl, url, {
+                method: "PUT", body: JSON.stringify({ ...canvas, title, expectedRevision: canvas.revision }),
+            }),
+        ));
+        assert.deepEqual(edits.map((edit) => edit.status).sort(), [200, 409, 409]);
+        const winner = edits.find((edit) => edit.status === 200)!.data.canvas;
+        const { data: stored } = await apiJson<{ canvas: CanvasDocument }>(bridgeUrl, url);
+        assert.equal(stored.canvas.title, winner.title);
+        assert.equal(stored.canvas.revision, canvas.revision + 1);
+
+        const retry = await apiJson<{ canvas: CanvasDocument }>(bridgeUrl, url, {
+            method: "PUT", body: JSON.stringify({ ...winner, title: "retry", expectedRevision: winner.revision }),
+        });
+        assert.equal(retry.status, 200);
+        assert.equal(retry.data.canvas.revision, winner.revision + 1);
+    });
+
+    test("flushing a viewport and a node edit together preserves both on disk", async () => {
+        const { data: { canvas } } = await apiJson<{ canvas: CanvasDocument }>(
+            bridgeUrl, "/api/projects/clean-proj/canvases", { method: "POST" },
+        );
+        const url = `/api/projects/clean-proj/canvases/${canvas.id}`;
+        const viewport = { x: 60, y: 90, k: 1.25 };
+        const nodes = [{ id: "shot-1", type: "text", title: "分镜初稿" }];
+        const [edit, pan] = await Promise.all([
+            apiJson(bridgeUrl, url, {
+                method: "PUT", body: JSON.stringify({ nodes, expectedRevision: canvas.revision }),
+            }),
+            apiJson(bridgeUrl, url + "/viewport", { method: "PATCH", body: JSON.stringify(viewport) }),
+        ]);
+        assert.equal(edit.status, 200);
+        assert.equal(pan.status, 200);
+        const { data: stored } = await apiJson<{ canvas: CanvasDocument }>(bridgeUrl, url);
+        assert.deepEqual(stored.canvas.nodes, nodes);
+        assert.deepEqual(stored.canvas.viewport, viewport);
+        assert.equal(stored.canvas.revision, canvas.revision + 1);
+    });
+
+    test("overlapping agent batches keep their nodes and undo history in commit order", async () => {
+        const { data: { canvas } } = await apiJson<{ canvas: CanvasDocument }>(
+            bridgeUrl, "/api/projects/clean-proj/canvases", { method: "POST" },
+        );
+        const url = `/api/projects/clean-proj/canvases/${canvas.id}`;
+        const results = await Promise.all(["first-shot", "second-shot"].map((id) =>
+            apiJson<{ canvas: CanvasDocument; batchId: string }>(bridgeUrl, url + "/ops", {
+                method: "POST", body: JSON.stringify({ ops: [{ type: "add_node", id }] }),
+            }),
+        ));
+        assert.deepEqual(results.map((result) => result.status), [200, 200]);
+        const [first, second] = results.map((result) => result.data).sort((a, b) =>
+            a.canvas.revision - b.canvas.revision,
+        );
+        assert.equal(second.canvas.nodes.length, 2);
+        for (const [batch, expectedNodes] of [[second, first.canvas.nodes], [first, []]] as const) {
+            const undo = await apiJson<{ canvas: CanvasDocument; undoneBatchId: string }>(bridgeUrl, url + "/undo", {
+                method: "POST",
+            });
+            assert.equal(undo.status, 200);
+            assert.equal(undo.data.undoneBatchId, batch.batchId);
+            assert.deepEqual(undo.data.canvas.nodes, expectedNodes);
+        }
+    });
+
     test("canvas revision optimistic lock, viewport patch, ops + undo, and SSE live push", async () => {
         const created = await apiJson<{ canvas: CanvasDocument }>(
             bridgeUrl,

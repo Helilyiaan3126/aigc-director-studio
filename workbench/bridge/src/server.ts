@@ -25,6 +25,7 @@ import {
     listCanvases,
     saveCanvas,
     saveCanvasViewport,
+    withCanvasWrite,
 } from "./canvases.ts";
 import {
     adoptCandidate,
@@ -624,7 +625,9 @@ export function createBridgeServer(options: BridgeServerOptions) {
                             typeof body.expectedRevision === "number" ? body.expectedRevision : undefined;
                         const clientId = typeof body.clientId === "string" ? body.clientId : undefined;
                         const source = body.source === "agent" ? "agent" : "ui";
-                        const result = await saveCanvas(projectDir, canvasId, body, { expectedRevision });
+                        const result = await withCanvasWrite(projectDir, canvasId, () =>
+                            saveCanvas(projectDir, canvasId, body, { expectedRevision }),
+                        );
                         eventBus.publish(projectId, "canvas.updated", {
                             projectId,
                             canvasId,
@@ -636,7 +639,9 @@ export function createBridgeServer(options: BridgeServerOptions) {
                         return;
                     }
                     if (method === "DELETE") {
-                        sendJson(res, 200, await deleteCanvas(projectDir, canvasId));
+                        sendJson(res, 200, await withCanvasWrite(projectDir, canvasId, () =>
+                            deleteCanvas(projectDir, canvasId),
+                        ));
                         return;
                     }
                 }
@@ -645,7 +650,9 @@ export function createBridgeServer(options: BridgeServerOptions) {
                     const action = sub[2];
                     if (method === "PATCH" && action === "viewport") {
                         const body = await readJsonBody<{ x: number; y: number; k: number }>(req);
-                        sendJson(res, 200, await saveCanvasViewport(projectDir, canvasId, body));
+                        sendJson(res, 200, await withCanvasWrite(projectDir, canvasId, () =>
+                            saveCanvasViewport(projectDir, canvasId, body),
+                        ));
                         return;
                     }
                     if (method === "POST" && action === "ops") {
@@ -655,7 +662,9 @@ export function createBridgeServer(options: BridgeServerOptions) {
                             summary?: string;
                             ops: CanvasBridgeOp[];
                         }>(req);
-                        const result = await applyCanvasOps(projectDir, canvasId, body);
+                        const result = await withCanvasWrite(projectDir, canvasId, () =>
+                            applyCanvasOps(projectDir, canvasId, body),
+                        );
                         eventBus.publish(projectId, "canvas.updated", {
                             projectId,
                             canvasId,
@@ -670,7 +679,9 @@ export function createBridgeServer(options: BridgeServerOptions) {
                     }
                     if (method === "POST" && action === "undo") {
                         const body = await readJsonBody<{ batchId?: string }>(req);
-                        const result = await undoCanvasBatch(projectDir, canvasId, body.batchId);
+                        const result = await withCanvasWrite(projectDir, canvasId, () =>
+                            undoCanvasBatch(projectDir, canvasId, body.batchId),
+                        );
                         eventBus.publish(projectId, "canvas.updated", {
                             projectId,
                             canvasId,
