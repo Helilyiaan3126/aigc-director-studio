@@ -18,7 +18,7 @@ export function ConnectionCreateMenu({
 }: {
     pending: PendingConnectionCreate;
     scale?: number;
-    onCreate: (type: CanvasNodeType.Image | CanvasNodeType.Text | CanvasNodeType.Config | CanvasNodeType.Video | CanvasNodeType.Audio) => void;
+    onCreate: (type: CanvasNodeType.Image | CanvasNodeType.Text | CanvasNodeType.Config | CanvasNodeType.Video | CanvasNodeType.Audio, mode?: "video" | "image") => void;
     onClose: () => void;
 }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
@@ -40,11 +40,15 @@ export function ConnectionCreateMenu({
                 </button>
             </div>
             <div className="grid gap-0.5">
-                <ConnectionCreateOption theme={theme} icon={<List className="size-4" />} title={t("canvas.createMenu.text")} description={t("canvas.createMenu.textDescription")} onClick={() => onCreate(CanvasNodeType.Text)} />
-                <ConnectionCreateOption theme={theme} icon={<ImageIcon className="size-4" />} title={t("canvas.createMenu.image")} onClick={() => onCreate(CanvasNodeType.Image)} />
-                <ConnectionCreateOption theme={theme} icon={<Video className="size-4" />} title={t("canvas.createMenu.video")} onClick={() => onCreate(CanvasNodeType.Video)} />
-                <ConnectionCreateOption theme={theme} icon={<Music2 className="size-4" />} title={t("canvas.createMenu.audio")} onClick={() => onCreate(CanvasNodeType.Audio)} />
-                <ConnectionCreateOption theme={theme} icon={<Settings2 className="size-4" />} title={t("canvas.createMenu.config")} description={t("canvas.createMenu.configDescription")} onClick={() => onCreate(CanvasNodeType.Config)} />
+                <ConnectionCreateOption theme={theme} icon={<List className="size-4" />} title="新建文本" onClick={() => onCreate(CanvasNodeType.Text)} />
+                <ConnectionCreateOption theme={theme} icon={<Settings2 className="size-4" />} title="生图卡" onClick={() => onCreate(CanvasNodeType.Config, "image")} />
+                <ConnectionCreateOption theme={theme} icon={<Video className="size-4" />} title="镜头卡" onClick={() => onCreate(CanvasNodeType.Video, "video")} />
+                <details>
+                    <summary className="cursor-pointer px-3 py-2 text-xs opacity-70">更多类型</summary>
+                    <ConnectionCreateOption theme={theme} icon={<ImageIcon className="size-4" />} title="图片素材" onClick={() => onCreate(CanvasNodeType.Image)} />
+                    <ConnectionCreateOption theme={theme} icon={<Video className="size-4" />} title="普通视频" onClick={() => onCreate(CanvasNodeType.Video)} />
+                    <ConnectionCreateOption theme={theme} icon={<Music2 className="size-4" />} title="音频" onClick={() => onCreate(CanvasNodeType.Audio)} />
+                </details>
             </div>
         </div>
     );

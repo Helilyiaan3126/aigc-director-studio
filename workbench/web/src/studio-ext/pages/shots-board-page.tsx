@@ -163,6 +163,28 @@ export default function ShotsBoardPage() {
         return cards.find((c) => c.id === drawerCardId) || shots.find((s) => s.cardId === drawerCardId)?.card || null;
     }, [cards, drawerCardId, shots]);
 
+    const drawerIndex = sortedShots.findIndex((shot) => shot.cardId === drawerCardId);
+    const stepShot = useCallback((offset: number) => {
+        const next = sortedShots[drawerIndex + offset];
+        if (drawerIndex >= 0 && next) setDrawerCardId(next.cardId);
+    }, [drawerIndex, sortedShots]);
+
+    useEffect(() => {
+        if (drawerIndex < 0) return;
+        const onKey = (event: KeyboardEvent) => {
+            const target = event.target;
+            if (event.defaultPrevented || event.isComposing || event.metaKey || event.ctrlKey || event.altKey ||
+                (target instanceof HTMLElement && (target.isContentEditable || target.closest("input, textarea, select")))) return;
+            const dialog = target instanceof Element && target.closest('[role="dialog"]');
+            if (dialog && !dialog.querySelector("[data-shot-navigation]")) return;
+            if (event.key !== "[" && event.key !== "]") return;
+            event.preventDefault();
+            stepShot(event.key === "[" ? -1 : 1);
+        };
+        window.addEventListener("keydown", onKey);
+        return () => window.removeEventListener("keydown", onKey);
+    }, [drawerIndex, stepShot]);
+
     const handleRefresh = async () => {
         setRefreshing(true);
         try {
@@ -344,12 +366,20 @@ export default function ShotsBoardPage() {
                     )
                 }
                 open={Boolean(drawerCard)}
+                extra={drawerIndex >= 0 && (
+                    <div data-shot-navigation className="flex items-center gap-2">
+                        <Button size="small" title="上一镜（[）" disabled={drawerIndex === 0} onClick={() => stepShot(-1)}>← 上一镜</Button>
+                        <span className="whitespace-nowrap text-xs tabular-nums text-stone-500">{drawerIndex + 1} / {sortedShots.length}</span>
+                        <Button size="small" title="下一镜（]）" disabled={drawerIndex === sortedShots.length - 1} onClick={() => stepShot(1)}>下一镜 →</Button>
+                    </div>
+                )}
                 size="large"
                 onClose={() => setDrawerCardId(null)}
                 destroyOnHidden
             >
                 {drawerCard && activeProjectId ? (
                     <CandidateStrip
+                        key={drawerCard.id}
                         projectId={activeProjectId}
                         card={drawerCard}
                         onCardMutated={reloadShots}

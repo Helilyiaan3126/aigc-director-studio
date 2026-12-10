@@ -58,6 +58,7 @@ type NodeMenuActions = Omit<ImageToolHandlers, "onCopyPrompt"> & {
     onDecreaseFont: NodeAction;
     onIncreaseFont: NodeAction;
     onGenerateImage: NodeAction;
+    onCreateDraftGenerator: NodeAction;
     onToggleDialog: NodeAction;
     extraTools: CanvasNodeToolbarItem[];
     dialogOpen: boolean;
@@ -216,6 +217,7 @@ function NodeActions({ node, actions, onClose }: { node: CanvasNodeData; actions
         {!pendingVideo && metadata?.status === "error" && item("重试生成", RefreshCw, actions.onRetry)}
         {type === "config" && item(actions.dialogOpen ? "收起编排" : "打开编排", PanelBottom, actions.onToggleDialog)}
         {type === "video" && item(actions.dialogOpen ? "收起视频卡" : "展开视频卡", PanelBottom, actions.onToggleDialog)}
+        {(role.isImageDraft || type === "text") && item("从此草稿创建生成卡", ImageIcon, actions.onCreateDraftGenerator)}
         {role.isImageDraft && item("继续编辑草稿", PanelBottom, actions.onToggleDialog)}
         {type === "text" && <>
             <div className="flex items-center gap-2 px-3 py-1 text-xs">

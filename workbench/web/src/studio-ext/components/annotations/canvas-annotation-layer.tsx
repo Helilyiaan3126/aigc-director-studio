@@ -1,3 +1,5 @@
+import { AnnotationReplies } from "./annotations-drawer";
+import { useMemo } from "react";
 import { AnnotationActions } from "./annotation-actions";
 import { X } from "lucide-react";
 
@@ -14,13 +16,14 @@ type CanvasAnnotationLayerProps = {
     canvasId: string;
     nodes: CanvasNodeData[];
     scale: number;
+    dragOffsetNodes?: Map<string, CanvasNodeData>;
 };
 
 export function CanvasAnnotationLayer({
     projectId,
     canvasId,
     nodes,
-    scale,
+    scale, dragOffsetNodes,
 }: CanvasAnnotationLayerProps) {
     const theme = canvasThemes[useThemeStore((s) => s.theme)];
     const annotations = useAnnotationsStore((s) => s.annotations);
@@ -28,11 +31,11 @@ export function CanvasAnnotationLayer({
     const focusedAnnotationId = useAnnotationsStore((s) => s.focusedAnnotationId);
     const setFocusedAnnotationId = useAnnotationsStore((s) => s.setFocusedAnnotationId);
     const highlightedNodeIds = useAnnotationsStore((s) => s.highlightedNodeIds);
-    const nodeMap = new Map(nodes.map((node) => [node.id, node]));
-    const highlightSet = new Set(highlightedNodeIds);
+    const nodeMap = useMemo(() => new Map(nodes.map(node => [node.id, node])), [nodes]);
+    const nodeAt = (id: string) => dragOffsetNodes?.get(id) ?? nodeMap.get(id);
 
     const visibleAnnotations = annotations.filter((ann) => {
-        if (ann.canvasId !== canvasId) return false;
+        if (ann.projectId !== projectId || (ann.canvasId || ("canvasId" in ann.anchor && ann.anchor.canvasId)) !== canvasId) return false;
         if (!showResolved && isAnnotationDone(ann.status)) return false;
         return true;
     });
@@ -46,7 +49,7 @@ export function CanvasAnnotationLayer({
             return { x: anchor.x, y: anchor.y };
         }
         if ("nodeId" in anchor && anchor.nodeId) {
-            const node = nodeMap.get(anchor.nodeId);
+            const node = nodeAt(anchor.nodeId);
             if (!node) return null;
             const x = anchor.kind === "image_region" ? anchor.rect.rx * node.width : node.width - 10;
             const y = anchor.kind === "image_region" ? anchor.rect.ry * node.height : -10;
@@ -60,8 +63,7 @@ export function CanvasAnnotationLayer({
 
     return (
         <>
-            {nodes
-                .filter((node) => highlightSet.has(node.id))
+            {highlightedNodeIds.map(nodeAt).filter((node): node is CanvasNodeData => !!node)
                 .map((node) => (
                     <div
                         key={`agent-glow-${node.id}`}
@@ -78,7 +80,7 @@ export function CanvasAnnotationLayer({
             {/* Image-region red bounding boxes in canvas world coordinates */}
             {visibleAnnotations.map((ann) => {
                 if (ann.anchor.kind !== "image_region" || !ann.anchor.nodeId) return null;
-                const node = nodeMap.get(ann.anchor.nodeId);
+                const node = nodeAt(ann.anchor.nodeId);
                 if (!node) return null;
                 const r = ann.anchor.rect;
                 return (
@@ -156,7 +158,7 @@ export function CanvasAnnotationLayer({
                                 </div>
 
                                 <div className="mb-1 text-[11px] opacity-65">
-                                    {describeAnnotationAnchor(ann.anchor)}
+                                    {ann.author?.trim() || "导演"} · {describeAnnotationAnchor(ann.anchor)}
                                 </div>
                                 <div className="whitespace-pre-wrap rounded-lg border p-2 leading-relaxed" style={{ borderColor: theme.toolbar.border }}>
                                     {ann.content}
@@ -190,18 +192,10 @@ export function CanvasAnnotationLayer({
                                     </div>
                                 ) : null}
 
-                                {ann.replies?.length ? (
-                                    <div className="mt-2 max-h-24 space-y-1 overflow-y-auto text-[11px]">
-                                        {ann.replies.map((r) => (
-                                            <div key={r.id} className="rounded px-2 py-1 opacity-85" style={{ background: theme.node.fill }}>
-                                                <span className="font-semibold">{r.author === "user" ? "我：" : "Agent："}</span>
-                                                <span>{r.message}</span>
-                                            </div>
-                                        ))}
-                                    </div>
-                                ) : null}
-
-                                {projectId && <AnnotationActions projectId={projectId} annotation={ann} />}
+                                {projectId && <>
+                                    <AnnotationActions projectId={projectId} annotation={ann} />
+                                    <AnnotationReplies projectId={projectId} annotation={ann} />
+                                </>}
                             </div>
                         ) : null}
                     </div>

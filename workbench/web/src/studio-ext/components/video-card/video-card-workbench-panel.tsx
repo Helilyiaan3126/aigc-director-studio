@@ -1,13 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { AlertTriangle, ArrowLeft, LayoutGrid, Play, Trash2 } from "lucide-react";
 import { App, Button, Input, Popconfirm, Tag, Tooltip } from "antd";
+import { createStore, useStore } from "zustand";
 import { nanoid } from "nanoid";
 
 import { readFileAsDataUrl } from "@/lib/image-utils";
 import { createVideoGenerationTask, waitForVideoGenerationTask } from "@/services/api/video";
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
-import { frozenBlobUrl, projectFileUrl } from "@/studio-ext/api";
+import { frozenBlobUrl, projectFileUrl, studioApi } from "@/studio-ext/api";
 import { reconcileParamsForSchema, reconcileSlotsForSchema, getEngineVideoProfiles } from "@/studio-ext/schema-helpers";
 import { useEngineProfilesStore } from "@/studio-ext/stores/use-engine-profiles-store";
 import { useVideoCardsStore } from "@/studio-ext/stores/use-video-cards-store";
@@ -181,10 +182,124 @@ type VideoCardWorkbenchPanelProps = {
     card: VideoCard;
 };
 
-type WorkbenchSavePayload = {
-    projectId: string;
-    draft: DraftState;
+type CardDraftView = {
+    draft: DraftState | null;
+    status: DraftSaveStatus;
+    conflict: boolean;
 };
+
+// Keep unsaved edits accessible if the inspector closes or the user changes shots.
+const pendingCardDrafts = new Map<string, VideoCardDraftSession>();
+
+export class VideoCardDraftSession {
+    private baseRevision = 0;
+    private changes: Partial<DraftState> = {};
+    private resolution?: "reload" | "overwrite";
+    private readonly key: string;
+    private readonly cardId: string;
+    private readonly autoSave: DraftAutoSaveController<Partial<DraftState>, VideoCard>;
+    readonly view;
+
+    constructor(projectId: string, cardId: string) {
+        this.cardId = cardId;
+        this.key = JSON.stringify([projectId, cardId]);
+        this.autoSave = new DraftAutoSaveController({
+            save: async (_, patch, version) => {
+                const resolution = this.resolution;
+                this.resolution = undefined;
+                let expectedRevision = this.baseRevision;
+                if (resolution) {
+                    const { card } = await studioApi.getCard(projectId, cardId);
+                    if (resolution === "reload") {
+                        if (version !== this.autoSave.getStatus(cardId).draftVersion) {
+                            throw new Error("重新加载期间草稿有修改，请重新选择");
+                        }
+                        const store = useVideoCardsStore.getState();
+                        const latest = store.cards.find(c => c.projectId === projectId && c.id === cardId);
+                        if (latest && latest.revision > card.revision) return latest;
+                        if (store.projectId === projectId) store.upsertCardLocal(card);
+                        return card;
+                    }
+                    expectedRevision = card.revision;
+                } else if (this.view.getState().conflict) {
+                    throw new Error("请先处理视频卡版本冲突");
+                }
+                return useVideoCardsStore.getState().updateCard(projectId, cardId, {
+                    ...patch,
+                    ...(patch.title !== undefined && { title: patch.title.trim() || "未命名视频卡" }),
+                    ...(patch.shotId !== undefined && { shotId: patch.shotId.trim() || undefined }),
+                    expectedRevision,
+                });
+            },
+            onError: (_, error) => {
+                if (error instanceof Error && "status" in error && error.status === 409) {
+                    this.view.setState({ conflict: true });
+                }
+            },
+            onSaved: (_, saved) => {
+                this.baseRevision = saved.revision;
+                if (!this.autoSave.isDirty(cardId)) {
+                    this.changes = {};
+                    if (pendingCardDrafts.get(this.key) === this) pendingCardDrafts.delete(this.key);
+                    this.view.setState({ draft: null, conflict: false });
+                } else {
+                    this.view.setState({ conflict: false });
+                }
+            },
+            onStateChange: (_, status) => this.view.setState({ status }),
+        });
+        this.view = createStore<CardDraftView>(() => ({
+            draft: null, status: this.autoSave.getStatus(cardId), conflict: false,
+        }));
+    }
+
+    edit(card: VideoCard, patch: Partial<DraftState>, immediate = false) {
+        const { draft, conflict, status } = this.view.getState();
+        if (!draft) this.baseRevision = card.revision;
+        this.changes = { ...this.changes, ...patch };
+        this.view.setState({ draft: { ...(draft ?? draftFromCard(card)), ...patch } });
+        pendingCardDrafts.set(this.key, this);
+        if (conflict && !status.saving) return;
+        this.autoSave.recordEdit(card.id, this.changes, { immediate });
+    }
+
+    flush(resolution?: "reload" | "overwrite") {
+        if (resolution && this.view.getState().conflict && !this.autoSave.isSaving(this.cardId)) {
+            this.resolution = resolution;
+            this.autoSave.recordEdit(this.cardId, this.changes);
+        }
+        return this.autoSave.flush(this.cardId);
+    }
+
+    flushInBackground() {
+        if (!this.view.getState().conflict) void this.autoSave.flushInBackground(this.cardId);
+    }
+}
+
+export function useVideoCardDraft(card?: VideoCard) {
+    const projectId = card?.projectId ?? "";
+    const cardId = card?.id ?? "";
+    const session = useMemo(() => pendingCardDrafts.get(JSON.stringify([projectId, cardId])) ??
+        new VideoCardDraftSession(projectId, cardId), [projectId, cardId]);
+    const view = useStore(session.view);
+    useEffect(() => () => session.flushInBackground(), [session]);
+    return { view, session };
+}
+
+export function CardDraftConflict({ session }: { session: VideoCardDraftSession }) {
+    const { message } = App.useApp();
+    const saving = useStore(session.view, s => s.status.saving);
+    const resolve = (action: "reload" | "overwrite") => {
+        void session.flush(action).catch((error: unknown) => {
+            message.error(error instanceof Error ? error.message : "处理版本冲突失败");
+        });
+    };
+    return <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-amber-700 dark:text-amber-300">
+        <span>远端已更新，本地草稿已保留。</span>
+        <Button size="small" disabled={saving} onClick={() => resolve("reload")}>重新加载远端</Button>
+        <Button size="small" disabled={saving} onClick={() => resolve("overwrite")}>强制覆盖我的修改</Button>
+    </div>;
+}
 
 export function VideoCardWorkbenchPanel({ projectId, card }: VideoCardWorkbenchPanelProps) {
     const { message } = App.useApp();
@@ -196,7 +311,6 @@ export function VideoCardWorkbenchPanel({ projectId, card }: VideoCardWorkbenchP
 
     const allProfiles = useEngineProfilesStore((s) => s.profiles);
     const profiles = useMemo(() => getEngineVideoProfiles(allProfiles), [allProfiles]);
-    const updateCard = useVideoCardsStore((s) => s.updateCard);
     const deleteCard = useVideoCardsStore((s) => s.deleteCard);
     const dispatchCard = useVideoCardsStore((s) => s.dispatchCard);
     const completeCloudCandidate = useVideoCardsStore((s) => s.completeCloudCandidate);
@@ -207,102 +321,19 @@ export function VideoCardWorkbenchPanel({ projectId, card }: VideoCardWorkbenchP
     const isAiConfigReady = useConfigStore((s) => s.isAiConfigReady);
     const openConfigDialog = useConfigStore((s) => s.openConfigDialog);
 
-    const [draft, setDraft] = useState<DraftState>(() => draftFromCard(card));
+    const { view, session } = useVideoCardDraft(card);
+    const draft = view.draft ?? draftFromCard(card);
+    const saveStatus = view.status;
     const [dispatching, setDispatching] = useState(false);
     const [selectedCandidateId, setSelectedCandidateId] = useState<string | null>(null);
 
-    const cardIdRef = useRef(card.id);
-    const revisionRef = useRef(card.revision);
-    const draftRef = useRef(draft);
-    draftRef.current = draft;
-    const updateCardRef = useRef(updateCard);
-    updateCardRef.current = updateCard;
-
-    const autoSaveRef = useRef<DraftAutoSaveController<WorkbenchSavePayload, VideoCard> | null>(null);
-    if (!autoSaveRef.current) {
-        autoSaveRef.current = new DraftAutoSaveController<WorkbenchSavePayload, VideoCard>({
-            debounceMs: 450,
-            save: async (targetCardId, payload) => {
-                const d = payload.draft;
-                return updateCardRef.current(payload.projectId, targetCardId, {
-                    title: d.title.trim() || "未命名视频卡",
-                    shotId: d.shotId.trim() || undefined,
-                    profileId: d.profileId,
-                    promptPrimary: d.promptPrimary,
-                    promptZhNote: d.promptZhNote,
-                    slots: d.slots,
-                    params: d.params,
-                });
-            },
-            onStateChange: (changedCardId, status) => {
-                if (changedCardId === cardIdRef.current) {
-                    setSaveStatus(status);
-                }
-            },
-            onSaved: (savedCardId, saved) => {
-                if (savedCardId === cardIdRef.current) {
-                    revisionRef.current = saved.revision;
-                }
-            },
-        });
-    }
-    const autoSave = autoSaveRef.current;
-
-    const [saveStatus, setSaveStatus] = useState<DraftSaveStatus>(() => autoSave.getStatus(card.id));
-
-    useEffect(() => {
-        if (card.id !== cardIdRef.current) {
-            const prevCardId = cardIdRef.current;
-            void autoSave.flushInBackground(prevCardId);
-            cardIdRef.current = card.id;
-            revisionRef.current = card.revision;
-            setSelectedCandidateId(null);
-            const pendingDraft = autoSave.isDirty(card.id) ? autoSave.getLatestDraft(card.id)?.draft : null;
-            const nextDraft = pendingDraft ?? draftFromCard(card);
-            draftRef.current = nextDraft;
-            setDraft(nextDraft);
-            setSaveStatus(autoSave.getStatus(card.id));
-            return;
-        }
-        if (card.revision !== revisionRef.current) {
-            revisionRef.current = card.revision;
-            if (!autoSave.hasPendingWork(card.id)) {
-                const nextDraft = draftFromCard(card);
-                draftRef.current = nextDraft;
-                setDraft(nextDraft);
-            }
-        }
-    }, [autoSave, card]);
-
-    useEffect(() => {
-        return () => {
-            void autoSave.flushAllPending();
-        };
-    }, [autoSave]);
-
-    const flushSave = useCallback(async (): Promise<VideoCard> => {
-        const saved = await autoSave.flush(card.id);
-        return saved ?? card;
-    }, [autoSave, card]);
-
-    const handleRetrySave = useCallback(async () => {
-        try {
-            await autoSave.retry(card.id);
-            message.success("草稿已保存");
-        } catch (err) {
-            message.error(err instanceof Error ? err.message : "保存失败，请检查 Studio Bridge 连接");
-        }
-    }, [autoSave, card.id, message]);
-
-    const patchDraft = useCallback(
-        (patch: Partial<DraftState>, immediate = false) => {
-            const next = { ...draftRef.current, ...patch };
-            draftRef.current = next;
-            setDraft(next);
-            autoSave.recordEdit(card.id, { projectId, draft: next }, { immediate });
-        },
-        [autoSave, card.id, projectId],
-    );
+    useEffect(() => setSelectedCandidateId(null), [card.id]);
+    const patchDraft = (patch: Partial<DraftState>, immediate = false) => session.edit(card, patch, immediate);
+    const flushSave = async () => (await session.flush()) ?? card;
+    const handleRetrySave = () => {
+        void session.flush().catch((error: unknown) =>
+            message.error(error instanceof Error ? error.message : "保存失败，请检查 Studio Bridge 连接"));
+    };
 
     const activeSchema: ProfileSchema | undefined = useMemo(
         () => profiles.find((p) => p.id === draft.profileId),
@@ -319,13 +350,13 @@ export function VideoCardWorkbenchPanel({ projectId, card }: VideoCardWorkbenchP
 
     const executeDispatch = async (rerollFromCandidate?: Candidate) => {
         if (dispatching) return;
-        const currentPrompt = rerollFromCandidate ? rerollFromCandidate.frozenRun.promptPrimary : draftRef.current.promptPrimary;
+        const currentPrompt = rerollFromCandidate ? rerollFromCandidate.frozenRun.promptPrimary : draft.promptPrimary;
         if (!currentPrompt.trim()) {
             message.warning("请先填写「生成正文」");
             return;
         }
 
-        const targetProfileId = rerollFromCandidate ? rerollFromCandidate.frozenRun.profileId : draftRef.current.profileId;
+        const targetProfileId = rerollFromCandidate ? rerollFromCandidate.frozenRun.profileId : draft.profileId;
         const targetIsCloud = isCloudModelId(targetProfileId, profiles);
 
         if (targetIsCloud) {
@@ -416,21 +447,21 @@ export function VideoCardWorkbenchPanel({ projectId, card }: VideoCardWorkbenchP
                         placeholder="镜头号 S01"
                         value={draft.shotId}
                         onChange={(e) => patchDraft({ shotId: e.target.value })}
-                        onBlur={() => void autoSave.flushInBackground(card.id)}
+                        onBlur={() => void session.flushInBackground()}
                     />
                     <Input
                         className="min-w-[180px] max-w-sm flex-1 font-semibold"
                         placeholder="视频卡名称"
                         value={draft.title}
                         onChange={(e) => patchDraft({ title: e.target.value })}
-                        onBlur={() => void autoSave.flushInBackground(card.id)}
+                        onBlur={() => void session.flushInBackground()}
                     />
                     {effectiveMissingSlotKeys.length ? (
                         <Tag color="error" icon={<AlertTriangle className="mr-1 inline size-3" />}>
                             上游缺失 ({effectiveMissingSlotKeys.length})
                         </Tag>
                     ) : null}
-                    {saveStatus.error ? (
+                    {view.conflict ? <CardDraftConflict session={session} /> : saveStatus.error ? (
                         <span className="inline-flex items-center gap-1.5 text-xs text-red-600 dark:text-red-400">
                             <Tooltip title={saveStatus.error}>
                                 <span className="inline-flex items-center gap-1 font-medium">
@@ -487,6 +518,7 @@ export function VideoCardWorkbenchPanel({ projectId, card }: VideoCardWorkbenchP
                 storageKeyPrefix="studio-video-screening-desk"
                 topLeft={
                     <VideoCardScreeningStage
+                        key={card.id}
                         fillHeight
                         showFullActions
                         projectId={projectId}

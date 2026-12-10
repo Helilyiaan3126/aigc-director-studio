@@ -20,6 +20,7 @@ import { ensureImagePreview, uploadImage } from "@/services/image-storage";
 import { uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { nanoid } from "nanoid";
 import { getDataUrlByteSize, readImageMeta } from "@/lib/image-utils";
+import { isImeComposing } from "@/lib/keyboard-event";
 import { imageReferenceLabel } from "@/lib/image-reference-prompt";
 import { canvasThemes, type CanvasBackgroundMode } from "@/lib/canvas-theme";
 import { useAssetStore } from "@/stores/use-asset-store";
@@ -53,6 +54,9 @@ import { useAgentStore } from "@/stores/use-agent-store";
 import { useCanvasStore, type CanvasProject } from "@/stores/canvas/use-canvas-store";
 import { projectFileUrl, studioApi } from "@/studio-ext/api";
 import { normalizeBridgeCanvas, resolveStudioAssetNodeMetadata } from "@/studio-ext/canvas-persistence";
+import { CanvasCommandPalette } from "@/studio-ext/components/canvas-command-palette";
+import { getTabCanvasViewport, setTabCanvasViewport } from "@/studio-ext/collab-identity";
+import { useLocateAnnotation } from "@/studio-ext/components/annotations/annotations-drawer";
 import { AgentSyncBanner } from "@/studio-ext/components/annotations/agent-sync-banner";
 import { CanvasAnnotationLayer } from "@/studio-ext/components/annotations/canvas-annotation-layer";
 import { ImageRegionAnnotator, type ImageRegionBaseAnchor } from "@/studio-ext/components/annotations/image-region-annotator";
@@ -141,6 +145,15 @@ type CanvasGenerationRequest = {
     controller: AbortController;
 };
 
+async function hydrateCanvasContent(project: CanvasProject): Promise<CanvasHistoryEntry> {
+    const [nodes, chatSessions] = await Promise.all([
+        hydrateCanvasImages(resetInterruptedGeneration(project.nodes)),
+        hydrateAssistantImages(project.chatSessions || []),
+    ]);
+    return { nodes, chatSessions, connections: project.connections, activeChatId: project.activeChatId || null,
+        backgroundMode: project.backgroundMode, showImageInfo: project.showImageInfo || false };
+}
+
 const VIDEO_NODE_MAX_WIDTH = 420;
 const VIDEO_NODE_MAX_HEIGHT = 420;
 // Stable empty reference array prevents `... || []` from invalidating CanvasNode's React.memo on every render.
@@ -189,6 +202,7 @@ function applyGeneratedVideo(item: CanvasNodeData, video: UploadedFile, extra: C
 }
 
 export default function CanvasPage() {
+    const { id } = useParams();
     const [mounted, setMounted] = useState(false);
 
     useEffect(() => {
@@ -197,7 +211,7 @@ export default function CanvasPage() {
 
     if (!mounted) return <CanvasRefreshShell />;
 
-    return <InfiniteCanvasPage />;
+    return <InfiniteCanvasPage key={id} />;
 }
 
 function measureFocusFrame(container: HTMLDivElement | null, nodeId: string) {
@@ -209,6 +223,35 @@ function measureFocusFrame(container: HTMLDivElement | null, nodeId: string) {
     const below = nodeRect && panelRect ? panelRect.bottom - nodeRect.bottom : 0;
     const above = nodeRect && toolbarRect ? nodeRect.top - toolbarRect.top : 0;
     return { above, below, bottomInset: dockRect && below > 0 ? Math.max(0, container.getBoundingClientRect().bottom - dockRect.top) : 0 };
+}
+
+function ProjectCommands({ canvasId, projectId, nodes, onFocus, onClose }: {
+    canvasId: string; projectId: string | null; nodes: CanvasNodeData[];
+    onFocus: (id: string) => void; onClose: () => void;
+}) {
+    const canvases = useCanvasStore(s => s.projects);
+    const cards = useVideoCardsStore(s => s.cards);
+    const annotations = useAnnotationsStore(s => s.annotations);
+    const locate = useLocateAnnotation();
+    const navigate = useNavigate();
+    useEffect(() => {
+        if (projectId) void useVideoCardsStore.getState().loadCards(projectId);
+    }, [projectId]);
+    const linkedNodes = new Map(nodes.flatMap(n => n.metadata?.studioCardId ? [[n.metadata.studioCardId, n.id] as const] : []));
+    return <CanvasCommandPalette open onClose={onClose} activeCanvasId={canvasId}
+        nodes={nodes.map(n => ({
+            id: n.id, type: n.type, title: n.title, roleLabel: resolveCanvasNodeRole(n).label,
+            previewText: (n.type === "text" ? n.metadata?.content : n.metadata?.composerContent || n.metadata?.prompt)?.slice(0, 100),
+        }))}
+        shots={cards.filter(c => c.projectId === projectId).map(c => ({ cardId: c.id, shotId: c.shotId || "", title: c.title, nodeId: linkedNodes.get(c.id) }))}
+        annotations={annotations.filter(a => a.projectId === projectId).map(a => ({
+            id: a.id, seq: Number(a.id.replace(/^A/, "")), summary: a.content, status: a.status, author: a.author || "导演",
+        }))}
+        canvases={canvases.map(c => ({ id: c.id, title: c.title, nodeCount: c.nodes.length }))}
+        onSelectNode={onFocus}
+        onSelectShot={shot => shot.nodeId ? onFocus(shot.nodeId) : navigate(`/video?card=${encodeURIComponent(shot.cardId)}`)}
+        onSelectAnnotation={id => { const ann = annotations.find(a => a.id === id && a.projectId === projectId); if (ann) locate(ann); }}
+        onSelectCanvas={id => navigate(`/canvas/${encodeURIComponent(id)}`)} />;
 }
 
 function InfiniteCanvasPage() {
@@ -234,11 +277,9 @@ function InfiniteCanvasPage() {
     const historyRef = useRef<{ past: CanvasHistoryEntry[]; future: CanvasHistoryEntry[] }>({ past: [], future: [] });
     const lastHistoryRef = useRef<CanvasHistoryEntry | null>(null);
     const historyCommitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-    const viewportSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const flushViewportRef = useRef<(() => void) | null>(null);
     const applyingHistoryRef = useRef(false);
-    const applyingRemoteRef = useRef(false);
-    const remoteSyncSeqRef = useRef(0);
-    const historyPausedRef = useRef(false);
+    const restoredContentRef = useRef<CanvasHistoryEntry | null>(null);
     const rafRef = useRef<number | null>(null);
     const nodeDraggingRef = useRef(false);
     const dragRef = useRef<{
@@ -246,15 +287,12 @@ function InfiniteCanvasPage() {
         hasMoved: boolean;
         startX: number;
         startY: number;
-        // Keyed by node id so drag frames look positions up in O(1) instead of scanning the array per node.
-        initialSelectedNodes: Map<string, { x: number; y: number }>;
         movedIds: Set<string>;
     }>({
         isDraggingNode: false,
         hasMoved: false,
         startX: 0,
         startY: 0,
-        initialSelectedNodes: new Map(),
         movedIds: new Set(),
     });
 
@@ -271,10 +309,9 @@ function InfiniteCanvasPage() {
     const initStudio = useStudioStore((state) => state.init);
     const pinMode = useAnnotationsStore((state) => state.pinMode);
     const setPinMode = useAnnotationsStore((state) => state.setPinMode);
-    const remoteCanvasSignal = useAnnotationsStore((state) => state.remoteCanvasSignal);
+    const remoteRevision = useCanvasStore((state) => state.remoteRevisions[projectId] ?? 0);
     const locateRequest = useAnnotationsStore((state) => state.locateRequest);
     const clearLocateRequest = useAnnotationsStore((state) => state.clearLocateRequest);
-    const notifyRemoteCanvas = useAnnotationsStore((state) => state.notifyRemoteCanvas);
     const hydrated = useCanvasStore((state) => state.hydrated);
     const studioProjectId = useCanvasStore((state) => state.studioProjectId);
     const loadForStudioProject = useCanvasStore((state) => state.loadForStudioProject);
@@ -329,7 +366,9 @@ function InfiniteCanvasPage() {
     const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
     const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
     const [assetPickerOpen, setAssetPickerOpen] = useState(false);
-    const [projectLoaded, setProjectLoaded] = useState(false);
+    const [appliedBase, setAppliedBase] = useState<{ projectId: string; studioProjectId: string | null; remoteRevision: number } | null>(null);
+    const projectLoaded = hydrated && studioSynced && appliedBase?.projectId === projectId && appliedBase.studioProjectId === studioProjectId;
+    const contentReady = projectLoaded && appliedBase.remoteRevision === remoteRevision;
     const [inspectorMode, setInspectorMode] = useState<CanvasInspectorMode>("drawer");
     const [dialogNodeId, setDialogNodeId] = useState<string | null>(null);
     const [infoNodeId, setInfoNodeId] = useState<string | null>(null);
@@ -349,7 +388,8 @@ function InfiniteCanvasPage() {
     const [expandedBatchNodeIds, setExpandedBatchNodeIds] = useState<Set<string>>(new Set());
     const [isNodeDragging, setIsNodeDragging] = useState(false);
     const [isNodeResizing, setIsNodeResizing] = useState(false);
-    const [dropTargetGroupId, setDropTargetGroupId] = useState<string | null>(null);
+    const [dragPreview, setDragPreview] = useState<{ ids: Set<string>; dx: number; dy: number } | null>(null);
+    const [paletteOpen, setPaletteOpen] = useState(false);
     const [referencePickerNodeId, setReferencePickerNodeId] = useState<string | null>(null);
 
     const nodesRef = useRef(nodes);
@@ -554,43 +594,46 @@ function InfiniteCanvasPage() {
         };
     }, [initStudio, loadForStudioProject, studioInitialized, studioTargetProjectId]);
 
+    const restoreContent = useCallback((entry: CanvasHistoryEntry) => {
+        if (historyCommitTimerRef.current) clearTimeout(historyCommitTimerRef.current);
+        historyRef.current = { past: [], future: [] };
+        setHistoryState({ canUndo: false, canRedo: false });
+        applyingHistoryRef.current = false;
+        lastHistoryRef.current = entry;
+        restoredContentRef.current = entry;
+        setNodes(entry.nodes);
+        setConnections(entry.connections);
+        setChatSessions(entry.chatSessions);
+        setActiveChatId(entry.activeChatId);
+        setBackgroundMode(entry.backgroundMode);
+        setShowImageInfo(entry.showImageInfo);
+    }, []);
+
     useEffect(() => {
         if (!hydrated || !studioSynced) return;
-        setProjectLoaded(false);
         const project = openProject(projectId);
         if (!project) {
             navigate("/canvas", { replace: true });
             return;
         }
 
+        let cancelled = false;
         const restore = async () => {
-            const restoredNodes = await hydrateCanvasImages(resetInterruptedGeneration(project.nodes));
-            const restoredSessions = await hydrateAssistantImages(project.chatSessions || []);
-            setNodes(restoredNodes);
-            setConnections(project.connections);
-            setChatSessions(restoredSessions);
-            setActiveChatId(project.activeChatId || null);
-            setBackgroundMode(project.backgroundMode);
-            setShowImageInfo(project.showImageInfo || false);
-            setViewport(project.viewport);
-            historyRef.current = { past: [], future: [] };
-            if (historyCommitTimerRef.current) {
-                clearTimeout(historyCommitTimerRef.current);
-                historyCommitTimerRef.current = null;
-            }
-            lastHistoryRef.current = {
-                nodes: restoredNodes,
-                connections: project.connections,
-                chatSessions: restoredSessions,
-                activeChatId: project.activeChatId || null,
-                backgroundMode: project.backgroundMode,
-                showImageInfo: project.showImageInfo || false,
-            };
-            setHistoryState({ canUndo: false, canRedo: false });
-            setProjectLoaded(true);
+            // If an asset cannot be resolved, its stored reference still belongs to this revision.
+            const content = await hydrateCanvasContent(project).catch(() => project);
+            if (cancelled || (useCanvasStore.getState().remoteRevisions[projectId] ?? 0) !== remoteRevision) return;
+            restoreContent(content);
+            setAppliedBase({ studioProjectId, projectId, remoteRevision });
         };
         void restore();
-    }, [hydrated, navigate, openProject, projectId, studioSynced]);
+        return () => { cancelled = true; };
+    }, [hydrated, navigate, openProject, projectId, remoteRevision, restoreContent, studioProjectId, studioSynced]);
+
+    useEffect(() => {
+        if (!hydrated || !studioSynced) return;
+        const project = openProject(projectId);
+        if (project) setViewport((studioProjectId && getTabCanvasViewport(studioProjectId, projectId)) || project.viewport);
+    }, [hydrated, openProject, projectId, studioProjectId, studioSynced]);
 
     useEffect(() => {
         if (!projectLoaded) return;
@@ -610,7 +653,7 @@ function InfiniteCanvasPage() {
     }, [projectId, projectLoaded, studioTargetProjectId]);
 
     useEffect(() => {
-        if (!projectLoaded || applyingHistoryRef.current || applyingRemoteRef.current || historyPausedRef.current) return;
+        if (!contentReady || applyingHistoryRef.current) return;
         const next = createHistoryEntry();
         const previous = lastHistoryRef.current;
         if (
@@ -641,56 +684,38 @@ function InfiniteCanvasPage() {
                 historyCommitTimerRef.current = null;
             }
         };
-    }, [activeChatId, backgroundMode, chatSessions, connections, createHistoryEntry, nodes, projectLoaded, showImageInfo]);
+    }, [activeChatId, backgroundMode, chatSessions, connections, createHistoryEntry, nodes, contentReady, showImageInfo]);
 
     useEffect(() => {
-        if (!projectLoaded || historyPausedRef.current || applyingRemoteRef.current) return;
-        updateProject(projectId, { nodes, connections, chatSessions, activeChatId, backgroundMode, showImageInfo });
-    }, [activeChatId, backgroundMode, chatSessions, connections, nodes, projectId, projectLoaded, showImageInfo, updateProject]);
-
-    useEffect(() => {
-        if (!projectLoaded || !remoteCanvasSignal || remoteCanvasSignal.canvasId !== projectId) return;
-        const remoteProject = useCanvasStore.getState().projects.find((item) => item.id === projectId);
-        if (!remoteProject) return;
-        const seq = ++remoteSyncSeqRef.current;
-        let cancelled = false;
-        void hydrateCanvasImages(resetInterruptedGeneration(remoteProject.nodes)).then((hydratedNodes) => {
-            if (cancelled || seq !== remoteSyncSeqRef.current) return;
-            if (historyCommitTimerRef.current) {
-                clearTimeout(historyCommitTimerRef.current);
-                historyCommitTimerRef.current = null;
-            }
-            applyingRemoteRef.current = true;
-            setNodes(hydratedNodes);
-            setConnections(remoteProject.connections);
-            setTimeout(() => {
-                if (lastHistoryRef.current) {
-                    lastHistoryRef.current = {
-                        ...lastHistoryRef.current,
-                        nodes: hydratedNodes,
-                        connections: remoteProject.connections,
-                    };
-                }
-                applyingRemoteRef.current = false;
-            }, 0);
-        });
-        return () => {
-            cancelled = true;
-        };
-    }, [projectId, projectLoaded, remoteCanvasSignal]);
+        if (!contentReady) return;
+        const restored = restoredContentRef.current;
+        if (restored?.nodes === nodes && restored.connections === connections && restored.chatSessions === chatSessions &&
+            restored.activeChatId === activeChatId && restored.backgroundMode === backgroundMode && restored.showImageInfo === showImageInfo) return;
+        restoredContentRef.current = null;
+        updateProject(projectId, { nodes, connections, chatSessions, activeChatId, backgroundMode, showImageInfo }, appliedBase);
+    }, [activeChatId, appliedBase, backgroundMode, chatSessions, connections, contentReady, nodes, projectId, showImageInfo, updateProject]);
 
 
     useEffect(() => {
         if (!projectLoaded) return;
-        if (viewportSaveTimerRef.current) clearTimeout(viewportSaveTimerRef.current);
-        viewportSaveTimerRef.current = setTimeout(() => {
-            updateProject(projectId, { viewport: viewportRef.current });
-            viewportSaveTimerRef.current = null;
-        }, 500);
-        return () => {
-            if (viewportSaveTimerRef.current) clearTimeout(viewportSaveTimerRef.current);
+        const save = () => {
+            if (studioProjectId) setTabCanvasViewport(studioProjectId, projectId, viewport);
+            else updateProject(projectId, { viewport });
+            flushViewportRef.current = null;
         };
-    }, [projectId, projectLoaded, updateProject, viewport]);
+        flushViewportRef.current = save;
+        const timer = setTimeout(save, 500);
+        return () => clearTimeout(timer);
+    }, [projectId, projectLoaded, studioProjectId, updateProject, viewport]);
+
+    useEffect(() => {
+        const flush = () => flushViewportRef.current?.();
+        window.addEventListener("pagehide", flush);
+        return () => {
+            window.removeEventListener("pagehide", flush);
+            flush();
+        };
+    }, []);
 
     useLayoutEffect(() => {
         nodesRef.current = nodes;
@@ -781,9 +806,10 @@ function InfiniteCanvasPage() {
     );
 
     const createConnectedNode = useCallback(
-        (type: CanvasNodeType.Image | CanvasNodeType.Text | CanvasNodeType.Config | CanvasNodeType.Video | CanvasNodeType.Audio, pending: PendingConnectionCreate) => {
-            const metadata: CanvasNodeMetadata | undefined = type === CanvasNodeType.Config ? { model: effectiveConfig.imageModel || effectiveConfig.model, size: effectiveConfig.size, count: getGenerationCount(effectiveConfig.canvasImageCount || effectiveConfig.count) } : type === CanvasNodeType.Video ? { generationMode: "video" } : undefined;
+        (type: CanvasNodeType.Image | CanvasNodeType.Text | CanvasNodeType.Config | CanvasNodeType.Video | CanvasNodeType.Audio, pending: PendingConnectionCreate, mode?: "image" | "video") => {
+            const metadata: CanvasNodeMetadata | undefined = type === CanvasNodeType.Config ? { model: effectiveConfig.imageModel || effectiveConfig.model, size: effectiveConfig.size, count: getGenerationCount(effectiveConfig.canvasImageCount || effectiveConfig.count) } : mode ? { generationMode: mode } : undefined;
             const newNode = createCanvasNode(type, pending.position, metadata);
+            if (mode === "video") newNode.title = "镜头卡";
             const connection = normalizeConnection(pending.connection.nodeId, newNode.id, [...nodesRef.current, newNode], pending.connection.handleType);
             if (!connection) {
                 message.warning(t("canvas.projectPage.configConnection"));
@@ -793,7 +819,7 @@ function InfiniteCanvasPage() {
             setConnections((prev) => [...prev, { id: nanoid(), ...connection }]);
             setSelectedNodeIds(new Set([newNode.id]));
             setSelectedConnectionId(null);
-            setDialogNodeId(type === CanvasNodeType.Video ? newNode.id : null);
+            setDialogNodeId(mode === "video" ? newNode.id : null);
             setPendingConnectionCreate(null);
             setConnecting(null);
         },
@@ -852,20 +878,47 @@ function InfiniteCanvasPage() {
         // `nodes` keeps the container rect re-read on node changes, matching the previous behaviour when the container resizes without a size update.
     }, [nodes, size.height, size.width, viewport.k, viewport.x, viewport.y]);
 
+    const nodeById = useMemo(() => new Map(nodes.map(node => [node.id, node])), [nodes]);
+    const groups = useMemo(() => nodes.filter(node => node.type === CanvasNodeType.Group), [nodes]);
+    const dragOffsetNodes = useMemo(() => {
+        if (!dragPreview) return undefined;
+        const moved = new Map<string, CanvasNodeData>();
+        for (const id of dragPreview.ids) {
+            const node = nodeById.get(id);
+            if (node) moved.set(id, { ...node, position: { x: node.position.x + dragPreview.dx, y: node.position.y + dragPreview.dy } });
+        }
+        return moved;
+    }, [dragPreview, nodeById]);
+    const dropTargetGroupId = groups.length && dragPreview && dragOffsetNodes
+        ? findGroupDropTarget(dragPreview.ids, [...groups, ...dragOffsetNodes.values()])?.id : null;
     const visibleNodes = useMemo(
-        () => nodes.filter((node) => node.position.x + node.width > viewBounds.left && node.position.x < viewBounds.right && node.position.y + node.height > viewBounds.top && node.position.y < viewBounds.bottom),
-        [nodes, viewBounds],
+        () => nodes.filter(node => (isNodeDragging && dragRef.current.movedIds.has(node.id)) || (node.position.x + node.width > viewBounds.left && node.position.x < viewBounds.right && node.position.y + node.height > viewBounds.top && node.position.y < viewBounds.bottom)),
+        [nodes, viewBounds, isNodeDragging],
     );
-
-    const nodeById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
+    const selectConnection = useCallback((id: string) => {
+        setSelectedConnectionId(id);
+        setSelectedNodeIds(new Set());
+        setContextMenu(null);
+    }, []);
+    const openConnectionMenu = useCallback((event: ReactMouseEvent, id: string) => {
+        if (event.shiftKey) return;
+        selectConnection(id);
+        setContextMenuSelectedText(null);
+        setContextMenu({ type: "connection", x: event.clientX, y: event.clientY, connectionId: id });
+    }, [selectConnection]);
+    const connectionActions = useMemo(() => new Map(connections.map(edge => [edge.id, {
+        onSelect: () => selectConnection(edge.id),
+        onContextMenu: (event: ReactMouseEvent) => openConnectionMenu(event, edge.id),
+    }])), [connections, selectConnection, openConnectionMenu]);
 
     // Connections are culled like nodes; a cubic curve stays inside its control-point hull, so endpoint bounds widened by the curvature is a safe test.
     const visibleConnections = useMemo(
         () =>
             connections.flatMap((connection) => {
-                const from = nodeById.get(connection.fromNodeId);
-                const to = nodeById.get(connection.toNodeId);
-                if (!from || !to) return [];
+                const from = dragOffsetNodes?.get(connection.fromNodeId) ?? nodeById.get(connection.fromNodeId);
+                const to = dragOffsetNodes?.get(connection.toNodeId) ?? nodeById.get(connection.toNodeId);
+                const actions = connectionActions.get(connection.id);
+                if (!from || !to || !actions) return [];
                 const startX = from.position.x + from.width;
                 const startY = from.position.y + from.height / 2;
                 const endX = to.position.x;
@@ -873,9 +926,9 @@ function InfiniteCanvasPage() {
                 const curvature = Math.max(Math.abs(endX - startX) * 0.5, 50);
                 const inView =
                     Math.max(startX + curvature, endX) > viewBounds.left && Math.min(startX, endX - curvature) < viewBounds.right && Math.max(startY, endY) > viewBounds.top && Math.min(startY, endY) < viewBounds.bottom;
-                return inView ? [{ connection, from, to }] : [];
+                return inView ? [{ connection, from, to, actions }] : [];
             }),
-        [connections, nodeById, viewBounds],
+        [connectionActions, connections, dragOffsetNodes, nodeById, viewBounds],
     );
     // The toolbar follows a single selected node selected by click, creation, marquee, or keyboard.
     // It stays hidden for multi-selection and while isNodeDragging is true.
@@ -891,8 +944,8 @@ function InfiniteCanvasPage() {
     const previewContent = previewImageId ? previewNode?.metadata?.images?.find((image) => image.id === previewImageId)?.content : previewNode?.metadata?.content;
     const hasMultipleSelectedNodes = selectedNodeIds.size > 1;
     const selectedNodes = useMemo(() => nodes.filter((node) => selectedNodeIds.has(node.id)), [nodes, selectedNodeIds]);
-    const canGroupSelection = canGroupSelectedNodes(selectedNodeIds, nodes);
-    const canUngroupSelection = canUngroupSelectedNodes(selectedNodeIds, nodes);
+    const canGroupSelection = useMemo(() => canGroupSelectedNodes(selectedNodeIds, nodes), [selectedNodeIds, nodes]);
+    const canUngroupSelection = useMemo(() => canUngroupSelectedNodes(selectedNodeIds, nodes), [selectedNodeIds, nodes]);
     const activeNodeId = hasMultipleSelectedNodes ? null : hoveredNodeId || (selectedNodeIds.size === 1 ? Array.from(selectedNodeIds)[0] : null);
     const groupChildCountById = useMemo(() => {
         const map = new Map<string, number>();
@@ -1245,38 +1298,48 @@ function InfiniteCanvasPage() {
         return true;
     }, [getCanvasCenter]);
 
+    const animateViewport = useCallback((target: ViewportTransform) => {
+        if (focusAnimRef.current) cancelAnimationFrame(focusAnimRef.current);
+        const start = { ...viewportRef.current };
+        const duration = 450;
+        const easeOutCubic = (t: number) => 1 - Math.pow(1 - t, 3);
+        let startTime: number | null = null;
+        const step = (now: number) => {
+            if (startTime === null) startTime = now;
+            const progress = Math.min((now - startTime) / duration, 1);
+            const t = easeOutCubic(progress);
+            setViewport({ x: start.x + (target.x - start.x) * t, y: start.y + (target.y - start.y) * t, k: start.k + (target.k - start.k) * t });
+            focusAnimRef.current = progress < 1 ? requestAnimationFrame(step) : null;
+        };
+        focusAnimRef.current = requestAnimationFrame(step);
+    }, []);
+
     const resetViewport = useCallback(() => {
         const rect = nodesRef.current.length ? getGroupWrapRect(nodesRef.current) : null;
         const k = rect ? Math.min(1, size.width / rect.width, size.height / rect.height) : 1;
-        setViewport({ x: size.width / 2 - (rect ? rect.x + rect.width / 2 : 0) * k, y: size.height / 2 - (rect ? rect.y + rect.height / 2 : 0) * k, k });
+        animateViewport({ x: size.width / 2 - (rect ? rect.x + rect.width / 2 : 0) * k, y: size.height / 2 - (rect ? rect.y + rect.height / 2 : 0) * k, k });
         setContextMenu(null);
-    }, [size.height, size.width]);
+    }, [animateViewport, size.height, size.width]);
 
     const focusNode = useCallback(
-        (nodeId: string) => {
+        (nodeId: string, region?: Extract<AnnotationAnchor, { kind: "image_region" }>["rect"]) => {
             const node = nodesRef.current.find((item) => item.id === nodeId);
             if (!node) return;
             setHoverPreviewNodeId(null);
-            const target = focusViewportForNode(node, size, measureFocusFrame(containerRef.current, nodeId));
+
             setSelectedNodeIds(new Set([nodeId]));
             setSelectedConnectionId(null);
             setContextMenu(null);
 
-            if (focusAnimRef.current) cancelAnimationFrame(focusAnimRef.current);
-            const start = { ...viewportRef.current };
-            const duration = 450;
-            const easeOutCubic = (t: number) => 1 - Math.pow(1 - t, 3);
-            let startTime: number | null = null;
-            const step = (now: number) => {
-                if (startTime === null) startTime = now;
-                const progress = Math.min((now - startTime) / duration, 1);
-                const t = easeOutCubic(progress);
-                setViewport({ x: start.x + (target.x - start.x) * t, y: start.y + (target.y - start.y) * t, k: start.k + (target.k - start.k) * t });
-                focusAnimRef.current = progress < 1 ? requestAnimationFrame(step) : null;
-            };
-            focusAnimRef.current = requestAnimationFrame(step);
+            if (region && region.rw > 0 && region.rh > 0) {
+                const k = Math.max(0.05, Math.min(5, size.width / (node.width * region.rw * 1.4), size.height / (node.height * region.rh * 1.4)));
+                animateViewport({ k, x: size.width / 2 - (node.position.x + (region.rx + region.rw / 2) * node.width) * k,
+                    y: size.height / 2 - (node.position.y + (region.ry + region.rh / 2) * node.height) * k });
+            } else {
+                animateViewport(focusViewportForNode(node, size, measureFocusFrame(containerRef.current, nodeId)));
+            }
         },
-        [size.height, size.width],
+        [animateViewport, size],
     );
 
     const focusNodeRef = useRef(focusNode);
@@ -1285,9 +1348,13 @@ function InfiniteCanvasPage() {
     }, [focusNode]);
 
     const focusSelectedNode = useCallback(() => {
-        const nodeId = selectedNodeIdsRef.current.values().next().value;
-        if (nodeId) focusNode(nodeId);
-    }, [focusNode]);
+        const selected = nodesRef.current.filter(n => selectedNodeIdsRef.current.has(n.id));
+        if (selected.length === 1) return focusNode(selected[0].id);
+        if (!selected.length) return;
+        const rect = getGroupWrapRect(selected);
+        const k = Math.min(1, size.width / (rect.width * 1.15), size.height / (rect.height * 1.15));
+        animateViewport({ k, x: size.width / 2 - (rect.x + rect.width / 2) * k, y: size.height / 2 - (rect.y + rect.height / 2) * k });
+    }, [animateViewport, focusNode, size]);
 
     useEffect(() => () => void (focusAnimRef.current && cancelAnimationFrame(focusAnimRef.current)), []);
 
@@ -1297,18 +1364,23 @@ function InfiniteCanvasPage() {
             navigate(`/canvas/${locateRequest.canvasId}`);
             return;
         }
-        if (locateRequest.nodeId) {
-            focusNode(locateRequest.nodeId);
+        const { annotations, focusedAnnotationId } = useAnnotationsStore.getState();
+        const anchor = annotations.find(a => a.id === focusedAnnotationId && a.projectId === studioTargetProjectId)?.anchor;
+        const cardNode = anchor && "cardId" in anchor && anchor.cardId
+            ? nodesRef.current.find(n => n.metadata?.studioCardId === anchor.cardId) : undefined;
+        const nodeId = locateRequest.nodeId || cardNode?.id;
+        if (nodeId) {
+            focusNode(nodeId, anchor?.kind === "image_region" && anchor.nodeId === nodeId ? anchor.rect : undefined);
         } else if (typeof locateRequest.x === "number" && typeof locateRequest.y === "number") {
             const k = Math.max(viewportRef.current.k, 0.9);
-            setViewport({
+            animateViewport({
                 x: size.width / 2 - locateRequest.x * k,
                 y: size.height / 2 - locateRequest.y * k,
                 k,
             });
         }
         clearLocateRequest();
-    }, [clearLocateRequest, focusNode, locateRequest, navigate, projectId, projectLoaded, size.height, size.width]);
+    }, [animateViewport, clearLocateRequest, focusNode, locateRequest, navigate, projectId, projectLoaded, size.height, size.width, studioTargetProjectId]);
 
     const setZoomScale = useCallback(
         (scale: number) => {
@@ -1329,6 +1401,7 @@ function InfiniteCanvasPage() {
             historyCommitTimerRef.current = null;
         }
         applyingHistoryRef.current = true;
+        lastHistoryRef.current = entry;
         setNodes(entry.nodes);
         setConnections(entry.connections);
         setChatSessions(entry.chatSessions);
@@ -1339,27 +1412,28 @@ function InfiniteCanvasPage() {
         setSelectedConnectionId(null);
         setContextMenu(null);
         setTimeout(() => {
-            lastHistoryRef.current = entry;
             applyingHistoryRef.current = false;
             setHistoryState({ canUndo: historyRef.current.past.length > 0, canRedo: historyRef.current.future.length > 0 });
         });
     }, []);
 
     const undoCanvas = useCallback(() => {
+        if (!contentReady || appliedBase.remoteRevision !== (useCanvasStore.getState().remoteRevisions[projectId] ?? 0)) return;
         const previous = historyRef.current.past.pop();
         const current = lastHistoryRef.current;
         if (!previous || !current) return;
         historyRef.current.future.push(current);
         applyHistory(previous);
-    }, [applyHistory]);
+    }, [appliedBase, applyHistory, contentReady, projectId]);
 
     const redoCanvas = useCallback(() => {
+        if (!contentReady || appliedBase.remoteRevision !== (useCanvasStore.getState().remoteRevisions[projectId] ?? 0)) return;
         const next = historyRef.current.future.pop();
         const current = lastHistoryRef.current;
         if (!next || !current) return;
         historyRef.current.past.push(current);
         applyHistory(next);
-    }, [applyHistory]);
+    }, [appliedBase, applyHistory, contentReady, projectId]);
 
     const createAndOpenProject = useCallback(() => {
         const id = createProject(t("canvas.defaultTitle", { count: useCanvasStore.getState().projects.length + 1 }));
@@ -1500,24 +1574,16 @@ function InfiniteCanvasPage() {
         const nextSelected = pendingSelectionRef.current ?? selectNodeByEvent(event, nodeId);
         pendingSelectionRef.current = null;
         const dragIds = new Set(nextSelected);
-        currentNodes.forEach((node) => {
-            if (!nextSelected.has(node.id)) return;
-            if (node.type === CanvasNodeType.Group) {
-                currentNodes.forEach((child) => {
-                    if (child.metadata?.groupId === node.id) dragIds.add(child.id);
-                });
-            }
-        });
-        const initialSelectedNodes = new Map(currentNodes.filter((node) => dragIds.has(node.id)).map((node): [string, { x: number; y: number }] => [node.id, { x: node.position.x, y: node.position.y }]));
+        for (const node of currentNodes) {
+            if (node.metadata?.groupId && nextSelected.has(node.metadata.groupId)) dragIds.add(node.id);
+        }
         dragRef.current = {
             isDraggingNode: true,
             hasMoved: false,
             startX: event.clientX,
             startY: event.clientY,
-            initialSelectedNodes,
-            movedIds: new Set(initialSelectedNodes.keys()),
+            movedIds: dragIds,
         };
-        historyPausedRef.current = true;
         nodeDraggingRef.current = true;
         setIsNodeDragging(true);
     }, [pinMode, selectNodeByEvent, studioTargetProjectId]);
@@ -1529,24 +1595,20 @@ function InfiniteCanvasPage() {
         }
         if (!dragRef.current.isDraggingNode) return;
 
-        const wasClick = !dragRef.current.hasMoved && dragRef.current.initialSelectedNodes.size === 1;
-        const clickedNodeId = dragRef.current.initialSelectedNodes.keys().next().value;
+        const wasClick = !dragRef.current.hasMoved && dragRef.current.movedIds.size === 1;
+        const clickedNodeId = dragRef.current.movedIds.values().next().value;
         const currentViewport = viewportRef.current;
         const dx = clientX == null ? 0 : (clientX - dragRef.current.startX) / currentViewport.k;
         const dy = clientY == null ? 0 : (clientY - dragRef.current.startY) / currentViewport.k;
-        const initialPositions = dragRef.current.initialSelectedNodes;
         const movedIds = dragRef.current.movedIds;
 
-        historyPausedRef.current = false;
         nodeDraggingRef.current = false;
         setIsNodeDragging(false);
-        setDropTargetGroupId(null);
+        setDragPreview(null);
         if (dragRef.current.hasMoved && clientX != null && clientY != null) {
             setNodes((prev) => {
-                const moved = prev.map((node) => {
-                    const initial = initialPositions.get(node.id);
-                    return initial ? { ...node, position: { x: initial.x + dx, y: initial.y + dy } } : node;
-                });
+                const moved = prev.map(node => movedIds.has(node.id)
+                    ? { ...node, position: { x: node.position.x + dx, y: node.position.y + dy } } : node);
                 const targetGroup = findGroupDropTarget(movedIds, moved);
                 if (targetGroup) return snapNodesIntoGroup(movedIds, moved, targetGroup);
                 return moved.map((node) => {
@@ -1560,7 +1622,6 @@ function InfiniteCanvasPage() {
 
         dragRef.current.isDraggingNode = false;
         dragRef.current.hasMoved = false;
-        dragRef.current.initialSelectedNodes = new Map();
         dragRef.current.movedIds = new Set();
         if (wasClick && clickedNodeId) {
             const clickedNode = nodesRef.current.find((node) => node.id === clickedNodeId);
@@ -1578,26 +1639,14 @@ function InfiniteCanvasPage() {
             if (dragRef.current.isDraggingNode) {
                 const dx = (event.clientX - dragRef.current.startX) / currentViewport.k;
                 const dy = (event.clientY - dragRef.current.startY) / currentViewport.k;
-                const initialPositions = dragRef.current.initialSelectedNodes;
                 const movedIds = dragRef.current.movedIds;
                 if (Math.abs(event.clientX - dragRef.current.startX) > 3 || Math.abs(event.clientY - dragRef.current.startY) > 3) {
                     dragRef.current.hasMoved = true;
                 }
 
-                // Drop-target detection and node updates both run once per frame; mousemove can fire far more often than the display refreshes.
                 if (rafRef.current) cancelAnimationFrame(rafRef.current);
                 rafRef.current = requestAnimationFrame(() => {
-                    const previewNodes = nodesRef.current.map((node) => {
-                        const initial = initialPositions.get(node.id);
-                        return initial ? { ...node, position: { x: initial.x + dx, y: initial.y + dy } } : node;
-                    });
-                    setDropTargetGroupId(findGroupDropTarget(movedIds, previewNodes)?.id || null);
-                    setNodes((prev) =>
-                        prev.map((node) => {
-                            const initial = initialPositions.get(node.id);
-                            return initial ? { ...node, position: { x: initial.x + dx, y: initial.y + dy } } : node;
-                        }),
-                    );
+                    setDragPreview({ ids: movedIds, dx, dy });
                     rafRef.current = null;
                 });
                 return;
@@ -1610,7 +1659,7 @@ function InfiniteCanvasPage() {
                 setMouseWorld(screenToCanvas(event.clientX, event.clientY));
             }
         },
-        [finishNodeDrag, getConnectionDropTarget, screenToCanvas],
+        [getConnectionDropTarget, screenToCanvas],
     );
 
     const handleGlobalPointerMove = useCallback(
@@ -1792,10 +1841,35 @@ function InfiniteCanvasPage() {
     }, [createImageFileNode, createTextNodeFromClipboard, getCanvasCenter, message, t]);
 
     useEffect(() => {
-        const handleKeyDown = (event: KeyboardEvent) => {
-            if (event.defaultPrevented || (event.key === "Escape" && document.querySelector("[data-canvas-inspector]"))) return;
+        const togglePalette = (event: KeyboardEvent) => {
+            if (!contentReady || isImeComposing(event)) return;
             const target = event.target instanceof Element ? event.target : null;
-            if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLSelectElement || target?.closest("[contenteditable='true'],[data-canvas-no-zoom],[data-canvas-shortcuts-ignore]")) return;
+            const modifier = event.ctrlKey || event.metaKey;
+            const commandK = modifier && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "k";
+            const slash = event.key === "/" && !modifier && !event.altKey &&
+                !target?.closest("input,textarea,select,[data-canvas-no-zoom],[data-canvas-shortcuts-ignore]") &&
+                !(target instanceof HTMLElement && target.isContentEditable);
+            if (!commandK && !slash) return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (!event.repeat) setPaletteOpen(open => !open);
+        };
+        window.addEventListener("keydown", togglePalette, true);
+        return () => window.removeEventListener("keydown", togglePalette, true);
+    }, [contentReady]);
+
+    useEffect(() => {
+        const handleKeyDown = (event: KeyboardEvent) => {
+            if (!contentReady || paletteOpen || isImeComposing(event) || event.defaultPrevented || (event.key === "Escape" && document.querySelector("[data-canvas-inspector]"))) return;
+            const target = event.target instanceof Element ? event.target : null;
+            if (target?.closest("input,textarea,select") || (target instanceof HTMLElement && target.isContentEditable)) return;
+            if (target?.closest("[data-canvas-no-zoom],[data-canvas-shortcuts-ignore]")) return;
+            if (event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey && ["Digit1", "Digit2"].includes(event.code)) {
+                event.preventDefault();
+                if (event.code === "Digit1") resetViewport();
+                else focusSelectedNode();
+                return;
+            }
 
             const key = event.key.toLowerCase();
             const isModifierShortcut = event.metaKey || event.ctrlKey;
@@ -1883,7 +1957,7 @@ function InfiniteCanvasPage() {
 
         window.addEventListener("keydown", handleKeyDown);
         return () => window.removeEventListener("keydown", handleKeyDown);
-    }, [copySelectedNodes, deleteConnection, deleteNodes, groupSelection, pasteCopiedNodes, pasteSystemClipboard, pinMode, redoCanvas, selectedConnectionId, setConnecting, setPinMode, studioTargetProjectId, undoCanvas, ungroupSelection]);
+    }, [contentReady, paletteOpen, resetViewport, focusSelectedNode, copySelectedNodes, deleteConnection, deleteNodes, groupSelection, pasteCopiedNodes, pasteSystemClipboard, pinMode, redoCanvas, selectedConnectionId, setConnecting, setPinMode, studioTargetProjectId, undoCanvas, ungroupSelection]);
 
     const handleConnectStart = useCallback(
         (event: ReactMouseEvent, nodeId: string, handleType: "source" | "target") => {
@@ -2576,12 +2650,11 @@ function InfiniteCanvasPage() {
             });
             const normalized = normalizeBridgeCanvas(res.canvas);
             useCanvasStore.getState().applyRemoteCanvas(normalized);
-            notifyRemoteCanvas(normalized.id, normalized.revision || 1);
             message.success("已按左设定 / 中关键帧 / 右视频卡自动摆盘");
         } catch (err) {
             message.error(err instanceof Error ? err.message : "自动摆盘失败");
         }
-    }, [currentProject?.revision, message, notifyRemoteCanvas, projectId, studioTargetProjectId]);
+    }, [currentProject?.revision, message, projectId, studioTargetProjectId]);
 
     const handleGenerateNode = useCallback(
         async (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string) => {
@@ -3240,6 +3313,34 @@ function InfiniteCanvasPage() {
         [effectiveConfig.canvasImageCount, effectiveConfig.count, effectiveConfig.imageModel, effectiveConfig.model, effectiveConfig.size, message, t],
     );
 
+    const createDraftGenerator = (source: CanvasNodeData) => {
+        const meta = source.metadata ?? {};
+        const spec = getNodeSpec(CanvasNodeType.Config);
+        const upstream = connectedNodesByNodeId.get(source.id) || [];
+        const prompt = meta.prompt || meta.content || meta.composerContent || "";
+        const draft = meta.composerContent || (source.type === "text" ? meta.content : undefined) || (prompt.includes("@[node:") ? prompt : undefined);
+        const refs = upstream.filter(n => n.type === "image" || draft?.includes(`@[node:${n.id}]`) ||
+            (n.type === "group" && getGroupResourceNodes(n.id, nodes).some(child => child.type === "image")));
+        const mentions = refs.map(n => `@[node:${n.id}]`).filter(token => !draft?.includes(token));
+        const composerContent = draft ? [draft, ...mentions].join(" ") : undefined;
+        const node = createCanvasNode(CanvasNodeType.Config, {
+            x: source.position.x + source.width + 96 + spec.width / 2,
+            y: source.position.y + source.height / 2,
+        }, {
+            generationMode: "image", generationType: meta.generationType,
+            prompt, composerContent,
+            model: meta.model || "engine:codex_builtin_image", engineParams: meta.engineParams,
+            size: meta.size, count: meta.count, quality: meta.quality, background: meta.background,
+            references: meta.references, reasoningEffort: meta.reasoningEffort,
+        });
+        const refIds = new Set(refs.map(n => n.id));
+        setNodes(prev => [...prev, node]);
+        setConnections(prev => [...prev, ...Array.from(refIds, fromNodeId => ({ id: nanoid(), fromNodeId, toNodeId: node.id }))]);
+        setSelectedNodeIds(new Set([node.id]));
+        setSelectedConnectionId(null);
+        setDialogNodeId(node.id);
+    };
+
     const insertAssistantImage = useCallback(
         async (image: CanvasAssistantImage) => {
             const storedImage = image.storageKey ? { url: image.dataUrl, storageKey: image.storageKey, width: 1, height: 1, bytes: 0, mimeType: "image/png" } : await uploadImage(image.dataUrl);
@@ -3778,7 +3879,9 @@ function InfiniteCanvasPage() {
     if (!projectLoaded) return <CanvasRefreshShell />;
 
     return (
-        <main className="flex h-full min-h-0 overflow-hidden" style={{ background: theme.canvas.background, color: theme.node.text }}>
+        <main inert={!contentReady} aria-busy={!contentReady} className="flex h-full min-h-0 overflow-hidden" style={{ background: theme.canvas.background, color: theme.node.text }}>
+            {paletteOpen && <ProjectCommands canvasId={projectId} projectId={studioTargetProjectId} nodes={nodes}
+                onFocus={focusNode} onClose={() => setPaletteOpen(false)} />}
             <CanvasSidePanel nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={focusNode} onPreviewNode={setPreviewNodeId} onHoverNode={setHoverPreviewNodeId} onInsertAsset={handleAssetInsert} />
             <section data-annotation-canvas={projectId} className="relative min-w-0 flex-1 overflow-hidden">
                 <CanvasTopBar
@@ -3833,27 +3936,14 @@ function InfiniteCanvasPage() {
                     onDrop={handleDrop}
                 >
                     <svg className="absolute left-0 top-0 h-[10000px] w-[10000px] overflow-visible" style={{ pointerEvents: "none", transform: "translateZ(0)", zIndex: 0 }}>
-                        {visibleConnections.map(({ connection, from, to }) => (
+                        {visibleConnections.map(({ connection, from, to, actions }) => (
                             <ConnectionPath
                                 key={connection.id}
                                 connection={connection}
                                 from={from}
                                 to={to}
                                 active={selectedConnectionId === connection.id || relatedHighlight.connectionIds.has(connection.id)}
-                                onSelect={() => {
-                                    setSelectedConnectionId(connection.id);
-                                    setSelectedNodeIds(new Set());
-                                    setContextMenu(null);
-                                }}
-                                onContextMenu={(event) => {
-                                    if (event.shiftKey) return;
-                                    event.preventDefault();
-                                    event.stopPropagation();
-                                    setContextMenuSelectedText(null);
-                                    setSelectedConnectionId(connection.id);
-                                    setSelectedNodeIds(new Set());
-                                    setContextMenu({ type: "connection", x: event.clientX, y: event.clientY, connectionId: connection.id });
-                                }}
+                                {...actions}
                             />
                         ))}
                         {connectingParams ? <ActiveConnectionPath node={nodeById.get(connectingParams.nodeId)} handle={connectingParams} mouseWorld={mouseWorld} target={connectionTargetNodeId ? nodeById.get(connectionTargetNodeId) : undefined} /> : null}
@@ -3863,6 +3953,7 @@ function InfiniteCanvasPage() {
                         <CanvasNode
                             key={node.id}
                             data={node}
+                            dragOffset={dragPreview?.ids.has(node.id) ? dragPreview : undefined}
                             scale={viewport.k}
                             isSelected={selectedNodeIds.has(node.id)}
                             isRelated={relatedHighlight.nodeIds.has(node.id)}
@@ -3920,8 +4011,9 @@ function InfiniteCanvasPage() {
                             <rect width="100%" height="100%" fill={theme.canvas.selectionFill} stroke={theme.canvas.selectionStroke} strokeOpacity={0.55} strokeWidth={1 / viewport.k} strokeDasharray={`${6 / viewport.k} ${4 / viewport.k}`} />
                         </svg>
                     ) : null}
-                    {pendingConnectionCreate ? <ConnectionCreateMenu pending={pendingConnectionCreate} scale={viewport.k} onCreate={(type) => createConnectedNode(type, pendingConnectionCreate)} onClose={cancelPendingConnectionCreate} /> : null}
+                    {pendingConnectionCreate ? <ConnectionCreateMenu pending={pendingConnectionCreate} scale={viewport.k} onCreate={(type, mode) => createConnectedNode(type, pendingConnectionCreate, mode)} onClose={cancelPendingConnectionCreate} /> : null}
                     <CanvasAnnotationLayer
+                        dragOffsetNodes={dragOffsetNodes}
                         projectId={studioTargetProjectId}
                         canvasId={projectId}
                         nodes={nodes}
@@ -3968,7 +4060,7 @@ function InfiniteCanvasPage() {
 
                 {hasMultipleSelectedNodes && !selectionBox ? (
                     <CanvasSelectionToolbar
-                        nodes={selectedNodes}
+                        nodes={dragOffsetNodes ? selectedNodes.map(n => dragOffsetNodes.get(n.id) ?? n) : selectedNodes}
                         viewport={viewport}
                         showToolbar={!isNodeDragging && !isNodeResizing}
                         canGroup={canGroupSelection}
@@ -4036,6 +4128,7 @@ function InfiniteCanvasPage() {
                         onDecreaseFont={(node) => handleFontSizeChange(node.id, Math.max(10, (node.metadata?.fontSize || 14) - 2))}
                         onIncreaseFont={(node) => handleFontSizeChange(node.id, Math.min(32, (node.metadata?.fontSize || 14) + 2))}
                         onToggleDialog={(node) => setDialogNodeId((current) => (current === node.id ? null : node.id))}
+                        onCreateDraftGenerator={createDraftGenerator}
                         onGenerateImage={generateImageFromTextNode}
                         onUpload={(node) => handleUploadRequest(node.id)}
                         onDownload={downloadNodeImage}

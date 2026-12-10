@@ -6,6 +6,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
+import { getAuthorName } from "../../collab-identity";
 import { studioApi } from "../../api";
 import { useAnnotationsStore } from "../../stores/use-annotations-store";
 import { useStudioStore } from "../../stores/use-studio-store";
@@ -159,19 +160,99 @@ function useProjectRecord<T>(key: string) {
     return [record, save] as const;
 }
 
+function annotationCanvasId(ann: WorkbenchAnnotation) {
+    return ann.canvasId || ("canvasId" in ann.anchor ? ann.anchor.canvasId : undefined);
+}
+
+export function useLocateAnnotation() {
+    const navigate = useNavigate();
+    const { pathname } = useLocation();
+    return (ann: WorkbenchAnnotation) => {
+        const state = useAnnotationsStore.getState();
+        if (isAnnotationDone(ann.status)) state.setShowResolved(true);
+        state.setFocusedAnnotationId(ann.id);
+        const anchor = ann.anchor;
+        const canvasId = annotationCanvasId(ann);
+        if (canvasId) {
+            state.requestLocate({ canvasId, nodeId: "nodeId" in anchor ? anchor.nodeId : undefined,
+                ...(anchor.kind === "canvas_point" && { x: anchor.x, y: anchor.y }) });
+            const route = `/canvas/${encodeURIComponent(canvasId)}`;
+            if (pathname !== route) navigate(route);
+        } else if ("cardId" in anchor && anchor.cardId) {
+            navigate(`/video?card=${encodeURIComponent(anchor.cardId)}`);
+        } else if (anchor.kind === "asset_file" || anchor.kind === "image_region") {
+            navigate("/assets");
+        } else if (anchor.kind === "card_slot") {
+            navigate("/shots");
+        }
+        state.setDrawerOpen(false);
+    };
+}
+
+export function AnnotationReplies({ projectId, annotation }: { projectId: string; annotation: WorkbenchAnnotation }) {
+    const { message } = App.useApp();
+    const [expanded, setExpanded] = useState(false);
+    const [draft, setDraft] = useState("");
+    const [sending, setSending] = useState(false);
+    async function submit() {
+        const text = draft.trim();
+        if (!text || sending) return;
+        setSending(true);
+        try {
+            await studioApi.replyAnnotation(projectId, annotation.id, text, getAuthorName());
+            if (useStudioStore.getState().activeProjectId === projectId) {
+                await useAnnotationsStore.getState().loadAnnotations(projectId);
+            }
+            setExpanded(false);
+            setDraft("");
+        } catch {
+            message.error("回复发送失败，请重试");
+        } finally {
+            setSending(false);
+        }
+    }
+    return <div className="mt-2 space-y-1 text-xs">
+        {!!annotation.replies?.length && <div className="max-h-28 space-y-1 overflow-auto">
+            {annotation.replies.map(reply => {
+                const author = reply.author?.trim();
+                const label = author && author !== "user" && author !== "agent" ? author
+                    : reply.role === "agent" || author === "agent" ? "AI 助手" : "导演";
+                return <p key={reply.id} className="m-0 whitespace-pre-wrap break-words">
+                    <span className="mr-2 font-medium opacity-70">{label}</span>{reply.message}
+                </p>;
+            })}
+        </div>}
+        {expanded ? <input autoFocus aria-label="批注回复" placeholder="输入回复，回车发送" value={draft}
+            className="w-full rounded border border-stone-400/40 bg-transparent px-2 py-1" disabled={sending}
+            onChange={e => setDraft(e.target.value)} onKeyDown={e => {
+                if (e.nativeEvent.isComposing) return;
+                if (e.key === "Enter" || e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (e.key === "Enter") void submit();
+                    else setExpanded(false);
+                }
+            }} /> : <button type="button" className="rounded px-1 py-0.5 opacity-70 hover:underline" onClick={() => setExpanded(true)}>回复</button>}
+    </div>;
+}
+
 function ProjectDrawer({ activeProjectId }: { activeProjectId: string }) {
     const { message } = App.useApp();
-    const navigate = useNavigate();
+    const handleLocate = useLocateAnnotation();
     const { pathname } = useLocation();
     const annotations = useAnnotationsStore((s) => s.annotations).filter(item => item.projectId === activeProjectId);
     const drawerOpen = useAnnotationsStore((s) => s.drawerOpen);
     const setDrawerOpen = useAnnotationsStore((s) => s.setDrawerOpen);
-    const setFocusedAnnotationId = useAnnotationsStore((s) => s.setFocusedAnnotationId);
-    const requestLocate = useAnnotationsStore((s) => s.requestLocate);
+    const [canvasOnly, setCanvasOnly] = useState(false);
+    const [authorFilter, setAuthorFilter] = useState("");
+    const canvasId = pathname.match(/^\/canvas\/([^/]+)\/?$/)?.[1];
+    const authors = [...new Set(annotations.map(a => a.author?.trim()).filter((a): a is string => !!a))];
+    const scoped = annotations.filter(a => (!canvasOnly || !canvasId || annotationCanvasId(a) === canvasId)
+        && (authors.length < 2 || !authors.includes(authorFilter) || a.author?.trim() === authorFilter));
 
     const [filter, setFilter] = useState<"open" | "done">("open");
-    const open = annotations.filter(item => isAnnotationOpen(item.status));
-    const done = annotations.filter(item => isAnnotationDone(item.status));
+    const open = scoped.filter(item => isAnnotationOpen(item.status));
+    const done = scoped.filter(item => isAnnotationDone(item.status));
     const [laneFilter, setLaneFilter] = useState<AnnotationLane | "all">("all");
     const [checked, setChecked] = useState<string[]>([]);
     const [overrides, saveOverrides] = useProjectRecord<AnnotationLane>(`annotation-lanes:${activeProjectId}`);
@@ -208,34 +289,6 @@ function ProjectDrawer({ activeProjectId }: { activeProjectId: string }) {
         }
     }
 
-    const handleLocate = (ann: WorkbenchAnnotation) => {
-        if (isAnnotationDone(ann.status)) useAnnotationsStore.getState().setShowResolved(true);
-        setFocusedAnnotationId(ann.id);
-        const anchor = ann.anchor;
-        const canvasId = ann.canvasId || ("canvasId" in anchor ? anchor.canvasId : undefined);
-        const nodeId = "nodeId" in anchor ? anchor.nodeId : undefined;
-        const x = anchor.kind === "canvas_point" ? anchor.x : undefined;
-        const y = anchor.kind === "canvas_point" ? anchor.y : undefined;
-
-        if (canvasId) {
-            requestLocate({ canvasId, nodeId, x, y });
-            if (!pathname.startsWith(`/canvas/${canvasId}`)) {
-                navigate(`/canvas/${canvasId}`);
-            }
-            setDrawerOpen(false);
-            return;
-        }
-        if (anchor.kind === "asset_file") {
-            navigate("/assets");
-            setDrawerOpen(false);
-            return;
-        }
-        if (anchor.kind === "card_slot" || (anchor.kind === "text_selection" && anchor.cardId)) {
-            navigate(anchor.cardId ? `/video?card=${encodeURIComponent(anchor.cardId)}` : "/shots");
-            setDrawerOpen(false);
-        }
-    };
-
     return (
         <Drawer
             title="工作台批注"
@@ -244,6 +297,12 @@ function ProjectDrawer({ activeProjectId }: { activeProjectId: string }) {
             width={420}
         >
             <div className="space-y-4">
+                {canvasId && <Checkbox checked={canvasOnly} onChange={e => setCanvasOnly(e.target.checked)}>仅看本画布</Checkbox>}
+                {authors.length >= 2 && <div aria-label="按作者筛选" className="flex flex-wrap gap-1">
+                    {authors.map(author => <button key={author} type="button" aria-pressed={authorFilter === author}
+                        className="rounded-full border border-stone-400/35 px-2 py-0.5 text-xs aria-pressed:bg-stone-400/25"
+                        onClick={() => setAuthorFilter(author === authorFilter ? "" : author)}>{author}</button>)}
+                </div>}
                 <Segmented
                     block
                     value={filter}
@@ -296,6 +355,7 @@ function ProjectDrawer({ activeProjectId }: { activeProjectId: string }) {
                                                 checked={!completed && checked.includes(ann.id)}
                                                 onChange={e => setChecked(previous => e.target.checked ? [...previous, ann.id] : previous.filter(id => id !== ann.id))} />
                                             <span className="font-mono">#{ann.id}</span>
+                                            <span className="font-normal opacity-70">{ann.author?.trim() || "导演"}</span>
                                             <button type="button" title="点击切换轨道" className={`rounded-full px-2 py-0.5 ${meta.className}`}
                                                 onClick={() => saveOverrides({ [ann.id]: lanes[(lanes.indexOf(lane) + 1) % lanes.length] })}>{meta.label}</button>
                                             <span
@@ -347,6 +407,7 @@ function ProjectDrawer({ activeProjectId }: { activeProjectId: string }) {
                                     ) : null}
 
                                     {activeProjectId && <AnnotationActions projectId={activeProjectId} annotation={ann} lane={lane} onDispatched={() => markDispatched([ann])} onLocate={() => handleLocate(ann)} />}
+                                    <AnnotationReplies projectId={activeProjectId} annotation={ann} />
                                 </div>
                             );
                         })}

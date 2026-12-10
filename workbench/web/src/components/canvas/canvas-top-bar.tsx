@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowLeft, Bot, Clapperboard, Download, Home, Images, Menu, PanelLeftClose, PanelLeftOpen, Plus, Redo2, Trash2, Undo2, Upload } from "lucide-react";
 import { Dropdown, Modal, Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
@@ -10,6 +10,29 @@ import { useCanvasSidePanelStore } from "@/stores/use-canvas-side-panel-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { AnnotationsBadgeButton } from "@/studio-ext/components/annotations/annotations-drawer";
 import { ProjectSwitcher } from "@/studio-ext/components/project-switcher";
+
+import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
+import { studioApi } from "@/studio-ext/api";
+import { CollabPresencePill } from "@/studio-ext/components/collab-presence-pill";
+import { getAuthorName, setAuthorName, subscribeAuthorName, getClientId, subscribeClientId } from "@/studio-ext/collab-identity";
+import { useStudioStore } from "@/studio-ext/stores/use-studio-store";
+
+function CanvasPresence({ canvasId }: { canvasId?: string }) {
+    const author = useSyncExternalStore(subscribeAuthorName, getAuthorName);
+    const clientId = useSyncExternalStore(subscribeClientId, getClientId);
+    const peers = useStudioStore(s => s.presencePeers);
+    const canvases = useCanvasStore(s => s.projects);
+    const titles = useMemo(() => Object.fromEntries(canvases.map(c => [c.id, c.title])), [canvases]);
+    function rename(next: string) {
+        setAuthorName(next);
+        const { activeProjectId, bridgeOnline } = useStudioStore.getState();
+        if (activeProjectId && bridgeOnline) {
+            void studioApi.updatePresence(activeProjectId, { author: getAuthorName(), clientId: getClientId(), canvasId, view: "canvas" }).catch(() => {});
+        }
+    }
+    return <CollabPresencePill authorName={author} onChangeAuthorName={rename} peers={peers}
+        selfClientId={clientId} activeCanvasId={canvasId} canvasTitleById={titles} />;
+}
 
 export function CanvasTopBar({
     canvasId,
@@ -179,6 +202,7 @@ export function CanvasTopBar({
                         <Clapperboard className="size-3.5 shrink-0" />
                         <span className="hidden whitespace-nowrap sm:inline">镜头平铺</span>
                     </button>
+                    <CanvasPresence canvasId={canvasId} />
                     <UserStatusActions variant="canvas" onOpenShortcuts={() => setShortcutsOpen(true)} onOpenPlugins={onOpenPlugins} />
                 </div>
             </div>
@@ -189,6 +213,9 @@ export function CanvasTopBar({
                     <Shortcut keys={[t("canvas.shortcut.zoomSlider")]} value={t("canvas.shortcut.preciseZoom")} />
                     <Shortcut keys={[t("canvas.shortcut.drag")]} value={t("canvas.shortcut.boxSelect")} />
                     <Shortcut keys={["Shift / Cmd", t("canvas.shortcut.click")]} value={t("canvas.shortcut.addSelection")} />
+                    <Shortcut keys={["Cmd / Ctrl", "K"]} value="打开命令面板（或 /）" />
+                    <Shortcut keys={["Shift", "1"]} value="适配整张画布" />
+                    <Shortcut keys={["Shift", "2"]} value="适配所选节点" />
                     <Shortcut keys={["Ctrl / Cmd", "A"]} value={t("canvas.shortcut.selectAll")} />
                     <Shortcut keys={["Ctrl / Cmd", "C / V"]} value={t("canvas.shortcut.copyPaste")} />
                     <Shortcut keys={["Ctrl / Cmd", "G"]} value={t("canvas.shortcut.group")} />

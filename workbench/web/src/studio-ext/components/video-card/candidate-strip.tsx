@@ -348,6 +348,7 @@ function CandidateTile({
                     <video
                         key={videoUrl}
                         src={videoUrl}
+                        preload="none"
                         controls
                         className={`${compact ? "aspect-video max-h-48" : "aspect-video"} w-full bg-black object-contain`}
                     />
