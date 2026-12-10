@@ -1,26 +1,31 @@
+import { lazy, Suspense } from "react";
 import { createBrowserRouter, Outlet } from "react-router-dom";
 
 import { AnalyticsTracker } from "@/components/layout/analytics-tracker";
 import UserLayout from "@/layouts/user-layout";
-import AssetsPage from "@/pages/assets";
-import CanvasPage from "@/pages/canvas";
-import CanvasProjectPage from "@/pages/canvas/project";
-import ConfigPage from "@/pages/config";
-import HomePage from "@/pages/home";
-import ImagePage from "@/pages/image";
 import NotFound from "@/pages/not-found";
-import PromptsPage from "@/pages/prompts";
-import VideoPage from "@/pages/video";
-import ProjectsPage from "@/studio-ext/pages/projects-page";
-import ShotsBoardPage from "@/studio-ext/pages/shots-board-page";
-import EmbedRedirectPage from "@/studio-ext/pages/embed-redirect-page";
+
+const AssetsPage = lazy(() => import("@/pages/assets"));
+const CanvasPage = lazy(() => import("@/pages/canvas"));
+const CanvasProjectPage = lazy(() => import("@/pages/canvas/project"));
+const ConfigPage = lazy(() => import("@/pages/config"));
+const HomePage = lazy(() => import("@/pages/home"));
+const ImagePage = lazy(() => import("@/pages/image"));
+const PromptsPage = lazy(() => import("@/pages/prompts"));
+const VideoPage = lazy(() => import("@/pages/video"));
+const ProjectsPage = lazy(() => import("@/studio-ext/pages/projects-page"));
+const ShotsBoardPage = lazy(() => import("@/studio-ext/pages/shots-board-page"));
+const EmbedRedirectPage = lazy(() => import("@/studio-ext/pages/embed-redirect-page"));
+const WorkflowsPage = lazy(() => import("@/studio-ext/pages/workflows-page"));
 
 export const router = createBrowserRouter([
     {
         element: (
             <UserLayout>
                 <AnalyticsTracker />
-                <Outlet />
+                <Suspense fallback={<div role="status" className="p-4 text-sm text-stone-500">加载中…</div>}>
+                    <Outlet />
+                </Suspense>
             </UserLayout>
         ),
         children: [
@@ -34,7 +39,7 @@ export const router = createBrowserRouter([
             { path: "/prompts", element: <PromptsPage /> },
             { path: "/canvas", element: <CanvasPage /> },
             { path: "/canvas/:id", element: <CanvasProjectPage /> },
-            { path: "/workflows", lazy: async () => ({ Component: (await import("@/studio-ext/pages/workflows-page")).default }) },
+            { path: "/workflows", element: <WorkflowsPage /> },
             { path: "/config", element: <ConfigPage /> },
         ],
     },

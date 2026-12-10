@@ -8,7 +8,11 @@ import type { CanvasBackgroundMode } from "@/lib/canvas-theme";
 import { studioApi } from "@/studio-ext/api";
 import {
     cancelCanvasSave,
-    debouncedSaveCanvasToBridge,
+    scheduleCanvasSave,
+    getPendingCanvasSave,
+    hasPendingCanvasSave,
+    pauseForCanvasConflict,
+    readCachedViewport,
     debouncedSaveViewportToBridge,
     flushCanvasSave,
     flushPendingCanvasSaves,
@@ -36,6 +40,32 @@ export type CanvasProject = {
     viewport: ViewportTransform;
 };
 
+export type StudioCanvasDoc = CanvasProject;
+
+type CanvasConflict = {
+    canvasId: string;
+    serverCanvas: StudioCanvasDoc;
+    localSnapshot: Pick<CanvasProject, "title" | "nodes" | "connections">;
+    remoteAuthor?: string;
+    detectedAt: number;
+};
+
+type RemoteCanvasMeta = {
+    source?: string;
+    author?: string;
+    batchId?: string;
+    summary?: string;
+    nodeIds?: string[];
+};
+
+type RemoteSyncNotice = RemoteCanvasMeta & {
+    id: string;
+    canvasId: string;
+    source: string;
+    revision: number;
+    timestamp: number;
+};
+
 export type CanvasDeletedProject = {
     id: string;
     deletedAt: string;
@@ -50,6 +80,7 @@ export type DeleteCanvasProjectsResult = {
 
 type CanvasStore = {
     hydrated: boolean;
+    remoteRevisions: Record<string, number>;
     studioProjectId: string | null;
     projects: CanvasProject[];
     deletedProjects: CanvasDeletedProject[];
@@ -61,9 +92,14 @@ type CanvasStore = {
     renameProject: (id: string, title: string) => void;
     deleteProjects: (ids: string[]) => Promise<DeleteCanvasProjectsResult>;
     replaceProjects: (projects: CanvasProject[], deletedProjects?: CanvasDeletedProject[]) => void;
-    applyRemoteCanvas: (canvas: CanvasProject) => void;
+    canvasConflict: CanvasConflict | null;
+    remoteSyncNotice: RemoteSyncNotice | null;
+    acceptRemoteConflict: () => void;
+    overwriteWithLocalConflict: () => void;
+    clearRemoteSyncNotice: () => void;
+    applyRemoteCanvas: (canvas: StudioCanvasDoc, meta?: RemoteCanvasMeta) => void;
     updateCanvasRevision: (id: string, revision: number) => void;
-    updateProject: (id: string, patch: Partial<Pick<CanvasProject, "nodes" | "connections" | "chatSessions" | "activeChatId" | "backgroundMode" | "showImageInfo" | "viewport">>) => void;
+    updateProject: (id: string, patch: Partial<Pick<CanvasProject, "nodes" | "connections" | "chatSessions" | "activeChatId" | "backgroundMode" | "showImageInfo" | "viewport">>, base?: { studioProjectId: string | null; remoteRevision: number }) => void;
 };
 
 const initialViewport: ViewportTransform = { x: 0, y: 0, k: 1 };
@@ -114,10 +150,44 @@ const canvasStorage: PersistStorage<CanvasStore> = {
     removeItem: (name) => localForageStorage.removeItem(name),
 };
 
+function queueProjectSave(projectId: string, canvas: CanvasProject) {
+    scheduleCanvasSave(projectId, canvas, undefined, {
+        onSaved: (saved) => {
+            const state = useCanvasStore.getState();
+            if (state.studioProjectId === projectId && saved.revision) state.updateCanvasRevision(saved.id, saved.revision);
+        },
+        onConflict: (server, author) => {
+            const state = useCanvasStore.getState();
+            if (state.studioProjectId === projectId) state.applyRemoteCanvas(server, { author });
+        },
+    });
+}
+
+function nextCanvasConflict(projectId: string | null, projects: CanvasProject[]): CanvasConflict | null {
+    if (!projectId) return null;
+    for (const project of projects) {
+        const entry = getPendingCanvasSave(projectId, project.id);
+        if (entry?.conflict) {
+            const { title, nodes, connections } = entry.canvas;
+            return {
+                canvasId: project.id,
+                serverCanvas: entry.conflict.serverCanvas,
+                localSnapshot: { title, nodes, connections },
+                remoteAuthor: entry.conflict.author,
+                detectedAt: Date.now(),
+            };
+        }
+    }
+    return null;
+}
+
 export const useCanvasStore = create<CanvasStore>()(
     persist(
         (set, get) => ({
             hydrated: false,
+            remoteRevisions: {},
+            canvasConflict: null,
+            remoteSyncNotice: null,
             studioProjectId: null,
             projects: [],
             deletedProjects: [],
@@ -133,6 +203,9 @@ export const useCanvasStore = create<CanvasStore>()(
                     queuedPersistState = standalone;
                     set({
                         studioProjectId: null,
+                        remoteRevisions: {},
+                        canvasConflict: null,
+                        remoteSyncNotice: null,
                         projects: standalone.projects,
                         deletedProjects: standalone.deletedProjects,
                         hydrated: true,
@@ -141,15 +214,27 @@ export const useCanvasStore = create<CanvasStore>()(
                 }
 
                 if (get().studioProjectId !== projectId) {
-                    set({ studioProjectId: projectId, projects: [], deletedProjects: [], hydrated: false });
+                    set({ studioProjectId: projectId, remoteRevisions: {}, projects: [], deletedProjects: [], hydrated: false, canvasConflict: null, remoteSyncNotice: null });
                 }
 
                 try {
                     const canvases = await loadCanvasesFromBridge(projectId);
                     if (seq !== studioLoadSeq) return;
+                    const remoteRevisions = { ...get().remoteRevisions };
+                    const projects = canvases.map((remote) => {
+                        const pending = getPendingCanvasSave(projectId, remote.id);
+                        if (pending && (remote.revision ?? 0) > pending.baseRevision) pauseForCanvasConflict(projectId, remote);
+                        const current = get().openProject(remote.id);
+                        if (pending) return pending.canvas;
+                        if (current && (current.revision ?? 0) >= (remote.revision ?? 0)) return current;
+                        remoteRevisions[remote.id] = remote.revision ?? 1;
+                        return remote;
+                    });
                     set({
                         studioProjectId: projectId,
-                        projects: canvases,
+                        projects,
+                        remoteRevisions,
+                        canvasConflict: nextCanvasConflict(projectId, projects),
                         deletedProjects: [],
                         hydrated: true,
                     });
@@ -161,6 +246,9 @@ export const useCanvasStore = create<CanvasStore>()(
                     queuedPersistState = standalone;
                     set({
                         studioProjectId: null,
+                        remoteRevisions: {},
+                        canvasConflict: null,
+                        remoteSyncNotice: null,
                         projects: standalone.projects,
                         deletedProjects: standalone.deletedProjects,
                         hydrated: true,
@@ -278,7 +366,7 @@ export const useCanvasStore = create<CanvasStore>()(
                 }));
                 const studioProjectId = get().studioProjectId;
                 if (studioProjectId && updated) {
-                    debouncedSaveCanvasToBridge(studioProjectId, updated);
+                    queueProjectSave(studioProjectId, updated);
                 }
             },
             deleteProjects: async (ids) => {
@@ -335,18 +423,45 @@ export const useCanvasStore = create<CanvasStore>()(
                 };
             },
             replaceProjects: (projects, deletedProjects = []) => set({ projects, deletedProjects }),
-            applyRemoteCanvas: (canvas) => {
-                const studioProjectId = get().studioProjectId;
-                if (studioProjectId && canvas.revision) {
-                    recordCanvasRevision(studioProjectId, canvas.id, canvas.revision);
+            clearRemoteSyncNotice: () => set({ remoteSyncNotice: null }),
+            acceptRemoteConflict: () => {
+                const { studioProjectId, canvasConflict, projects } = get();
+                if (!studioProjectId || !canvasConflict) return;
+                cancelCanvasSave(studioProjectId, canvasConflict.canvasId);
+                set({ canvasConflict: nextCanvasConflict(studioProjectId, projects) });
+                get().applyRemoteCanvas(canvasConflict.serverCanvas);
+            },
+            overwriteWithLocalConflict: () => {
+                const { studioProjectId, canvasConflict, projects } = get();
+                if (!studioProjectId || !canvasConflict) return;
+                const local = getPendingCanvasSave(studioProjectId, canvasConflict.canvasId)?.canvas;
+                if (!local) return;
+                cancelCanvasSave(studioProjectId, local.id);
+                set({ canvasConflict: nextCanvasConflict(studioProjectId, projects) });
+                queueProjectSave(studioProjectId, { ...local, revision: canvasConflict.serverCanvas.revision });
+            },
+            applyRemoteCanvas: (canvas, meta) => {
+                const { studioProjectId, projects } = get();
+                const current = get().openProject(canvas.id);
+                const revision = canvas.revision ?? 1;
+                if (current && revision < (current.revision ?? 0)) return;
+                if (studioProjectId && hasPendingCanvasSave(canvas.id, studioProjectId)) {
+                    pauseForCanvasConflict(studioProjectId, canvas, meta?.author);
+                    set({ canvasConflict: nextCanvasConflict(studioProjectId, projects) });
+                    return;
                 }
-                set((state) => {
-                    const exists = state.projects.some((item) => item.id === canvas.id);
-                    const projects = exists
-                        ? state.projects.map((item) => (item.id === canvas.id ? canvas : item))
-                        : [canvas, ...state.projects];
-                    return { projects };
+                if (studioProjectId) recordCanvasRevision(studioProjectId, canvas.id, revision);
+                const viewport = studioProjectId && readCachedViewport(studioProjectId, canvas.id);
+                const next = { ...canvas, viewport: viewport || current?.viewport || canvas.viewport };
+                const timestamp = Date.now();
+                set({
+                    projects: current ? projects.map((item) => item.id === canvas.id ? next : item) : [next, ...projects],
+                    remoteRevisions: { ...get().remoteRevisions, [canvas.id]: revision },
+                    ...(meta && { remoteSyncNotice: {
+                        ...meta, id: nanoid(), canvasId: canvas.id, source: meta.source ?? "ui", revision, timestamp,
+                    } }),
                 });
+                useAnnotationsStore.getState().notifyRemoteCanvas(canvas.id, revision);
             },
             updateCanvasRevision: (id, revision) => {
                 const studioProjectId = get().studioProjectId;
@@ -354,10 +469,11 @@ export const useCanvasStore = create<CanvasStore>()(
                     recordCanvasRevision(studioProjectId, id, revision);
                 }
                 set((state) => ({
-                    projects: state.projects.map((project) => (project.id === id ? { ...project, revision } : project)),
+                    projects: state.projects.map((project) => (project.id === id && revision > (project.revision ?? 0) ? { ...project, revision } : project)),
                 }));
             },
-            updateProject: (id, patch) => {
+            updateProject: (id, patch, base) => {
+                if (base && (get().studioProjectId !== base.studioProjectId || (get().remoteRevisions[id] ?? 0) !== base.remoteRevision)) return;
                 const patchKeys = Object.keys(patch);
                 const isViewportOnly = patchKeys.length === 1 && patchKeys[0] === "viewport";
                 const now = new Date().toISOString();
@@ -371,24 +487,9 @@ export const useCanvasStore = create<CanvasStore>()(
                 }));
                 const studioProjectId = get().studioProjectId;
                 if (studioProjectId && updated) {
-                    if (isViewportOnly && updated.viewport) {
-                        debouncedSaveViewportToBridge(studioProjectId, updated.id, updated.viewport);
-                        return;
-                    }
-                    debouncedSaveCanvasToBridge(studioProjectId, updated, undefined, {
-                        onSaved: (saved) => {
-                            if (saved.revision) {
-                                get().updateCanvasRevision(saved.id, saved.revision);
-                            }
-                        },
-                        onConflict: (serverCanvas) => {
-                            cancelCanvasSave(studioProjectId, serverCanvas.id);
-                            get().applyRemoteCanvas(serverCanvas);
-                            if (serverCanvas.revision) {
-                                useAnnotationsStore.getState().notifyRemoteCanvas(serverCanvas.id, serverCanvas.revision);
-                            }
-                        },
-                    });
+                    if (patch.viewport) debouncedSaveViewportToBridge(studioProjectId, updated.id, patch.viewport);
+                    if (isViewportOnly) return;
+                    queueProjectSave(studioProjectId, updated);
                 }
             },
         }),

@@ -39,6 +39,7 @@ type VideoCardsStore = {
     queueCardForCanvas: (cardId: string) => void;
     consumePendingCanvasCardId: () => string | null;
     upsertCardLocal: (card: VideoCard) => void;
+    removeCardLocal: (cardId: string) => void;
 };
 
 function mergeCard(cards: VideoCard[], next: VideoCard): VideoCard[] {
@@ -120,10 +121,16 @@ export const useVideoCardsStore = create<VideoCardsStore>((set, get) => ({
 
     deleteCard: async (projectId, cardId) => {
         await studioApi.deleteCard(projectId, cardId);
+        if (get().projectId === projectId) get().removeCardLocal(cardId);
+    },
+
+    removeCardLocal: (cardId) => {
         set((s) => {
             const cards = s.cards.filter((c) => c.id !== cardId);
             return {
                 cards,
+                shots: s.shots.filter((shot) => shot.cardId !== cardId),
+                pendingCanvasCardId: s.pendingCanvasCardId === cardId ? null : s.pendingCanvasCardId,
                 selectedCardId: s.selectedCardId === cardId ? cards[0]?.id || null : s.selectedCardId,
             };
         });

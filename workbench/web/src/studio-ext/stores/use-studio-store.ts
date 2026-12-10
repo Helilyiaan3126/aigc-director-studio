@@ -1,7 +1,8 @@
 import { create } from "zustand";
 
+import { getTabActiveProjectId, setTabActiveProjectId } from "../collab-identity";
 import { studioApi } from "../api";
-import type { StudioEdition, ComputeTargetInfo, BridgeHealth, CloudPowerStatus, StudioProjectSummary, SystemUpdateStatus } from "../types";
+import type { PresencePeer, StudioEdition, ComputeTargetInfo, BridgeHealth, CloudPowerStatus, StudioProjectSummary, SystemUpdateStatus } from "../types";
 import { useEngineProfilesStore } from "./use-engine-profiles-store";
 
 type StudioStore = {
@@ -32,7 +33,9 @@ type StudioStore = {
     projects: StudioProjectSummary[];
     error: string | null;
     init: () => Promise<void>;
-    refresh: () => Promise<void>;
+    refresh: (includeProjects?: boolean) => Promise<void>;
+    presencePeers: PresencePeer[];
+    setPresencePeers: (peers: PresencePeer[]) => void;
     probeRemote: () => Promise<void>;
     wakeCloud: (slot?: string) => Promise<void>;
     sleepCloud: (slot?: string) => Promise<void>;
@@ -50,7 +53,16 @@ function cloudIsOnline(health: BridgeHealth) {
         || (power && (poweredOn(power) || power.slots?.some(poweredOn)));
 }
 
-let pollTimer: number | null = null;
+let pollingStarted = false;
+let projectListRequest = 0;
+let selectionInitialized = false;
+
+function selectTabProject(projects: StudioProjectSummary[], current: string | null, fallback: string | null) {
+    const params = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+    const fromUrl = !selectionInitialized && (params?.get("projectId") || params?.get("studioProjectId") || params?.get("project"));
+    const preferred = [fromUrl, current, getTabActiveProjectId(), fallback];
+    return preferred.find((id): id is string => typeof id === "string" && projects.some((p) => p.id === id)) ?? projects[0]?.id ?? null;
+}
 let initPromise: Promise<void> | null = null;
 let initialUpdateChecked = false;
 
@@ -83,16 +95,30 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     studioRoot: "",
     activeProjectId: null,
     projects: [],
+    presencePeers: [],
+    setPresencePeers: (presencePeers) => set({ presencePeers }),
     error: null,
 
     init: async () => {
         if (initPromise) return initPromise;
+        if (pollingStarted && get().initialized) return;
         initPromise = (async () => {
             await get().refresh();
-            if (!pollTimer && typeof window !== "undefined") {
-                pollTimer = window.setInterval(() => {
-                    void get().refresh();
-                }, 5000);
+            if (!pollingStarted && typeof document !== "undefined") {
+                pollingStarted = true;
+                let timer: ReturnType<typeof setInterval>;
+                const start = () => {
+                    let ticks = 0;
+                    timer = setInterval(() => void get().refresh(++ticks % 3 === 0), 10_000);
+                };
+                document.addEventListener("visibilitychange", () => {
+                    clearInterval(timer);
+                    if (document.visibilityState !== "hidden") {
+                        void get().refresh();
+                        start();
+                    }
+                });
+                if (document.visibilityState !== "hidden") start();
             }
         })();
         try {
@@ -102,14 +128,23 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
         }
     },
 
-    refresh: async () => {
+    refresh: async (includeProjects = true) => {
+        const request = includeProjects ? ++projectListRequest : projectListRequest;
         const prevEngineHealthy = get().engineHealthy;
         set((s) => ({ loading: !s.initialized }));
         try {
             const [health, list] = await Promise.all([
                 studioApi.getHealth(),
-                studioApi.listProjects(),
+                includeProjects ? studioApi.listProjects() : null,
             ]);
+            const listIsCurrent = list && request === projectListRequest;
+            const activeProjectId = listIsCurrent
+                ? selectTabProject(list.projects, get().activeProjectId, list.activeProjectId ?? health.activeProject)
+                : get().activeProjectId;
+            if (listIsCurrent) {
+                selectionInitialized = true;
+                setTabActiveProjectId(activeProjectId);
+            }
             set({
                 initialized: true,
                 loading: false,
@@ -122,9 +157,9 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
                 remoteComfy: health.remoteComfy ?? null,
                 cloudPower: health.cloudPower ?? null,
                 ...(cloudIsOnline(health) ? { cloudActionError: null } : {}),
-                studioRoot: list.studioRoot || health.studioRoot,
-                activeProjectId: list.activeProjectId ?? health.activeProject ?? null,
-                projects: list.projects,
+                studioRoot: list?.studioRoot || health.studioRoot,
+                ...(listIsCurrent && { activeProjectId, projects: list.projects }),
+                ...(activeProjectId !== get().activeProjectId && { presencePeers: [] }),
                 error: null,
             });
             if (health.ok && !initialUpdateChecked) {
@@ -372,7 +407,9 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 
     switchProject: async (projectId: string) => {
         const res = await studioApi.setActiveProject(projectId);
-        set({ activeProjectId: res.activeProjectId });
+        selectionInitialized = true;
+        setTabActiveProjectId(res.activeProjectId);
+        set({ activeProjectId: res.activeProjectId, presencePeers: [] });
         await get().refresh();
     },
 
