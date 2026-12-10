@@ -52,6 +52,7 @@
 
 | 面向谁 | 文档路径 | 说明 |
 |---|---|---|
+| 协作者 / 抽卡师（实战网页） | [docs/SHORT_DRAMA_PLAYBOOK.html](docs/SHORT_DRAMA_PLAYBOOK.html) | 双击离线看：开源赛道短剧首尾帧全流程、9+3 选型、实机圈注界面、翻车急救与报错反馈 |
 | 发给朋友一键转 AI | [docs/FRIEND_START_PROMPT.txt](docs/FRIEND_START_PROMPT.txt) | 填好云端网址即可直接微信转发的一站式装机启动词 |
 | 朋友（交互网页） | [docs/FRIEND_TUTORIAL.html](docs/FRIEND_TUTORIAL.html) | 双击即看，含状态图示、档位对比与一键复制话术 |
 | 朋友（Markdown） | [docs/HUMAN_QUICKSTART.md](docs/HUMAN_QUICKSTART.md) | 极简 3 步部署与日常使用指南 |
