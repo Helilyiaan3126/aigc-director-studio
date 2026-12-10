@@ -27,7 +27,11 @@ export async function withCanvasWrite<T>(
     canvasId: string,
     write: () => Promise<T>,
 ): Promise<T> {
-    const file = path.resolve(canvasFilePath(projectDir, canvasId));
+    return withFileWrite(canvasFilePath(projectDir, canvasId), write);
+}
+
+export async function withFileWrite<T>(filePath: string, write: () => Promise<T>): Promise<T> {
+    const file = path.resolve(filePath);
     const key = process.platform === "win32" ? file.toLowerCase() : file;
     const previous = pendingWrites.get(key) ?? Promise.resolve();
     const current = previous.then(write, write);
@@ -182,7 +186,7 @@ export async function saveCanvas(
     projectDir: string,
     canvasId: string,
     canvasInput: Partial<CanvasDocument>,
-    options?: { expectedRevision?: number },
+    options?: { expectedRevision?: number; author?: string },
 ): Promise<{ canvas: CanvasDocument }> {
     const safeId = validateCanvasId(canvasId);
     const filePath = canvasFilePath(projectDir, safeId);
@@ -200,6 +204,7 @@ export async function saveCanvas(
             {
                 currentRevision: existing.revision,
                 expectedRevision: options.expectedRevision,
+                author: existing.lastAuthor,
                 canvas: existing,
             },
         );
@@ -213,6 +218,7 @@ export async function saveCanvas(
         nextRevision,
         existing?.viewport,
     );
+    doc.lastAuthor = options?.author;
     await atomicWriteJson(filePath, doc);
     return { canvas: doc };
 }

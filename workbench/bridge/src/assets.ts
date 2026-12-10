@@ -329,6 +329,7 @@ export async function streamFileWithRange(
     req: IncomingMessage,
     res: ServerResponse,
     absPath: string,
+    immutable = false,
 ): Promise<void> {
     let st;
     try {
@@ -347,6 +348,16 @@ export async function streamFileWithRange(
     const mime = getMimeType(absPath);
     const rangeHeader = req.headers.range;
     const isHead = req.method === "HEAD";
+
+    const tag = `"${size}-${Math.trunc(st.mtimeMs)}"`;
+    res.setHeader("ETag", `W/${tag}`);
+    res.setHeader("Cache-Control", immutable ? "public, max-age=31536000, immutable" : "private, no-cache");
+    const validators = req.headers["if-none-match"]?.split(",").map(value => value.trim());
+    if (validators?.some(value => value === "*" || value.replace(/^W\//, "") === tag)) {
+        res.writeHead(304);
+        res.end();
+        return;
+    }
 
     if (rangeHeader) {
         const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
@@ -394,7 +405,6 @@ export async function streamFileWithRange(
             "Content-Length": String(chunkLen),
             "Content-Range": `bytes ${start}-${end}/${size}`,
             "Accept-Ranges": "bytes",
-            "Cache-Control": "no-store",
         });
         if (isHead) {
             res.end();
@@ -408,7 +418,6 @@ export async function streamFileWithRange(
         "Content-Type": mime,
         "Content-Length": String(size),
         "Accept-Ranges": "bytes",
-        "Cache-Control": "no-store",
     });
     if (isHead) {
         res.end();

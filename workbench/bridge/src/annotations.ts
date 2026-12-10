@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { getCanvas, listCanvases } from "./canvases.ts";
+import { getCanvas, listCanvases, withFileWrite } from "./canvases.ts";
 import { getCard, listCards } from "./cards.ts";
 import { readLastLocation } from "./config.ts";
 import {
@@ -52,6 +52,10 @@ function annotationsFilePath(projectDir: string): string {
     return path.join(projectDir, ".workbench", "annotations.json");
 }
 
+export function withAnnotationLock<T>(projectDir: string, write: () => Promise<T>) {
+    return withFileWrite(annotationsFilePath(projectDir), write);
+}
+
 function cropsDirPath(projectDir: string): string {
     return path.join(projectDir, ".workbench", "annotations-crops");
 }
@@ -63,7 +67,12 @@ async function readAnnotationsStore(projectDir: string): Promise<AnnotationsFile
     }
     return {
         nextSeq: typeof data.nextSeq === "number" && data.nextSeq >= 1 ? Math.floor(data.nextSeq) : data.annotations.length + 1,
-        annotations: data.annotations,
+        annotations: data.annotations.map(annotation => ({
+            ...annotation,
+            replies: (annotation.replies ?? []).map(reply => ({
+                ...reply, role: reply.role ?? (reply.author === "user" ? "user" : "agent"),
+            })),
+        })),
     };
 }
 
@@ -221,6 +230,7 @@ export async function createAnnotation(
     projectId: string,
     input: {
         canvasId?: string;
+        author?: string;
         anchor: AnnotationAnchor;
         content: string;
         mode?: "staged" | "direct";
@@ -237,50 +247,53 @@ export async function createAnnotation(
     }
     const anchor = validateAnchor(input.anchor);
     const mode = input.mode === "direct" ? "direct" : "staged";
-    const store = await readAnnotationsStore(projectDir);
-    const id = formatAnnotationId(store.nextSeq);
-    store.nextSeq += 1;
+    return withAnnotationLock(projectDir, async () => {
+        const store = await readAnnotationsStore(projectDir);
+        const id = formatAnnotationId(store.nextSeq);
+        store.nextSeq += 1;
 
-    let crops: AnnotationCropArtifacts | undefined;
-    const cropsDir = cropsDirPath(projectDir);
-    if (input.overviewPngBase64 || input.cropPngBase64 || input.naturalWidth || input.pixelBox) {
-        crops = {
-            ...(typeof input.naturalWidth === "number" ? { naturalWidth: input.naturalWidth } : {}),
-            ...(typeof input.naturalHeight === "number" ? { naturalHeight: input.naturalHeight } : {}),
-            ...(input.pixelBox ? { pixelBox: input.pixelBox } : {}),
+        let crops: AnnotationCropArtifacts | undefined;
+        const cropsDir = cropsDirPath(projectDir);
+        if (input.overviewPngBase64 || input.cropPngBase64 || input.naturalWidth || input.pixelBox) {
+            crops = {
+                ...(typeof input.naturalWidth === "number" ? { naturalWidth: input.naturalWidth } : {}),
+                ...(typeof input.naturalHeight === "number" ? { naturalHeight: input.naturalHeight } : {}),
+                ...(input.pixelBox ? { pixelBox: input.pixelBox } : {}),
+            };
+            if (typeof input.overviewPngBase64 === "string" && input.overviewPngBase64.trim()) {
+                const filename = `${id}-overview.png`;
+                await atomicWriteBytes(path.join(cropsDir, filename), decodePngBase64(input.overviewPngBase64));
+                crops.overviewRelPath = normalizeRelPath(`.workbench/annotations-crops/${filename}`);
+            }
+            if (typeof input.cropPngBase64 === "string" && input.cropPngBase64.trim()) {
+                const filename = `${id}-crop.png`;
+                await atomicWriteBytes(path.join(cropsDir, filename), decodePngBase64(input.cropPngBase64));
+                crops.cropRelPath = normalizeRelPath(`.workbench/annotations-crops/${filename}`);
+            }
+        }
+
+        const now = nowIso();
+        const annotation: WorkbenchAnnotation = {
+            id,
+            author: input.author,
+            projectId,
+            ...(inferCanvasIdFromAnchor(anchor, input.canvasId)
+                ? { canvasId: inferCanvasIdFromAnchor(anchor, input.canvasId) }
+                : {}),
+            anchor,
+            content,
+            mode,
+            status: "pending",
+            ...(crops ? { crops } : {}),
+            replies: [],
+            createdAt: now,
+            updatedAt: now,
         };
-        if (typeof input.overviewPngBase64 === "string" && input.overviewPngBase64.trim()) {
-            const filename = `${id}-overview.png`;
-            await atomicWriteBytes(path.join(cropsDir, filename), decodePngBase64(input.overviewPngBase64));
-            crops.overviewRelPath = normalizeRelPath(`.workbench/annotations-crops/${filename}`);
-        }
-        if (typeof input.cropPngBase64 === "string" && input.cropPngBase64.trim()) {
-            const filename = `${id}-crop.png`;
-            await atomicWriteBytes(path.join(cropsDir, filename), decodePngBase64(input.cropPngBase64));
-            crops.cropRelPath = normalizeRelPath(`.workbench/annotations-crops/${filename}`);
-        }
-    }
 
-    const now = nowIso();
-    const annotation: WorkbenchAnnotation = {
-        id,
-        projectId,
-        ...(inferCanvasIdFromAnchor(anchor, input.canvasId)
-            ? { canvasId: inferCanvasIdFromAnchor(anchor, input.canvasId) }
-            : {}),
-        anchor,
-        content,
-        mode,
-        status: "pending",
-        ...(crops ? { crops } : {}),
-        replies: [],
-        createdAt: now,
-        updatedAt: now,
-    };
-
-    store.annotations.push(annotation);
-    await writeAnnotationsStore(projectDir, store);
-    return { annotation };
+        store.annotations.push(annotation);
+        await writeAnnotationsStore(projectDir, store);
+        return { annotation };
+    });
 }
 
 export async function getAnnotationDetail(
@@ -347,61 +360,69 @@ export async function updateAnnotation(
         agentSummary?: string;
         agentBatchId?: string;
         agentTouchedNodeIds?: string[];
-        reply?: { author?: "user" | "agent"; message: string };
+        author?: string;
+        reply?: { role?: "user" | "agent"; author?: string; message: string };
     },
 ): Promise<{ annotation: WorkbenchAnnotation }> {
     if (!VALID_ANNOTATION_ID_RE.test(annotationId)) {
         throw new HttpError(400, `无效的批注 ID: ${annotationId}`);
     }
-    const store = await readAnnotationsStore(projectDir);
-    const idx = store.annotations.findIndex((item) => item.id === annotationId);
-    if (idx === -1) {
-        throw new HttpError(404, `批注不存在: ${annotationId}`);
-    }
-
-    const current = store.annotations[idx];
-    const now = nowIso();
-    const next: WorkbenchAnnotation = {
-        ...current,
-        replies: [...(current.replies || [])],
-        updatedAt: now,
-    };
-
-    if (typeof patch.content === "string" && patch.content.trim()) {
-        next.content = patch.content.trim();
-    }
-    if (patch.status !== undefined) {
-        if (!VALID_STATUSES.has(patch.status)) {
-            throw new HttpError(400, `无效的批注状态: ${String(patch.status)}`);
+    return withAnnotationLock(projectDir, async () => {
+        const store = await readAnnotationsStore(projectDir);
+        const idx = store.annotations.findIndex((item) => item.id === annotationId);
+        if (idx === -1) {
+            throw new HttpError(404, `批注不存在: ${annotationId}`);
         }
-        next.status = patch.status;
-        if (patch.status === "resolved") {
-            next.resolvedAt = now;
-        } else {
-            delete next.resolvedAt;
-        }
-    }
-    if (typeof patch.agentSummary === "string") {
-        next.agentSummary = patch.agentSummary;
-    }
-    if (typeof patch.agentBatchId === "string") {
-        next.agentBatchId = patch.agentBatchId;
-    }
-    if (Array.isArray(patch.agentTouchedNodeIds)) {
-        next.agentTouchedNodeIds = patch.agentTouchedNodeIds.filter((s) => typeof s === "string");
-    }
-    if (patch.reply && typeof patch.reply.message === "string" && patch.reply.message.trim()) {
-        next.replies.push({
-            id: `r_${Date.now()}_${crypto.randomBytes(2).toString("hex")}`,
-            author: patch.reply.author === "user" ? "user" : "agent",
-            message: patch.reply.message.trim(),
-            createdAt: now,
-        });
-    }
 
-    store.annotations[idx] = next;
-    await writeAnnotationsStore(projectDir, store);
-    return { annotation: next };
+        const current = store.annotations[idx];
+        const now = nowIso();
+        const next: WorkbenchAnnotation = {
+            ...current,
+            replies: [...(current.replies || [])],
+            updatedAt: now,
+        };
+
+        if (typeof patch.content === "string" && patch.content.trim()) {
+            next.content = patch.content.trim();
+        }
+        if (patch.status !== undefined) {
+            if (!VALID_STATUSES.has(patch.status)) {
+                throw new HttpError(400, `无效的批注状态: ${String(patch.status)}`);
+            }
+            next.status = patch.status;
+            if (patch.status === "resolved") {
+                next.resolvedAt = now;
+            } else {
+                delete next.resolvedAt;
+            }
+        }
+        if (typeof patch.agentSummary === "string") {
+            next.agentSummary = patch.agentSummary;
+        }
+        if (typeof patch.agentBatchId === "string") {
+            next.agentBatchId = patch.agentBatchId;
+        }
+        if (Array.isArray(patch.agentTouchedNodeIds)) {
+            next.agentTouchedNodeIds = patch.agentTouchedNodeIds.filter((s) => typeof s === "string");
+        }
+        if (patch.reply && typeof patch.reply.message === "string" && patch.reply.message.trim()) {
+            const name = patch.reply.author;
+            const legacyRole = name === "user" || name === "agent" ? name : undefined;
+            const role = patch.reply.role === "user" || patch.reply.role === "agent" ? patch.reply.role
+                : legacyRole ?? (patch.author || name ? "user" : "agent");
+            next.replies.push({
+                id: `r_${Date.now()}_${crypto.randomBytes(2).toString("hex")}`,
+                role,
+                author: (!legacyRole && name) || patch.author || role,
+                message: patch.reply.message.trim(),
+                createdAt: now,
+            });
+        }
+
+        store.annotations[idx] = next;
+        await writeAnnotationsStore(projectDir, store);
+        return { annotation: next };
+    });
 }
 
 export async function deleteAnnotation(
@@ -411,28 +432,30 @@ export async function deleteAnnotation(
     if (!VALID_ANNOTATION_ID_RE.test(annotationId)) {
         throw new HttpError(400, `无效的批注 ID: ${annotationId}`);
     }
-    const store = await readAnnotationsStore(projectDir);
-    const target = store.annotations.find((item) => item.id === annotationId);
-    if (!target) {
-        throw new HttpError(404, `批注不存在: ${annotationId}`);
-    }
-
-    store.annotations = store.annotations.filter((item) => item.id !== annotationId);
-    await writeAnnotationsStore(projectDir, store);
-
-    const cropPaths = [target.crops?.overviewRelPath, target.crops?.cropRelPath].filter(
-        (rel): rel is string => Boolean(rel),
-    );
-    for (const rel of cropPaths) {
-        try {
-            const abs = resolveSafeInside(projectDir, rel);
-            await fs.unlink(abs);
-        } catch {
-            // Ignore already-deleted crop files
+    return withAnnotationLock(projectDir, async () => {
+        const store = await readAnnotationsStore(projectDir);
+        const target = store.annotations.find((item) => item.id === annotationId);
+        if (!target) {
+            throw new HttpError(404, `批注不存在: ${annotationId}`);
         }
-    }
 
-    return { ok: true };
+        store.annotations = store.annotations.filter((item) => item.id !== annotationId);
+        await writeAnnotationsStore(projectDir, store);
+
+        const cropPaths = [target.crops?.overviewRelPath, target.crops?.cropRelPath].filter(
+            (rel): rel is string => Boolean(rel),
+        );
+        for (const rel of cropPaths) {
+            try {
+                const abs = resolveSafeInside(projectDir, rel);
+                await fs.unlink(abs);
+            } catch {
+                // Ignore already-deleted crop files
+            }
+        }
+
+        return { ok: true };
+    });
 }
 
 export async function findPendingDirectAnnotation(

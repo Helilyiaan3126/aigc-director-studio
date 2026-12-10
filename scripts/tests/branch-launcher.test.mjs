@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import http from 'node:http';
 import { execFile, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -52,7 +53,7 @@ test('lowest slot skips registry reservations and listening ports, explicit slot
 });
 
 function fixture(t) {
-  const temp = fs.mkdtempSync(path.join(import.meta.dirname, 'branch-test-'));
+  const temp = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'branch-test-'));
   t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
   const main = path.join(temp, 'studio 仓库');
   fs.mkdirSync(main);

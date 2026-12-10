@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import {networkInterfaces} from 'node:os';
 import {createInterface} from 'node:readline/promises';
 import {spawn,spawnSync,execFile} from 'node:child_process';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -19,17 +20,19 @@ if(command==='branch') {
   process.exit(await runCli(args));
 }
 const options=Object.fromEntries(['demo-zip','zip','primary','backup','token','autodl-token','autodl-primary','autodl-backup','idle-minutes','concurrency','preferred-slot','edition','local-gpu','local-video','local-image','delay-ms','url','target','studio-root','proxy','lines','autodl-token-env','autodl-token-file','token-env'].map(k=>[k,{type:'string'}]));
-for(const k of ['skip-demo','force-stop','restart','help','all','json','skip-network-check','resume','force','keep-partial','autodl-token-stdin','prompt-token']) options[k]={type:'boolean'};
+for(const k of ['skip-demo','force-stop','restart','help','all','json','skip-network-check','resume','force','keep-partial','lan','autodl-token-stdin','prompt-token']) options[k]={type:'boolean'};
 let v;
 try {({values:v}=parseArgs({args,options,allowPositionals:command==='check-workflow'}));}
 catch {console.error('参数格式错误，请查看 node scripts/studio.mjs --help');process.exit(1);}
-const usage='studio.mjs branch <list|create|start|stop|shortcut|remove> | doctor | diagnose [--lines N] [--json] | setup [--studio-root PATH] [--resume | --force] [--proxy URL] [--skip-network-check] [--demo-zip PATH | --skip-demo] | start [--keep-partial] | stop | status | health | check-workflow [profile|api.json ...] [--target local:video|local:image|cloud:primary|cloud:backup] [--all] [--json] | release-check | update [--force-stop] [--restart] [--delay-ms MS] | download-demo [--zip PATH] | set-remote [--edition pro|friend] [--local-gpu on|off] [--local-video URL] [--local-image URL] [--autodl-token-env VAR | --autodl-token-file PATH | --autodl-token-stdin | --prompt-token] [--token-env VAR] [--autodl-primary UUID] [--autodl-backup UUID] [--concurrency failover|parallel] [--preferred-slot primary|backup] [--idle-minutes N] [--primary URL] [--backup URL] [--token TOKEN]';
+const usage='studio.mjs branch <list|create|start|stop|shortcut|remove> | doctor | diagnose [--lines N] [--json] | setup [--studio-root PATH] [--resume | --force] [--proxy URL] [--skip-network-check] [--demo-zip PATH | --skip-demo] | start [--lan] [--keep-partial] | stop | status | health | check-workflow [profile|api.json ...] [--target local:video|local:image|cloud:primary|cloud:backup] [--all] [--json] | release-check | update [--force-stop] [--restart] [--delay-ms MS] | download-demo [--zip PATH] | set-remote [--edition pro|friend] [--local-gpu on|off] [--local-video URL] [--local-image URL] [--autodl-token-env VAR | --autodl-token-file PATH | --autodl-token-stdin | --prompt-token] [--token-env VAR] [--autodl-primary UUID] [--autodl-backup UUID] [--concurrency failover|parallel] [--preferred-slot primary|backup] [--idle-minutes N] [--primary URL] [--backup URL] [--token TOKEN]';
 const p=(...a)=>path.join(repo,...a);
 const runtime=p('.studio-runtime.json');
 const updateStatusPath=p('.studio-logs','update-status.json');
 const venv=p('engine','.venv',win?'Scripts':'bin',win?'python.exe':'python');
 const ports=[env.H3_ENGINE_PORT||8199,env.WORKBENCH_BRIDGE_PORT||17373,env.WORKBENCH_WEB_PORT||17372].map(Number);
 const urls=ports.map(n=>'http://127.0.0.1:'+n);
+const lanHost=env.STUDIO_LAN_HOST?.trim() || (v.lan?'0.0.0.0':'');
+if(lanHost && lanHost!=='0.0.0.0') urls[2]='http://'+lanHost+':'+ports[2];
 const endpoints=[urls[0]+'/api/health',urls[1]+'/api/health',urls[2]+'/'];
 const services=['engine','bridge','web'];
 const webDir=p('workbench/web');
@@ -230,6 +233,11 @@ async function stop(state,opts={}) {
   }
   fs.rmSync(runtime,{force:true});
 }
+async function studioServiceHealth(port,name) {
+  if(name==='web' && lanHost && lanHost!=='0.0.0.0') return probe(urls[2]);
+  return serviceHealth(port,name);
+}
+
 async function start(root) {
   const previous=readState();
   if(previous) {
@@ -248,7 +256,13 @@ async function start(root) {
   if(node.executable!==process.execPath) console.log('Bridge 和 Web 切换至独立 Node '+node.executable);
   versionCheck();
   const preload=env.STUDIO_ROLLUP_WASM==='1'?['--require',p('scripts/lib/rollup-wasm-preload.cjs')]:[];
-  const specs=[[venv,[p('engine/src/server.py')],p('engine')],[node.executable,[...tsFlags(node.version),p('workbench/bridge/src/index.ts')],p('workbench/bridge')],[node.executable,[...preload,p('workbench/web/node_modules/vite/bin/vite.js'),'--host','127.0.0.1','--port',String(ports[2]),'--strictPort'],webDir]];
+  const engineArgs=lanHost?[p('engine/src/cli.py'),'serve','--host','127.0.0.1']:[p('engine/src/server.py')];
+  const webArgs=[p('workbench/web/node_modules/vite/bin/vite.js'),'--host',lanHost || '127.0.0.1','--port',String(ports[2]),'--strictPort'];
+  const specs=[
+    [venv,engineArgs,p('engine')],
+    [node.executable,[...tsFlags(node.version),p('workbench/bridge/src/index.ts')],p('workbench/bridge')],
+    [node.executable,[...preload,...webArgs],webDir],
+  ];
   const state={status:'starting',ownerPid:process.pid,STUDIO_ROOT:root,ports,processes:[]};
   fs.writeFileSync(runtime,JSON.stringify(state),{flag:'wx',mode:0o600});
   let service='engine',logOffset=0;
@@ -260,7 +274,7 @@ async function start(root) {
       const log=fs.openSync(p('.studio-logs',services[i]+'.log'),'a');
       let child;
       try {
-        child=spawn(cmd,a,{cwd,detached:true,windowsHide:true,stdio:['ignore',log,log],env:{...env,STUDIO_ROOT:root,H3_ENGINE_PORT:String(ports[0]),H3_ENGINE_URL:urls[0],STUDIO_BRIDGE_PORT:String(ports[1]),WORKBENCH_BRIDGE_PORT:String(ports[1]),WORKBENCH_BRIDGE_URL:urls[1]}});
+        child=spawn(cmd,a,{cwd,detached:true,windowsHide:true,stdio:['ignore',log,log],env:{...env,...(lanHost && {STUDIO_BRIDGE_HOST:"127.0.0.1"}),STUDIO_ROOT:root,H3_ENGINE_PORT:String(ports[0]),H3_ENGINE_URL:urls[0],STUDIO_BRIDGE_PORT:String(ports[1]),WORKBENCH_BRIDGE_PORT:String(ports[1]),WORKBENCH_BRIDGE_URL:urls[1]}});
         await new Promise((ok,bad)=>{child.once('spawn',ok);child.once('error',bad);});
       } finally {fs.closeSync(log);}
       const entry={name:services[i],pid:child.pid,birth:''};
@@ -270,13 +284,20 @@ async function start(root) {
       entry.birth=identity(child.pid);
       if(entry.birth) saveState(state);
       const deadline=Date.now()+45000;
-      while(!await serviceHealth(ports[i],services[i])) {
+      while(!await studioServiceHealth(ports[i],services[i])) {
         if(child.exitCode!==null || child.signalCode!==null || Date.now()>deadline) throw Error(services[i]+' 启动失败，请查看 .studio-logs');
         await delay(250);
       }
     }
     state.status='running';saveState(state);
     console.log('工作台 '+urls[2]+'\n嵌入式 '+urls[2]+'/embed');
+    if(lanHost) {
+      for(const addr of Object.values(networkInterfaces()).flat()) {
+        if(addr?.family==='IPv4' && !addr.internal && (lanHost==='0.0.0.0' || lanHost===addr.address)) {
+          console.log('局域网 http://'+addr.address+':'+ports[2]);
+        }
+      }
+    }
   } catch(e) {
     let log='';
     try {log=logTail(p('.studio-logs',service+'.log'),50,logOffset);}
@@ -574,7 +595,7 @@ async function diagnose(){
   for(const name of ['uv','brew']) tools[name]=py.installers[name]?probeCmd(py.installers[name],['--version']).out:null;
   let state;
   try {state=readState();} catch {state={status:'运行记录无法读取',processes:[]};}
-  const [portStates,health]=await Promise.all([portInfo(state),Promise.all(ports.map((port,i)=>serviceHealth(port,services[i])))]);
+  const [portStates,health]=await Promise.all([portInfo(state),Promise.all(ports.map((port,i)=>studioServiceHealth(port,services[i])))]);
   const report=diagnosticReport({env,root:rootPath(),node,python:py,tools,ports:portStates,health:Object.fromEntries(services.map((name,i)=>[name,health[i]])),runtime:state,logsDir:p('.studio-logs'),lines});
   const rootInfo=checkDirWritable(rootPath(),repo);
   if(!rootInfo.ok) report.fixes.push(rootAdvice(rootInfo));

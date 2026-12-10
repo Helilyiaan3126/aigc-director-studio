@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import type { Dirent } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { listCanvases } from "./canvases.ts";
+import { listCanvases, withFileWrite } from "./canvases.ts";
 import { EngineClientError, extractProgress } from "./engine-client.ts";
 import type { EngineClient } from "./engine-client.ts";
 import {
@@ -39,6 +39,10 @@ export function validateCardId(cardId: string): string {
 function cardFilePath(projectDir: string, cardId: string): string {
     const safeId = validateCardId(cardId);
     return path.join(projectDir, ".workbench", "cards", `${safeId}.json`);
+}
+
+export function withCardLock<T>(projectDir: string, cardId: string, write: () => Promise<T>) {
+    return withFileWrite(cardFilePath(projectDir, cardId), write);
 }
 
 function inferMediaType(ext: string): "image" | "video" | "audio" {
@@ -134,10 +138,6 @@ export async function createCard(
     let id: string;
     if (typeof payload.id === "string" && payload.id.trim()) {
         id = validateCardId(payload.id.trim());
-        const existing = await readJsonIfExists<VideoCard>(cardFilePath(projectDir, id));
-        if (existing) {
-            throw new HttpError(409, `Video Card 已存在: ${id}`);
-        }
     } else {
         id = `card_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
     }
@@ -173,8 +173,12 @@ export async function createCard(
         updatedAt: now,
     };
 
-    const saved = await saveCardAndPopulate(projectDir, card);
-    return { card: saved };
+    return withCardLock(projectDir, id, async () => {
+        if (await readJsonIfExists<VideoCard>(cardFilePath(projectDir, id))) {
+            throw new HttpError(409, `Video Card 已存在: ${id}`);
+        }
+        return { card: await saveCardAndPopulate(projectDir, card) };
+    });
 }
 
 export async function updateCard(
@@ -182,79 +186,83 @@ export async function updateCard(
     cardId: string,
     patch: Partial<VideoCard> & { expectedRevision?: number },
 ): Promise<{ card: VideoCard }> {
-    const existing = await readCardOrThrow(projectDir, cardId);
+    return withCardLock(projectDir, cardId, async () => {
+        const existing = await readCardOrThrow(projectDir, cardId);
 
-    if (patch.expectedRevision !== undefined && patch.expectedRevision !== existing.revision) {
-        throw new HttpError(
-            409,
-            `Video Card 版本冲突 (expectedRevision=${patch.expectedRevision}, current=${existing.revision})`,
-            { currentRevision: existing.revision, expectedRevision: patch.expectedRevision },
-        );
-    }
-
-    const next: VideoCard = {
-        ...existing,
-        revision: existing.revision + 1,
-        updatedAt: nowIso(),
-    };
-
-    if (typeof patch.title === "string") {
-        next.title = patch.title.trim() || existing.title;
-    }
-    if ("shotId" in patch) {
-        if (typeof patch.shotId === "string" && patch.shotId.trim()) {
-            next.shotId = patch.shotId.trim();
-        } else {
-            delete next.shotId;
+        if (patch.expectedRevision !== undefined && patch.expectedRevision !== existing.revision) {
+            throw new HttpError(
+                409,
+                `Video Card 版本冲突 (expectedRevision=${patch.expectedRevision}, current=${existing.revision})`,
+                { currentRevision: existing.revision, expectedRevision: patch.expectedRevision },
+            );
         }
-    }
-    if (typeof patch.profileId === "string" && patch.profileId.trim()) {
-        next.profileId = patch.profileId.trim();
-    }
-    if (typeof patch.promptPrimary === "string") {
-        next.promptPrimary = patch.promptPrimary;
-    }
-    if (typeof patch.promptZhNote === "string") {
-        next.promptZhNote = patch.promptZhNote;
-    }
-    if (patch.slots && typeof patch.slots === "object") {
-        const cleanedSlots: Record<string, string> = {};
-        for (const [k, v] of Object.entries(patch.slots)) {
-            if (typeof v === "string" && v.trim()) {
-                cleanedSlots[k] = normalizeRelPath(v.trim());
+
+        const next: VideoCard = {
+            ...existing,
+            revision: existing.revision + 1,
+            updatedAt: nowIso(),
+        };
+
+        if (typeof patch.title === "string") {
+            next.title = patch.title.trim() || existing.title;
+        }
+        if ("shotId" in patch) {
+            if (typeof patch.shotId === "string" && patch.shotId.trim()) {
+                next.shotId = patch.shotId.trim();
+            } else {
+                delete next.shotId;
             }
         }
-        next.slots = cleanedSlots;
-    }
-    if (patch.params && typeof patch.params === "object") {
-        next.params = { ...patch.params };
-    }
-    if ("adoptedCandidateId" in patch) {
-        if (typeof patch.adoptedCandidateId === "string" && patch.adoptedCandidateId.trim()) {
-            next.adoptedCandidateId = patch.adoptedCandidateId.trim();
-        } else {
-            delete next.adoptedCandidateId;
+        if (typeof patch.profileId === "string" && patch.profileId.trim()) {
+            next.profileId = patch.profileId.trim();
         }
-    }
+        if (typeof patch.promptPrimary === "string") {
+            next.promptPrimary = patch.promptPrimary;
+        }
+        if (typeof patch.promptZhNote === "string") {
+            next.promptZhNote = patch.promptZhNote;
+        }
+        if (patch.slots && typeof patch.slots === "object") {
+            const cleanedSlots: Record<string, string> = {};
+            for (const [k, v] of Object.entries(patch.slots)) {
+                if (typeof v === "string" && v.trim()) {
+                    cleanedSlots[k] = normalizeRelPath(v.trim());
+                }
+            }
+            next.slots = cleanedSlots;
+        }
+        if (patch.params && typeof patch.params === "object") {
+            next.params = { ...patch.params };
+        }
+        if ("adoptedCandidateId" in patch) {
+            if (typeof patch.adoptedCandidateId === "string" && patch.adoptedCandidateId.trim()) {
+                next.adoptedCandidateId = patch.adoptedCandidateId.trim();
+            } else {
+                delete next.adoptedCandidateId;
+            }
+        }
 
-    const saved = await saveCardAndPopulate(projectDir, next);
-    return { card: saved };
+        const saved = await saveCardAndPopulate(projectDir, next);
+        return { card: saved };
+    });
 }
 
 export async function deleteCard(
     projectDir: string,
     cardId: string,
 ): Promise<{ ok: true }> {
-    const filePath = cardFilePath(projectDir, cardId);
-    try {
-        await fs.unlink(filePath);
-    } catch (err) {
-        if ((err as NodeJS.ErrnoException).code === "ENOENT") {
-            throw new HttpError(404, `Video Card 不存在: ${cardId}`);
+    return withCardLock(projectDir, cardId, async () => {
+        const filePath = cardFilePath(projectDir, cardId);
+        try {
+            await fs.unlink(filePath);
+        } catch (err) {
+            if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+                throw new HttpError(404, `Video Card 不存在: ${cardId}`);
+            }
+            throw err;
         }
-        throw err;
-    }
-    return { ok: true };
+        return { ok: true };
+    });
 }
 
 export async function freezeRun(
@@ -484,15 +492,19 @@ export async function dispatchCard(
         }
     }
 
-    const updatedCard: VideoCard = {
-        ...card,
-        candidates: [...card.candidates, candidate],
-        revision: card.revision + 1,
-        updatedAt: nowIso(),
-    };
-    const saved = await saveCardAndPopulate(projectDir, updatedCard);
-    const savedCandidate = saved.candidates.find((c) => c.id === candId) || candidate;
-    return { card: saved, candidate: savedCandidate };
+    return withCardLock(projectDir, cardId, async () => {
+        const latest = await readCardOrThrow(projectDir, cardId);
+        if (latest.createdAt !== card.createdAt) throw new HttpError(409, "视频卡已被替换");
+        const updatedCard: VideoCard = {
+            ...latest,
+            candidates: [...latest.candidates, candidate],
+            revision: latest.revision + 1,
+            updatedAt: nowIso(),
+        };
+        const saved = await saveCardAndPopulate(projectDir, updatedCard);
+        const savedCandidate = saved.candidates.find((c) => c.id === candId) || candidate;
+        return { card: saved, candidate: savedCandidate };
+    });
 }
 
 async function resolveEngineOutputToProjectRelPath(
@@ -527,6 +539,26 @@ async function resolveEngineOutputToProjectRelPath(
     }
 }
 
+// Engine requests can outlive a prompt edit or a newer job on the same candidate.
+async function mergeCandidate(
+    projectDir: string,
+    cardId: string,
+    candidateId: string,
+    change: (latest: Candidate) => Partial<Candidate> | undefined,
+): Promise<{ card: VideoCard; candidate: Candidate }> {
+    return withCardLock(projectDir, cardId, async () => {
+        const card = await readCardOrThrow(projectDir, cardId);
+        const index = card.candidates.findIndex(candidate => candidate.id === candidateId);
+        if (index < 0) throw new HttpError(404, `候选版本不存在: ${candidateId}`);
+        const patch = change(card.candidates[index]);
+        if (!patch) return { card: await populateMissingSlotKeys(projectDir, card), candidate: card.candidates[index] };
+        card.candidates[index] = { ...card.candidates[index], ...patch };
+        card.revision += 1;
+        card.updatedAt = nowIso();
+        return { card: await saveCardAndPopulate(projectDir, card), candidate: card.candidates[index] };
+    });
+}
+
 export async function syncCandidateJob(
     projectDir: string,
     cardId: string,
@@ -546,8 +578,7 @@ export async function syncCandidateJob(
 
     const job = await engineClient.getJob(cand.engineJobId);
     const progress = extractProgress(job);
-    const nextCand: Candidate = {
-        ...cand,
+    const nextCand: Partial<Candidate> = {
         ...(progress ? { progress } : {}),
     };
 
@@ -575,15 +606,9 @@ export async function syncCandidateJob(
         nextCand.status = job.status === "running" ? "running" : "queued";
     }
 
-    const nextCandidates = [...card.candidates];
-    nextCandidates[idx] = nextCand;
-    const saved = await saveCardAndPopulate(projectDir, {
-        ...card,
-        candidates: nextCandidates,
-        revision: card.revision + 1,
-        updatedAt: nowIso(),
-    });
-    return { card: saved, candidate: saved.candidates[idx] };
+    return mergeCandidate(projectDir, cardId, candidateId, latest =>
+        latest.engineJobId === cand.engineJobId && latest.status !== "completed" && latest.status !== "failed"
+            ? nextCand : undefined);
 }
 
 export async function completeCloudCandidate(
@@ -593,33 +618,35 @@ export async function completeCloudCandidate(
     bytes: Uint8Array,
     ext = "mp4",
 ): Promise<{ card: VideoCard; candidate: Candidate }> {
-    const card = await readCardOrThrow(projectDir, cardId);
-    const idx = card.candidates.findIndex((c) => c.id === candidateId);
-    if (idx === -1) {
-        throw new HttpError(404, `候选版本不存在: ${candidateId}`);
-    }
+    return withCardLock(projectDir, cardId, async () => {
+        const card = await readCardOrThrow(projectDir, cardId);
+        const idx = card.candidates.findIndex((c) => c.id === candidateId);
+        if (idx === -1) {
+            throw new HttpError(404, `候选版本不存在: ${candidateId}`);
+        }
 
-    const cleanExt = ext.replace(/[^A-Za-z0-9]/g, "").toLowerCase() || "mp4";
-    const relPath = `outputs/workbench/${sanitizeToken(card.id)}_${sanitizeToken(candidateId)}.${cleanExt}`;
-    const absPath = resolveSafeInside(projectDir, relPath);
-    await atomicWriteBytes(absPath, bytes);
+        const cleanExt = ext.replace(/[^A-Za-z0-9]/g, "").toLowerCase() || "mp4";
+        const relPath = `outputs/workbench/${sanitizeToken(card.id)}_${sanitizeToken(candidateId)}.${cleanExt}`;
+        const absPath = resolveSafeInside(projectDir, relPath);
+        await atomicWriteBytes(absPath, bytes);
 
-    const nextCand: Candidate = {
-        ...card.candidates[idx],
-        status: "completed",
-        completedAt: nowIso(),
-        outputRelPath: relPath,
-    };
-    const nextCandidates = [...card.candidates];
-    nextCandidates[idx] = nextCand;
+        const nextCand: Candidate = {
+            ...card.candidates[idx],
+            status: "completed",
+            completedAt: nowIso(),
+            outputRelPath: relPath,
+        };
+        const nextCandidates = [...card.candidates];
+        nextCandidates[idx] = nextCand;
 
-    const saved = await saveCardAndPopulate(projectDir, {
-        ...card,
-        candidates: nextCandidates,
-        revision: card.revision + 1,
-        updatedAt: nowIso(),
+        const saved = await saveCardAndPopulate(projectDir, {
+            ...card,
+            candidates: nextCandidates,
+            revision: card.revision + 1,
+            updatedAt: nowIso(),
+        });
+        return { card: saved, candidate: saved.candidates[idx] };
     });
-    return { card: saved, candidate: saved.candidates[idx] };
 }
 
 export async function failCloudCandidate(
@@ -629,29 +656,31 @@ export async function failCloudCandidate(
     error: string,
     rawLog?: string,
 ): Promise<{ card: VideoCard; candidate: Candidate }> {
-    const card = await readCardOrThrow(projectDir, cardId);
-    const idx = card.candidates.findIndex((c) => c.id === candidateId);
-    if (idx === -1) {
-        throw new HttpError(404, `候选版本不存在: ${candidateId}`);
-    }
+    return withCardLock(projectDir, cardId, async () => {
+        const card = await readCardOrThrow(projectDir, cardId);
+        const idx = card.candidates.findIndex((c) => c.id === candidateId);
+        if (idx === -1) {
+            throw new HttpError(404, `候选版本不存在: ${candidateId}`);
+        }
 
-    const nextCand: Candidate = {
-        ...card.candidates[idx],
-        status: "failed",
-        completedAt: nowIso(),
-        error: error || "云端生成失败",
-        ...(rawLog !== undefined ? { rawLog } : {}),
-    };
-    const nextCandidates = [...card.candidates];
-    nextCandidates[idx] = nextCand;
+        const nextCand: Candidate = {
+            ...card.candidates[idx],
+            status: "failed",
+            completedAt: nowIso(),
+            error: error || "云端生成失败",
+            ...(rawLog !== undefined ? { rawLog } : {}),
+        };
+        const nextCandidates = [...card.candidates];
+        nextCandidates[idx] = nextCand;
 
-    const saved = await saveCardAndPopulate(projectDir, {
-        ...card,
-        candidates: nextCandidates,
-        revision: card.revision + 1,
-        updatedAt: nowIso(),
+        const saved = await saveCardAndPopulate(projectDir, {
+            ...card,
+            candidates: nextCandidates,
+            revision: card.revision + 1,
+            updatedAt: nowIso(),
+        });
+        return { card: saved, candidate: saved.candidates[idx] };
     });
-    return { card: saved, candidate: saved.candidates[idx] };
 }
 
 export async function adoptCandidate(
@@ -659,29 +688,31 @@ export async function adoptCandidate(
     cardId: string,
     candidateId: string,
 ): Promise<{ card: VideoCard }> {
-    const card = await readCardOrThrow(projectDir, cardId);
-    const idx = card.candidates.findIndex((c) => c.id === candidateId);
-    if (idx === -1) {
-        throw new HttpError(404, `候选版本不存在: ${candidateId}`);
-    }
-    const cand = card.candidates[idx];
-    if (cand.status !== "completed") {
-        throw new HttpError(409, `只有已完成的候选版本才能被采用 (当前状态: ${cand.status})`);
-    }
+    return withCardLock(projectDir, cardId, async () => {
+        const card = await readCardOrThrow(projectDir, cardId);
+        const idx = card.candidates.findIndex((c) => c.id === candidateId);
+        if (idx === -1) {
+            throw new HttpError(404, `候选版本不存在: ${candidateId}`);
+        }
+        const cand = card.candidates[idx];
+        if (cand.status !== "completed") {
+            throw new HttpError(409, `只有已完成的候选版本才能被采用 (当前状态: ${cand.status})`);
+        }
 
-    const nextCandidates = [...card.candidates];
-    if (cand.rejected) {
-        nextCandidates[idx] = { ...cand, rejected: false };
-    }
+        const nextCandidates = [...card.candidates];
+        if (cand.rejected) {
+            nextCandidates[idx] = { ...cand, rejected: false };
+        }
 
-    const saved = await saveCardAndPopulate(projectDir, {
-        ...card,
-        adoptedCandidateId: candidateId,
-        candidates: nextCandidates,
-        revision: card.revision + 1,
-        updatedAt: nowIso(),
+        const saved = await saveCardAndPopulate(projectDir, {
+            ...card,
+            adoptedCandidateId: candidateId,
+            candidates: nextCandidates,
+            revision: card.revision + 1,
+            updatedAt: nowIso(),
+        });
+        return { card: saved };
     });
-    return { card: saved };
 }
 
 export async function rejectCandidate(
@@ -690,28 +721,30 @@ export async function rejectCandidate(
     candidateId: string,
     rejected?: boolean,
 ): Promise<{ card: VideoCard }> {
-    const card = await readCardOrThrow(projectDir, cardId);
-    const idx = card.candidates.findIndex((c) => c.id === candidateId);
-    if (idx === -1) {
-        throw new HttpError(404, `候选版本不存在: ${candidateId}`);
-    }
+    return withCardLock(projectDir, cardId, async () => {
+        const card = await readCardOrThrow(projectDir, cardId);
+        const idx = card.candidates.findIndex((c) => c.id === candidateId);
+        if (idx === -1) {
+            throw new HttpError(404, `候选版本不存在: ${candidateId}`);
+        }
 
-    const nextRejected = rejected === undefined ? true : Boolean(rejected);
-    const nextCandidates = [...card.candidates];
-    nextCandidates[idx] = { ...card.candidates[idx], rejected: nextRejected };
+        const nextRejected = rejected === undefined ? true : Boolean(rejected);
+        const nextCandidates = [...card.candidates];
+        nextCandidates[idx] = { ...card.candidates[idx], rejected: nextRejected };
 
-    const nextCard: VideoCard = {
-        ...card,
-        candidates: nextCandidates,
-        revision: card.revision + 1,
-        updatedAt: nowIso(),
-    };
-    if (nextRejected && nextCard.adoptedCandidateId === candidateId) {
-        delete nextCard.adoptedCandidateId;
-    }
+        const nextCard: VideoCard = {
+            ...card,
+            candidates: nextCandidates,
+            revision: card.revision + 1,
+            updatedAt: nowIso(),
+        };
+        if (nextRejected && nextCard.adoptedCandidateId === candidateId) {
+            delete nextCard.adoptedCandidateId;
+        }
 
-    const saved = await saveCardAndPopulate(projectDir, nextCard);
-    return { card: saved };
+        const saved = await saveCardAndPopulate(projectDir, nextCard);
+        return { card: saved };
+    });
 }
 
 export async function restoreCandidateToCard(
@@ -719,28 +752,30 @@ export async function restoreCandidateToCard(
     cardId: string,
     candidateId: string,
 ): Promise<{ card: VideoCard }> {
-    const card = await readCardOrThrow(projectDir, cardId);
-    const cand = card.candidates.find((c) => c.id === candidateId);
-    if (!cand) {
-        throw new HttpError(404, `候选版本不存在: ${candidateId}`);
-    }
+    return withCardLock(projectDir, cardId, async () => {
+        const card = await readCardOrThrow(projectDir, cardId);
+        const cand = card.candidates.find((c) => c.id === candidateId);
+        if (!cand) {
+            throw new HttpError(404, `候选版本不存在: ${candidateId}`);
+        }
 
-    const restoredSlots: Record<string, string> = {};
-    for (const ref of cand.frozenRun.references) {
-        restoredSlots[ref.slotKey] = ref.originalRelPath;
-    }
+        const restoredSlots: Record<string, string> = {};
+        for (const ref of cand.frozenRun.references) {
+            restoredSlots[ref.slotKey] = ref.originalRelPath;
+        }
 
-    const saved = await saveCardAndPopulate(projectDir, {
-        ...card,
-        profileId: cand.frozenRun.profileId,
-        promptPrimary: cand.frozenRun.promptPrimary,
-        promptZhNote: cand.frozenRun.promptZhNote,
-        slots: restoredSlots,
-        params: { ...(cand.frozenRun.params || {}) },
-        revision: card.revision + 1,
-        updatedAt: nowIso(),
+        const saved = await saveCardAndPopulate(projectDir, {
+            ...card,
+            profileId: cand.frozenRun.profileId,
+            promptPrimary: cand.frozenRun.promptPrimary,
+            promptZhNote: cand.frozenRun.promptZhNote,
+            slots: restoredSlots,
+            params: { ...(cand.frozenRun.params || {}) },
+            revision: card.revision + 1,
+            updatedAt: nowIso(),
+        });
+        return { card: saved };
     });
-    return { card: saved };
 }
 
 export async function upscaleCandidate(
@@ -752,73 +787,64 @@ export async function upscaleCandidate(
     aspect?: string,
     computeTarget?: string,
 ): Promise<{ card: VideoCard; candidate: Candidate }> {
-    const card = await readCardOrThrow(projectDir, cardId);
-    const idx = card.candidates.findIndex((c) => c.id === candidateId);
-    if (idx === -1) {
-        throw new HttpError(404, `候选版本不存在: ${candidateId}`);
-    }
-    const cand = card.candidates[idx];
-    if (cand.status !== "completed" || !cand.outputRelPath) {
-        throw new HttpError(409, "只有已产出视频的候选版本才能触发 2K 超分");
-    }
-
-    const inputAbs = resolveSafeInside(projectDir, cand.outputRelPath);
-    try {
-        const st = await fs.stat(inputAbs);
-        if (!st.isFile()) {
+    const { spec, startedAt } = await withCardLock(projectDir, cardId, async () => {
+        const card = await readCardOrThrow(projectDir, cardId);
+        const cand = card.candidates.find(candidate => candidate.id === candidateId);
+        if (!cand) throw new HttpError(404, `候选版本不存在: ${candidateId}`);
+        if (cand.upscale && cand.upscale.status !== "completed" && cand.upscale.status !== "failed") {
+            throw new HttpError(409, "该候选版本已有进行中的 2K 超分任务");
+        }
+        if (cand.status !== "completed" || !cand.outputRelPath) {
+            throw new HttpError(409, "只有已产出视频的候选版本才能触发 2K 超分");
+        }
+        const inputAbs = resolveSafeInside(projectDir, cand.outputRelPath);
+        const input = await fs.stat(inputAbs).catch((err: NodeJS.ErrnoException) => {
+            if (err.code !== "ENOENT") throw err;
+        });
+        if (!input?.isFile()) {
             throw new HttpError(404, `候选视频文件不存在: ${cand.outputRelPath}`);
         }
-    } catch (err) {
-        if (err instanceof HttpError) throw err;
-        if ((err as NodeJS.ErrnoException).code === "ENOENT") {
-            throw new HttpError(404, `候选视频文件不存在: ${cand.outputRelPath}`);
-        }
-        throw err;
-    }
 
-    const resolvedAspect =
-        aspect ||
-        (typeof cand.frozenRun.params?.aspect === "string" && cand.frozenRun.params.aspect
-            ? cand.frozenRun.params.aspect
-            : "16:9");
+        const startedAt = nowIso();
+        cand.upscale = { status: "queued", progress: { stage: "submitting" }, createdAt: startedAt };
+        card.revision += 1;
+        card.updatedAt = startedAt;
+        await saveCardAndPopulate(projectDir, card);
 
-    const now = nowIso();
-    let upscale: Candidate["upscale"];
-    try {
-        const res = await engineClient.triggerUpscale({
+        const frozenAspect = cand.frozenRun.params?.aspect;
+        const spec = {
             project_id: projectId,
             shot_id: `${sanitizeToken(card.shotId || card.id)}_${cand.id}_2k`,
             input_video: inputAbs,
             output_dir: path.join(projectDir, "outputs", "workbench"),
-            aspect: resolvedAspect,
+            aspect: aspect || (typeof frozenAspect === "string" && frozenAspect) || "16:9",
             backend: "remote_http",
             ...(typeof computeTarget === "string" && computeTarget.trim() ? { compute_target: computeTarget.trim() } : {}),
-        });
+        };
+        return { spec, startedAt };
+    });
+
+    let upscale: NonNullable<Candidate["upscale"]>;
+    try {
+        const res = await engineClient.triggerUpscale(spec);
         upscale = {
             status: "running",
             engineBatchId: res.batchId,
             engineJobId: res.jobId,
-            createdAt: now,
+            createdAt: startedAt,
         };
     } catch (err) {
         upscale = {
             status: "failed",
             error: err instanceof Error ? err.message : String(err),
-            createdAt: now,
+            createdAt: startedAt,
             completedAt: nowIso(),
         };
     }
 
-    const nextCandidates = [...card.candidates];
-    nextCandidates[idx] = { ...cand, upscale };
-
-    const saved = await saveCardAndPopulate(projectDir, {
-        ...card,
-        candidates: nextCandidates,
-        revision: card.revision + 1,
-        updatedAt: nowIso(),
-    });
-    return { card: saved, candidate: saved.candidates[idx] };
+    return mergeCandidate(projectDir, cardId, candidateId, latest =>
+        latest.upscale?.createdAt === startedAt && latest.upscale.progress?.stage === "submitting"
+            ? { upscale } : undefined);
 }
 
 export async function syncUpscaleJob(
@@ -833,6 +859,9 @@ export async function syncUpscaleJob(
         throw new HttpError(404, `候选版本不存在: ${candidateId}`);
     }
     const cand = card.candidates[idx];
+    if (cand.upscale?.progress?.stage === "submitting" && !cand.upscale.engineJobId) {
+        return { card: await populateMissingSlotKeys(projectDir, card), candidate: cand };
+    }
     if (!cand.upscale || !cand.upscale.engineJobId) {
         throw new HttpError(400, "该候选版本尚未发起 2K 超分任务");
     }
@@ -842,7 +871,8 @@ export async function syncUpscaleJob(
     }
 
     const job = await engineClient.getJob(cand.upscale.engineJobId);
-    const nextUpscale = { ...cand.upscale, progress: extractProgress(job) ?? cand.upscale.progress };
+    const progress = extractProgress(job);
+    const nextUpscale: Partial<NonNullable<Candidate["upscale"]>> = progress ? { progress } : {};
 
     if (job.status === "done") {
         const rawVideoPath = job.results?.[0]?.video_path || job.video_path;
@@ -867,16 +897,12 @@ export async function syncUpscaleJob(
         nextUpscale.status = job.status === "running" ? "running" : "queued";
     }
 
-    const nextCandidates = [...card.candidates];
-    nextCandidates[idx] = { ...cand, upscale: nextUpscale };
-
-    const saved = await saveCardAndPopulate(projectDir, {
-        ...card,
-        candidates: nextCandidates,
-        revision: card.revision + 1,
-        updatedAt: nowIso(),
+    return mergeCandidate(projectDir, cardId, candidateId, latest => {
+        const upscale = latest.upscale;
+        if (!upscale || upscale.engineJobId !== cand.upscale?.engineJobId ||
+            upscale.status === "completed" || upscale.status === "failed") return;
+        return { upscale: { ...upscale, ...nextUpscale } };
     });
-    return { card: saved, candidate: saved.candidates[idx] };
 }
 
 export async function buildShotBoard(projectDir: string): Promise<{ shots: ShotBoardItem[] }> {

@@ -287,7 +287,7 @@ export async function summarizeProject(
     };
 }
 
-export async function listProjects(
+async function scanProjects(
     studioRoot: string,
 ): Promise<{ activeProjectId: string | null; studioRoot: string; projects: StudioProjectSummary[] }> {
     const config = await readStudioConfig(studioRoot);
@@ -315,6 +315,27 @@ export async function listProjects(
         studioRoot,
         projects,
     };
+}
+
+const projectLists = new Map<string, { expires: number; result: ReturnType<typeof scanProjects> }>();
+
+export function invalidateProjectsCache(studioRoot?: string): void {
+    if (studioRoot) projectLists.delete(path.resolve(studioRoot));
+    else projectLists.clear();
+}
+
+export function listProjects(studioRoot: string): ReturnType<typeof scanProjects> {
+    const key = path.resolve(studioRoot);
+    const cached = projectLists.get(key);
+    if (cached && cached.expires > Date.now()) return cached.result;
+
+    const entry = { expires: Infinity, result: scanProjects(studioRoot) };
+    projectLists.set(key, entry);
+    entry.result.then(
+        () => { entry.expires = Date.now() + 5000; },
+        () => { if (projectLists.get(key) === entry) projectLists.delete(key); },
+    );
+    return entry.result;
 }
 
 export async function createProject(

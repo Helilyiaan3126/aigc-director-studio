@@ -60,6 +60,7 @@ import {
     createProject,
     getProjectDir,
     listProjects,
+    invalidateProjectsCache,
     readStudioConfig,
     setActiveProject,
 } from "./projects.ts";
@@ -91,10 +92,10 @@ export type BridgeServerOptions = {
 function setCorsHeaders(res: ServerResponse): void {
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS, HEAD");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Range, Authorization");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Range, Authorization, X-Studio-Author, X-Studio-Client-Id, If-None-Match");
     res.setHeader(
         "Access-Control-Expose-Headers",
-        "Content-Range, Accept-Ranges, Content-Length",
+        "Content-Range, Accept-Ranges, Content-Length, ETag",
     );
 }
 
@@ -136,6 +137,20 @@ async function readJsonBody<T = Record<string, unknown>>(req: IncomingMessage): 
             `JSON 解析失败: ${err instanceof Error ? err.message : String(err)}`,
         );
     }
+}
+
+function authorName(raw: unknown): string | undefined {
+    if (typeof raw !== "string") return;
+    let name = raw;
+    try { name = decodeURIComponent(raw); } catch { /* Literal percent in a display name. */ }
+    return [...name.trim()].slice(0, 32).join("") || undefined;
+}
+
+function requestActor(req: IncomingMessage, body?: unknown) {
+    const data = body && typeof body === "object" ? body : {};
+    const author = authorName("author" in data && data.author) ?? authorName(req.headers["x-studio-author"]);
+    const id = "clientId" in data ? data.clientId : req.headers["x-studio-client-id"];
+    return { author, clientId: typeof id === "string" ? id.trim() || undefined : undefined };
 }
 
 function decodeSeg(raw: string): string {
@@ -330,16 +345,72 @@ export function createBridgeServer(options: BridgeServerOptions) {
     const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
         setCorsHeaders(res);
         const method = (req.method || "GET").toUpperCase();
+
+        const urlObj = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`);
+        const pathname = urlObj.pathname.replace(/^\/studio-api(?:\/api)?(?=\/|$)/, "/api").replace(/\/+$/, "") || "/";
+        const query = urlObj.searchParams;
+        const segments = pathname === "/" ? [] : pathname.slice(1).split("/").map(decodeSeg);
+
+        const [, workflowPath, workflowId, preflight] =
+            /^\/api\/engine(\/workflows(?:\/([^/]+)(\/preflight)?)?)$/.exec(pathname) ?? [];
+        const workflowWrite = workflowPath && ((method === "POST" && !workflowId) ||
+            ((method === "PUT" || method === "DELETE") && workflowId && !preflight));
+        const adminRoute = workflowWrite || pathname.startsWith("/api/system/update") ||
+            /^\/api\/(?:system\/)?branches(?:\/|$)/.test(pathname) ||
+            (method !== "GET" && /^\/api\/settings(?:\/|$)/.test(pathname));
+        if (adminRoute) {
+            const loopback = ["127.0.0.1", "::1", "::ffff:127.0.0.1"];
+            const forwarded = req.headers["x-forwarded-for"]?.toString().split(",");
+            if (!loopback.includes(req.socket.remoteAddress ?? "") || forwarded?.some(ip => !loopback.includes(ip.trim()))) {
+                return sendJson(res, 403, { error: "host_only", message: "仅主机本机可执行该管理操作" });
+            }
+        }
+
         if (method === "OPTIONS") {
             res.writeHead(204);
             res.end();
             return;
         }
 
-        const urlObj = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`);
-        const pathname = urlObj.pathname.replace(/^\/studio-api(?:\/api)?(?=\/|$)/, "/api").replace(/\/+$/, "") || "/";
-        const query = urlObj.searchParams;
-        const segments = pathname === "/" ? [] : pathname.slice(1).split("/").map(decodeSeg);
+        function subscribe(projectId: string) {
+            const author = authorName(query.get("author")) ?? requestActor(req).author;
+            const view = query.get("view");
+            eventBus.subscribe(projectId, res, {
+                clientId: query.get("clientId")?.trim(),
+                ...(author && { author }),
+                ...(view && { view }),
+                ...(query.has("canvasId") && { canvasId: query.get("canvasId") || null }),
+            });
+        }
+
+        if (method === "GET" && (pathname === "/api/events" || pathname === "/api/presence")) {
+            const projectId = query.get("projectId") ?? "";
+            await getProjectDir(studioRoot, projectId);
+            if (pathname === "/api/events") return subscribe(projectId);
+            return sendJson(res, 200, { peers: eventBus.listPresence(projectId) });
+        }
+        function updatePresence(projectId: string, body: Record<string, unknown>) {
+            const { clientId, author } = requestActor(req, body);
+            if (!clientId) throw new HttpError(400, "缺少 clientId");
+            const peers = eventBus.updatePresence(projectId, clientId, {
+                ...(author && { author }),
+                ...(typeof body.view === "string" && { view: body.view }),
+                ...(body.canvasId === null || typeof body.canvasId === "string" ? { canvasId: body.canvasId } : {}),
+            });
+            return sendJson(res, 200, { ok: true, peers });
+        }
+
+        if (method === "POST" && pathname === "/api/events/presence") {
+            const body = await readJsonBody(req);
+            const projectId = typeof body.projectId === "string" ? body.projectId : "";
+            await getProjectDir(studioRoot, projectId);
+            return updatePresence(projectId, body);
+        }
+
+        function sendMutation(status: number, result: unknown) {
+            invalidateProjectsCache(studioRoot);
+            sendJson(res, status, result);
+        }
 
         // GET /api/health
         if (method === "GET" && pathname === "/api/health") {
@@ -386,15 +457,12 @@ export function createBridgeServer(options: BridgeServerOptions) {
             await proxyEngineJson(res, query.get("probe") === "1" ? "/api/targets?probe=1" : "/api/targets", method);
             return;
         }
-        const workflowRoute = /^\/api\/engine(\/workflows(?:\/([^/]+)(\/preflight)?)?)$/.exec(pathname);
-        if (workflowRoute) {
-            const [, targetPath, id, preflight] = workflowRoute;
-            const write = (method === "POST" && !id) || ((method === "PUT" || method === "DELETE") && id && !preflight);
-            const check = method === "POST" && (preflight || id === "preflight-all");
-            if (write || check || (method === "GET" && !preflight)) {
-                if (write) await assertProWriteAllowed(req);
+        if (workflowPath) {
+            const check = method === "POST" && (preflight || workflowId === "preflight-all");
+            if (workflowWrite || check || (method === "GET" && !preflight)) {
+                if (workflowWrite) await assertProWriteAllowed(req);
                 const body = method === "POST" || method === "PUT" ? await readJsonBody(req) : undefined;
-                await proxyEngineJson(res, "/api" + targetPath, method as "GET" | "POST" | "PUT" | "DELETE", body);
+                await proxyEngineJson(res, "/api" + workflowPath, method as "GET" | "POST" | "PUT" | "DELETE", body);
                 return;
             }
         }
@@ -445,14 +513,14 @@ export function createBridgeServer(options: BridgeServerOptions) {
                 summary?: string;
                 aspect?: string;
             }>(req);
-            sendJson(res, 201, await createProject(studioRoot, body));
+            sendMutation(201, await createProject(studioRoot, body));
             return;
         }
 
         // POST /api/projects/active
         if (method === "POST" && pathname === "/api/projects/active") {
             const body = await readJsonBody<{ projectId: string }>(req);
-            sendJson(res, 200, await setActiveProject(studioRoot, body.projectId));
+            sendMutation(200, await setActiveProject(studioRoot, body.projectId));
             return;
         }
 
@@ -543,7 +611,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
                 const dir = query.get("dir") || "";
                 const filename = query.get("filename") || "";
                 const bytes = await readRawBody(req);
-                sendJson(res, 201, await uploadAsset(projectDir, dir, filename, bytes));
+                sendMutation(201, await uploadAsset(projectDir, dir, filename, bytes));
                 return;
             }
             if (
@@ -554,7 +622,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
             ) {
                 const relPath = query.get("relPath") || "";
                 const bytes = await readRawBody(req);
-                sendJson(res, 200, await replaceAsset(projectDir, relPath, bytes));
+                sendMutation(200, await replaceAsset(projectDir, relPath, bytes));
                 return;
             }
             if (
@@ -564,7 +632,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
                 sub[1] === "file"
             ) {
                 const relPath = query.get("relPath") || "";
-                sendJson(res, 200, await deleteAsset(projectDir, relPath));
+                sendMutation(200, await deleteAsset(projectDir, relPath));
                 return;
             }
 
@@ -572,7 +640,8 @@ export function createBridgeServer(options: BridgeServerOptions) {
             if ((method === "GET" || method === "HEAD") && sub.length === 1 && sub[0] === "file") {
                 const relPath = query.get("relPath") || "";
                 const absPath = resolveSafeInside(projectDir, relPath);
-                await streamFileWithRange(req, res, absPath);
+                const relative = path.relative(projectDir, absPath).split(path.sep).join("/");
+                await streamFileWithRange(req, res, absPath, relative.startsWith(".workbench/frozen-blobs/"));
                 return;
             }
             if (
@@ -582,13 +651,18 @@ export function createBridgeServer(options: BridgeServerOptions) {
             ) {
                 const blobsRoot = path.join(projectDir, ".workbench", "frozen-blobs");
                 const absPath = resolveSafeInside(blobsRoot, sub[1]);
-                await streamFileWithRange(req, res, absPath);
+                await streamFileWithRange(req, res, absPath, true);
                 return;
+            }
+
+            if (sub.length === 1 && sub[0] === "presence") {
+                if (method === "GET") return sendJson(res, 200, { peers: eventBus.listPresence(projectId) });
+                if (method === "POST") return updatePresence(projectId, await readJsonBody(req));
             }
 
             // SSE Event Stream
             if (method === "GET" && sub.length === 1 && sub[0] === "events") {
-                eventBus.subscribe(projectId, res);
+                subscribe(projectId);
                 return;
             }
 
@@ -604,7 +678,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
                         duplicateFromCanvasId?: string;
                         canvas?: Partial<CanvasDocument>;
                     }>(req);
-                    sendJson(res, 201, await createCanvas(projectDir, body));
+                    sendMutation(201, await createCanvas(projectDir, body));
                     return;
                 }
                 if (sub.length === 2) {
@@ -623,23 +697,23 @@ export function createBridgeServer(options: BridgeServerOptions) {
                         >(req);
                         const expectedRevision =
                             typeof body.expectedRevision === "number" ? body.expectedRevision : undefined;
-                        const clientId = typeof body.clientId === "string" ? body.clientId : undefined;
+                        const actor = requestActor(req, body);
                         const source = body.source === "agent" ? "agent" : "ui";
                         const result = await withCanvasWrite(projectDir, canvasId, () =>
-                            saveCanvas(projectDir, canvasId, body, { expectedRevision }),
+                            saveCanvas(projectDir, canvasId, body, { expectedRevision, author: actor.author }),
                         );
                         eventBus.publish(projectId, "canvas.updated", {
                             projectId,
                             canvasId,
                             revision: result.canvas.revision,
-                            ...(clientId ? { clientId } : {}),
+                            ...actor,
                             source,
                         });
-                        sendJson(res, 200, result);
+                        sendMutation(200, result);
                         return;
                     }
                     if (method === "DELETE") {
-                        sendJson(res, 200, await withCanvasWrite(projectDir, canvasId, () =>
+                        sendMutation(200, await withCanvasWrite(projectDir, canvasId, () =>
                             deleteCanvas(projectDir, canvasId),
                         ));
                         return;
@@ -650,7 +724,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
                     const action = sub[2];
                     if (method === "PATCH" && action === "viewport") {
                         const body = await readJsonBody<{ x: number; y: number; k: number }>(req);
-                        sendJson(res, 200, await withCanvasWrite(projectDir, canvasId, () =>
+                        sendMutation(200, await withCanvasWrite(projectDir, canvasId, () =>
                             saveCanvasViewport(projectDir, canvasId, body),
                         ));
                         return;
@@ -663,34 +737,36 @@ export function createBridgeServer(options: BridgeServerOptions) {
                             ops: CanvasBridgeOp[];
                         }>(req);
                         const result = await withCanvasWrite(projectDir, canvasId, () =>
-                            applyCanvasOps(projectDir, canvasId, body),
+                            applyCanvasOps(projectDir, canvasId, { ...body, author: requestActor(req, body).author }),
                         );
                         eventBus.publish(projectId, "canvas.updated", {
                             projectId,
                             canvasId,
                             revision: result.canvas.revision,
+                            ...requestActor(req, body),
                             source: body.source === "ui" ? "ui" : "agent",
                             batchId: result.batchId,
                             summary: result.summary,
                             touchedNodeIds: result.touchedNodeIds,
                         });
-                        sendJson(res, 200, result);
+                        sendMutation(200, result);
                         return;
                     }
                     if (method === "POST" && action === "undo") {
-                        const body = await readJsonBody<{ batchId?: string }>(req);
+                        const body = await readJsonBody<{ batchId?: string; force?: boolean }>(req);
                         const result = await withCanvasWrite(projectDir, canvasId, () =>
-                            undoCanvasBatch(projectDir, canvasId, body.batchId),
+                            undoCanvasBatch(projectDir, canvasId, body.batchId, { force: body.force, author: requestActor(req, body).author }),
                         );
                         eventBus.publish(projectId, "canvas.updated", {
                             projectId,
                             canvasId,
                             revision: result.canvas.revision,
                             source: "ui",
+                            ...requestActor(req, body),
                             undoneBatchId: result.undoneBatchId,
                             touchedNodeIds: result.touchedNodeIds,
                         });
-                        sendJson(res, 200, result);
+                        sendMutation(200, result);
                         return;
                     }
                 }
@@ -721,7 +797,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
                         naturalHeight?: number;
                         pixelBox?: { x: number; y: number; w: number; h: number };
                     }>(req);
-                    const result = await createAnnotation(projectDir, projectId, body);
+                    const result = await createAnnotation(projectDir, projectId, { ...body, author: requestActor(req, body).author });
                     eventBus.publish(projectId, "annotation.created", {
                         projectId,
                         annotationId: result.annotation.id,
@@ -790,9 +866,12 @@ export function createBridgeServer(options: BridgeServerOptions) {
                             agentSummary?: string;
                             agentBatchId?: string;
                             agentTouchedNodeIds?: string[];
-                            reply?: { author?: "user" | "agent"; message: string };
+                            reply?: { role?: "user" | "agent"; author?: string; message: string };
                         }>(req);
-                        const result = await updateAnnotation(projectDir, annotationId, body);
+                        const result = await updateAnnotation(projectDir, annotationId, {
+                            ...body, author: requestActor(req, body).author,
+                            reply: body.reply && { ...body.reply, author: authorName(body.reply.author) },
+                        });
                         eventBus.publish(projectId, "annotation.updated", {
                             projectId,
                             annotationId,
@@ -840,6 +919,12 @@ export function createBridgeServer(options: BridgeServerOptions) {
 
             // Video Cards
             if (sub[0] === "cards") {
+                function sendCard(result: { card: VideoCard }, body?: unknown, status = 200) {
+                    eventBus.publish(projectId, "card.updated", {
+                        projectId, cardId: result.card.id, revision: result.card.revision, ...requestActor(req, body),
+                    });
+                    sendMutation(status, result);
+                }
                 if (method === "GET" && sub.length === 1) {
                     sendJson(res, 200, await listCards(projectDir));
                     return;
@@ -858,12 +943,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
                         }
                     }
                     const result = await createCard(projectDir, projectId, body, defaultProfileId);
-                    eventBus.publish(projectId, "card.updated", {
-                        projectId,
-                        cardId: result.card.id,
-                        revision: result.card.revision,
-                    });
-                    sendJson(res, 201, result);
+                    sendCard(result, body, 201);
                     return;
                 }
                 if (sub.length === 2) {
@@ -877,16 +957,13 @@ export function createBridgeServer(options: BridgeServerOptions) {
                             Partial<VideoCard> & { expectedRevision?: number }
                         >(req);
                         const result = await updateCard(projectDir, cardId, body);
-                        eventBus.publish(projectId, "card.updated", {
-                            projectId,
-                            cardId: result.card.id,
-                            revision: result.card.revision,
-                        });
-                        sendJson(res, 200, result);
+                        sendCard(result, body);
                         return;
                     }
                     if (method === "DELETE") {
-                        sendJson(res, 200, await deleteCard(projectDir, cardId));
+                        const result = await deleteCard(projectDir, cardId);
+                        eventBus.publish(projectId, "card.deleted", { projectId, cardId, ...requestActor(req) });
+                        sendMutation(200, result);
                         return;
                     }
                 }
@@ -898,11 +975,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
                         modelOverride?: string;
                         paramOverrides?: Record<string, unknown>;
                     }>(req);
-                    sendJson(
-                        res,
-                        200,
-                        await dispatchCard(studioRoot, projectId, sub[1], engineClient, body),
-                    );
+                    sendCard(await dispatchCard(studioRoot, projectId, sub[1], engineClient, body), body);
                     return;
                 }
                 if (sub.length >= 5 && sub[2] === "candidates") {
@@ -912,54 +985,39 @@ export function createBridgeServer(options: BridgeServerOptions) {
 
                     if (method === "POST" && sub.length === 5) {
                         if (action === "sync") {
-                            sendJson(
-                                res,
-                                200,
-                                await syncCandidateJob(projectDir, cardId, candidateId, engineClient),
-                            );
+                            const body = await readJsonBody(req);
+                            sendCard(await syncCandidateJob(projectDir, cardId, candidateId, engineClient), body);
                             return;
                         }
                         if (action === "complete") {
                             const ext = query.get("ext") || "mp4";
                             const bytes = await readRawBody(req);
-                            sendJson(
-                                res,
-                                200,
-                                await completeCloudCandidate(
-                                    projectDir,
-                                    cardId,
-                                    candidateId,
-                                    bytes,
-                                    ext,
-                                ),
-                            );
+                            sendCard(await completeCloudCandidate(
+                                projectDir,
+                                cardId,
+                                candidateId,
+                                bytes,
+                                ext,
+                            ));
                             return;
                         }
                         if (action === "fail") {
                             const body = await readJsonBody<{ error?: string; rawLog?: string }>(
                                 req,
                             );
-                            sendJson(
-                                res,
-                                200,
-                                await failCloudCandidate(
-                                    projectDir,
-                                    cardId,
-                                    candidateId,
-                                    body.error || "生成失败",
-                                    body.rawLog,
-                                ),
-                            );
+                            sendCard(await failCloudCandidate(
+                                projectDir,
+                                cardId,
+                                candidateId,
+                                body.error || "生成失败",
+                                body.rawLog,
+                            ), body);
                             return;
                         }
                         if (action === "adopt") {
+                            const body = await readJsonBody(req);
                             const result = await adoptCandidate(projectDir, cardId, candidateId);
-                            eventBus.publish(projectId, "card.updated", {
-                                projectId,
-                                cardId: result.card.id,
-                                revision: result.card.revision,
-                            });
-                            sendJson(res, 200, result);
+                            sendCard(result, body);
                             return;
                         }
                         if (action === "reject") {
@@ -970,39 +1028,26 @@ export function createBridgeServer(options: BridgeServerOptions) {
                                 candidateId,
                                 body.rejected,
                             );
-                            eventBus.publish(projectId, "card.updated", {
-                                projectId,
-                                cardId: result.card.id,
-                                revision: result.card.revision,
-                            });
-                            sendJson(res, 200, result);
+                            sendCard(result, body);
                             return;
                         }
                         if (action === "restore") {
+                            const body = await readJsonBody(req);
                             const result = await restoreCandidateToCard(projectDir, cardId, candidateId);
-                            eventBus.publish(projectId, "card.updated", {
-                                projectId,
-                                cardId: result.card.id,
-                                revision: result.card.revision,
-                            });
-                            sendJson(res, 200, result);
+                            sendCard(result, body);
                             return;
                         }
                         if (action === "upscale") {
                             const body = await readJsonBody<{ aspect?: string; computeTarget?: string; compute_target?: string }>(req);
-                            sendJson(
-                                res,
-                                200,
-                                await upscaleCandidate(
-                                    projectDir,
-                                    projectId,
-                                    cardId,
-                                    candidateId,
-                                    engineClient,
-                                    body.aspect,
-                                    body.computeTarget ?? body.compute_target,
-                                ),
-                            );
+                            sendCard(await upscaleCandidate(
+                                projectDir,
+                                projectId,
+                                cardId,
+                                candidateId,
+                                engineClient,
+                                body.aspect,
+                                body.computeTarget ?? body.compute_target,
+                            ), body);
                             return;
                         }
                     }
@@ -1013,11 +1058,8 @@ export function createBridgeServer(options: BridgeServerOptions) {
                         sub[4] === "upscale" &&
                         sub[5] === "sync"
                     ) {
-                        sendJson(
-                            res,
-                            200,
-                            await syncUpscaleJob(projectDir, cardId, candidateId, engineClient),
-                        );
+                        const body = await readJsonBody(req);
+                        sendCard(await syncUpscaleJob(projectDir, cardId, candidateId, engineClient), body);
                         return;
                     }
                 }
@@ -1040,7 +1082,13 @@ export function createBridgeServer(options: BridgeServerOptions) {
                 return;
             }
             if (err instanceof HttpError) {
+                const detail = err.payload;
+                if (err.status === 409 && detail && typeof detail === "object" &&
+                    "error" in detail && detail.error === "undo_conflict") {
+                    return sendJson(res, 409, { ...detail, message: err.message });
+                }
                 sendJson(res, err.status, {
+                    ...(detail && typeof detail === "object" && "author" in detail ? { author: detail.author } : {}),
                     error: err.message,
                     ...(err.payload !== undefined ? { detail: err.payload } : {}),
                 });

@@ -1,5 +1,9 @@
 import type { ServerResponse } from "node:http";
 
+import type { PresencePeer } from "./types.ts";
+
+type PresenceFields = Partial<Pick<PresencePeer, "author" | "canvasId" | "view">>;
+
 export type BridgeEventPayload = {
     projectId: string;
     event: string;
@@ -9,6 +13,7 @@ export type BridgeEventPayload = {
 type Subscriber = {
     projectId: string;
     res: ServerResponse;
+    peer?: PresencePeer;
     heartbeat: ReturnType<typeof setInterval>;
 };
 
@@ -18,13 +23,35 @@ export function createEventBus() {
     const subscribers = new Set<Subscriber>();
     const listeners = new Set<EventListener>();
 
+    function listPresence(projectId: string): PresencePeer[] {
+        const peers = new Set<PresencePeer>();
+        for (const sub of subscribers) {
+            if (sub.peer && sub.projectId === projectId) peers.add(sub.peer);
+        }
+        return [...peers];
+    }
+
+    function publishPresence(projectId: string) {
+        publish(projectId, "presence.updated", { projectId, peers: listPresence(projectId) });
+    }
+
+    function updatePresence(projectId: string, clientId: string, fields: PresenceFields) {
+        const peer = listPresence(projectId).find(p => p.clientId === clientId);
+        if (peer) {
+            Object.assign(peer, fields, { updatedAt: new Date().toISOString() });
+            publishPresence(projectId);
+        }
+        return listPresence(projectId);
+    }
+
     const removeSubscriber = (sub: Subscriber) => {
         if (!subscribers.has(sub)) return;
         clearInterval(sub.heartbeat);
         subscribers.delete(sub);
+        if (sub.peer && !listPresence(sub.projectId).includes(sub.peer)) publishPresence(sub.projectId);
     };
 
-    const subscribe = (projectId: string, res: ServerResponse): void => {
+    const subscribe = (projectId: string, res: ServerResponse, info: PresenceFields & { clientId?: string } = {}): void => {
         res.writeHead(200, {
             "Content-Type": "text/event-stream; charset=utf-8",
             "Cache-Control": "no-cache, no-transform",
@@ -48,7 +75,14 @@ export function createEventBus() {
         heartbeat.unref();
 
         const sub: Subscriber = { projectId, res, heartbeat };
+        if (info.clientId) {
+            const now = new Date().toISOString();
+            sub.peer = listPresence(projectId).find(p => p.clientId === info.clientId)
+                ?? { projectId, clientId: info.clientId, author: "匿名", connectedAt: now, updatedAt: now };
+            Object.assign(sub.peer, info, { updatedAt: now });
+        }
         subscribers.add(sub);
+        if (sub.peer) publishPresence(projectId);
 
         res.on("close", () => removeSubscriber(sub));
         res.on("error", () => removeSubscriber(sub));
@@ -99,7 +133,7 @@ export function createEventBus() {
         listeners.clear();
     };
 
-    return { subscribe, publish, onEvent, closeAll };
+    return { subscribe, publish, onEvent, closeAll, listPresence, updatePresence };
 }
 
 export type BridgeEventBus = ReturnType<typeof createEventBus>;
