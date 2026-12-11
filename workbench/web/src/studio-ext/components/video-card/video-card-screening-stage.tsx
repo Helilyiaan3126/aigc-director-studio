@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
     Archive,
     CheckCircle2,
@@ -58,6 +58,11 @@ export function VideoCardScreeningStage({
 
     const [showRejected, setShowRejected] = useState(false);
     const [view2k, setView2k] = useState(false);
+    const [compare, setCompare] = useState(false);
+    const [comparisonId, setComparisonId] = useState("");
+    const primary = useRef<HTMLVideoElement>(null);
+    const secondary = useRef<HTMLVideoElement>(null);
+    const stage = useRef<HTMLDivElement>(null);
     const [busyAction, setBusyAction] = useState<string | null>(null);
     const [frozenCandidate, setFrozenCandidate] = useState<Candidate | null>(null);
     const [logCandidate, setLogCandidate] = useState<Candidate | null>(null);
@@ -120,6 +125,33 @@ export function VideoCardScreeningStage({
         view2k && has2k && upscale?.outputRelPath ? upscale.outputRelPath : activeCandidate?.outputRelPath;
     const videoUrl = activeRelPath ? projectFileUrl(projectId, activeRelPath) : "";
     const isAdopted = Boolean(activeCandidate && card.adoptedCandidateId === activeCandidate.id);
+    const visibleCandidates = showRejected ? [...activeCandidates, ...rejectedCandidates] : activeCandidates;
+    const playable = visibleCandidates.filter(c => c.status === "completed" && c.outputRelPath);
+    const alternatives = playable.filter(c => c.id !== activeCandidate?.id);
+    const playableIndex = playable.findIndex(c => c.id === activeCandidate?.id);
+    const comparison = alternatives.find(c => c.id === comparisonId)
+        ?? alternatives.find(c => c.id === card.adoptedCandidateId)
+        ?? playable[(playableIndex - 1 + playable.length) % playable.length];
+    const comparisonPath = compare && playableIndex >= 0 && alternatives.length ? comparison?.outputRelPath : undefined;
+    const adoptable = activeCandidate?.status === "completed" && Boolean(activeCandidate.outputRelPath) && !activeCandidate.rejected && !isAdopted;
+
+    function syncTime(maxDrift: number) {
+        const a = primary.current;
+        const b = secondary.current;
+        if (!a || !b || !Number.isFinite(b.duration) || b.seeking || b.readyState < 2) return;
+        const time = Math.min(a.currentTime, b.duration);
+        if (Math.abs(time - b.currentTime) > maxDrift) b.currentTime = time;
+    }
+
+    function syncPlayback(maxDrift = 0.08) {
+        const a = primary.current;
+        const b = secondary.current;
+        if (!a || !b) return;
+        syncTime(maxDrift);
+        b.playbackRate = a.playbackRate;
+        if (a.paused || a.ended) b.pause();
+        else if (b.paused && a.currentTime < b.duration) void b.play().catch(() => {});
+    }
 
     useEffect(() => {
         if (!has2k && view2k) setView2k(false);
@@ -197,8 +229,57 @@ export function VideoCardScreeningStage({
         }
     };
 
+    useEffect(() => {
+        const onKey = (event: KeyboardEvent) => {
+            const target = event.target;
+            if (!activeCandidate || frozenCandidate || logCandidate || event.defaultPrevented || event.isComposing ||
+                event.metaKey || event.ctrlKey || event.altKey || !(target instanceof HTMLElement) ||
+                target.isContentEditable || target.closest("input, textarea, select, [role='menu']")) return;
+            const dialog = target.closest("dialog, [role='dialog']");
+            if (dialog && !dialog.contains(stage.current)) return;
+            const key = event.key.toLowerCase();
+            if (key === " " && primary.current) {
+                event.preventDefault();
+                if (event.repeat) return;
+                if (primary.current.paused) void primary.current.play().catch(() => {});
+                else primary.current.pause();
+            } else if (key === "arrowleft" || key === "arrowright") {
+                event.preventDefault();
+                const index = visibleCandidates.findIndex(c => c.id === activeCandidate.id);
+                const next = visibleCandidates[index + (key === "arrowleft" ? -1 : 1)];
+                if (next) onSelectCandidateId(next.id);
+            } else if (key === "enter" && !target.closest("button, a, [role='button']") && adoptable && !busyAction && !event.repeat) {
+                event.preventDefault();
+                void handleAdopt(activeCandidate);
+            } else if (key === "x" && !activeCandidate.rejected && !busyAction && !event.repeat) {
+                event.preventDefault();
+                void handleReject(activeCandidate, true);
+            } else if (key === "v" && has2k && !event.repeat) {
+                event.preventDefault();
+                setView2k(v => !v);
+            }
+        };
+        window.addEventListener("keydown", onKey);
+        return () => window.removeEventListener("keydown", onKey);
+    });
+
     return (
-        <div className={fillHeight ? "flex h-full min-h-0 flex-col gap-2.5" : "space-y-2.5"}>
+        <div ref={stage} className={fillHeight ? "flex h-full min-h-0 flex-col gap-2.5" : "space-y-2.5"}>
+            {playable.length >= 2 && (
+                <div className="flex items-center gap-2 text-xs">
+                    <button type="button" aria-pressed={compare} className="rounded border px-2 py-1 aria-pressed:bg-foreground aria-pressed:text-background"
+                        onClick={() => {
+                            if (!compare && playableIndex < 0) onSelectCandidateId(playable[0].id);
+                            setComparisonId("");
+                            setCompare(!compare);
+                        }}>A/B 对比</button>
+                    {comparisonPath && <label className="flex items-center gap-1">B
+                        <select className="rounded border bg-background" value={comparison?.id} onChange={e => setComparisonId(e.target.value)}>
+                            {alternatives.map(c => <option key={c.id} value={c.id}>{c.rejected ? "淘汰" : "候选"} #{(c.rejected ? rejectedCandidates : activeCandidates).indexOf(c) + 1}</option>)}
+                        </select>
+                    </label>}
+                </div>
+            )}
             {/* Cinema Screening Monitor */}
             <div
                 className={`relative w-full overflow-hidden rounded-xl border border-stone-300/70 bg-stone-950 shadow-inner dark:border-stone-700/80 ${
@@ -207,12 +288,21 @@ export function VideoCardScreeningStage({
             >
                 {activeCandidate?.status === "completed" && videoUrl ? (
                     <>
+                        <div className={comparisonPath ? "grid size-full grid-cols-2 gap-px" : "size-full"}>
                         <video
+                            ref={primary}
+                            aria-label="当前候选 A"
                             key={videoUrl}
                             src={videoUrl}
                             controls
+                            onPlay={() => syncPlayback()} onPause={() => syncPlayback()} onRateChange={() => syncPlayback()}
+                            onTimeUpdate={() => syncPlayback(0.25)} onSeeked={() => syncPlayback()} onLoadedMetadata={() => syncPlayback()}
                             className="size-full bg-black object-contain"
                         />
+                        {comparisonPath && <video key={comparisonPath} ref={secondary} muted playsInline
+                            aria-label="对比候选 B" src={projectFileUrl(projectId, comparisonPath)} preload="auto"
+                            onLoadedData={() => syncPlayback()} className="size-full bg-black object-contain" />}
+                        </div>
                         {has2k ? (
                             <div className="absolute right-2.5 top-2.5">
                                 <Segmented
@@ -254,7 +344,7 @@ export function VideoCardScreeningStage({
             <div className="shrink-0 space-y-2 border-t pt-2">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-                        <span className="shrink-0 font-medium text-stone-600 dark:text-stone-300">
+                        <span title="空格 播放/暂停 · ← → 切换候选 · Enter 采纳 · X 淘汰 · V 原片/2K" className="shrink-0 font-medium text-stone-600 dark:text-stone-300">
                             候选 ({activeCandidates.length}
                             {rejectedCandidates.length ? `/${card.candidates.length}` : ""})
                         </span>
@@ -330,12 +420,7 @@ export function VideoCardScreeningStage({
                                 size="small"
                                 type={isAdopted ? "primary" : "default"}
                                 loading={busyAction === `adopt:${activeCandidate.id}`}
-                                disabled={
-                                    !activeCandidate.outputRelPath ||
-                                    activeCandidate.status !== "completed" ||
-                                    activeCandidate.rejected ||
-                                    isAdopted
-                                }
+                                disabled={!adoptable}
                                 icon={<CheckCircle2 className="size-3" />}
                                 onClick={() => void handleAdopt(activeCandidate)}
                             >

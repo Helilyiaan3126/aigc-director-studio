@@ -563,13 +563,13 @@ describe("Studio Bridge Vertical Slice (Issues 01–07)", () => {
         assert.ok(hero);
         assert.deepEqual(hero.referencedByCardIds, ["card_ref_check"]);
 
-        // Range request + Cache-Control: no-store
+        // Mutable media supports range reads and conditional revalidation.
         const rangeRes = await fetch(
             `${bridgeUrl}/api/projects/demo-film/file?relPath=${encodeURIComponent("assets/characters/hero.png")}`,
             { headers: { Range: "bytes=4-9" } },
         );
         assert.equal(rangeRes.status, 206);
-        assert.equal(rangeRes.headers.get("cache-control"), "no-store");
+        assert.equal(rangeRes.headers.get("cache-control"), "private, no-cache");
         assert.equal(rangeRes.headers.get("content-range"), `bytes 4-9/${imgBytes.length}`);
         assert.equal(await rangeRes.text(), "IMAGE_");
 

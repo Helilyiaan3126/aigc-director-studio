@@ -110,7 +110,6 @@ export function ProjectAssetsView({ scope = "project", onScopeChange }: ProjectA
     const error = useProjectAssetsStore((s) => s.error);
     const assets = useProjectAssetsStore((s) => s.assets);
     const tree = useProjectAssetsStore((s) => s.tree);
-    const revision = useProjectAssetsStore((s) => s.revision);
     const loadAssets = useProjectAssetsStore((s) => s.loadAssets);
     const uploadAsset = useProjectAssetsStore((s) => s.uploadAsset);
     const replaceAsset = useProjectAssetsStore((s) => s.replaceAsset);
@@ -123,7 +122,8 @@ export function ProjectAssetsView({ scope = "project", onScopeChange }: ProjectA
     const [uploadDir, setUploadDir] = useState("assets/characters");
     const [uploading, setUploading] = useState(false);
     const [mutatingPath, setMutatingPath] = useState<string | null>(null);
-    const [previewAsset, setPreviewAsset] = useState<ProjectAsset | null>(null);
+    const [previewPath, setPreviewPath] = useState<string | null>(null);
+    const previewAsset = assets.find((asset) => asset.relPath === previewPath);
     const [previewText, setPreviewText] = useState("");
     const [previewTextLoading, setPreviewTextLoading] = useState(false);
     const [deletingAsset, setDeletingAsset] = useState<ProjectAsset | null>(null);
@@ -148,7 +148,7 @@ export function ProjectAssetsView({ scope = "project", onScopeChange }: ProjectA
         let cancelled = false;
         setPreviewTextLoading(true);
         setPreviewText(previewAsset.textPreview || "");
-        void fetch(projectFileUrl(activeProjectId, previewAsset.relPath, revision))
+        void fetch(projectFileUrl(activeProjectId, previewAsset.relPath, previewAsset.updatedAt || previewAsset.sizeBytes))
             .then((res) => (res.ok ? res.text() : Promise.reject(new Error("读取文本失败"))))
             .then((text) => {
                 if (!cancelled) setPreviewText(text);
@@ -162,7 +162,7 @@ export function ProjectAssetsView({ scope = "project", onScopeChange }: ProjectA
         return () => {
             cancelled = true;
         };
-    }, [previewAsset, activeProjectId, revision]);
+    }, [previewAsset, activeProjectId]);
 
     const uploadDirOptions = useMemo(() => {
         const merged = Array.from(new Set([...DEFAULT_UPLOAD_DIRS, ...collectTreeDirs(tree)]));
@@ -246,9 +246,6 @@ export function ProjectAssetsView({ scope = "project", onScopeChange }: ProjectA
                     ? `已原位替换文件（影响 ${affected} 张卡）；历史冻结溯源不受影响`
                     : "已原位替换文件；历史冻结溯源不受影响",
             );
-            if (previewAsset?.relPath === target.relPath) {
-                setPreviewAsset(res.asset);
-            }
         } catch (err) {
             message.error(err instanceof Error ? err.message : "原位替换失败");
         } finally {
@@ -269,7 +266,7 @@ export function ProjectAssetsView({ scope = "project", onScopeChange }: ProjectA
                     : `已删除「${target.name}」`,
             );
             if (previewAsset?.relPath === target.relPath) {
-                setPreviewAsset(null);
+                setPreviewPath(null);
             }
             setDeletingAsset(null);
         } catch (err) {
@@ -441,10 +438,9 @@ export function ProjectAssetsView({ scope = "project", onScopeChange }: ProjectA
                                     <ProjectAssetCard
                                         key={asset.relPath}
                                         projectId={activeProjectId}
-                                        revision={revision}
                                         asset={asset}
                                         busy={mutatingPath === asset.relPath}
-                                        onPreview={() => setPreviewAsset(asset)}
+                                        onPreview={() => setPreviewPath(asset.relPath)}
                                         onSendToCanvas={() => handleSendToCanvas(asset)}
                                         onReplace={() => triggerReplace(asset)}
                                         onDelete={() => setDeletingAsset(asset)}
@@ -480,7 +476,7 @@ export function ProjectAssetsView({ scope = "project", onScopeChange }: ProjectA
                 title={previewAsset ? previewAsset.name : "资产详情"}
                 open={Boolean(previewAsset)}
                 size="large"
-                onClose={() => setPreviewAsset(null)}
+                onClose={() => setPreviewPath(null)}
             >
                 {previewAsset ? (
                     <div className="space-y-4">
@@ -500,20 +496,20 @@ export function ProjectAssetsView({ scope = "project", onScopeChange }: ProjectA
 
                         {previewAsset.kind === "image" ? (
                             <Image
-                                src={projectFileUrl(activeProjectId, previewAsset.relPath, revision)}
+                                src={projectFileUrl(activeProjectId, previewAsset.relPath, previewAsset.updatedAt || previewAsset.sizeBytes)}
                                 alt={previewAsset.name}
                                 className="max-h-[460px] rounded-lg object-contain"
                             />
                         ) : previewAsset.kind === "video" ? (
                             <video
-                                src={projectFileUrl(activeProjectId, previewAsset.relPath, revision)}
+                                src={projectFileUrl(activeProjectId, previewAsset.relPath, previewAsset.updatedAt || previewAsset.sizeBytes)}
                                 controls
                                 className="aspect-video w-full rounded-lg bg-black"
                             />
                         ) : previewAsset.kind === "audio" ? (
                             <div className="rounded-lg border border-stone-200 p-4 dark:border-stone-800">
                                 <audio
-                                    src={projectFileUrl(activeProjectId, previewAsset.relPath, revision)}
+                                    src={projectFileUrl(activeProjectId, previewAsset.relPath, previewAsset.updatedAt || previewAsset.sizeBytes)}
                                     controls
                                     className="w-full"
                                 />
@@ -603,7 +599,6 @@ export function ProjectAssetsView({ scope = "project", onScopeChange }: ProjectA
 
 function ProjectAssetCard({
     projectId,
-    revision,
     asset,
     busy,
     onPreview,
@@ -612,7 +607,6 @@ function ProjectAssetCard({
     onDelete,
 }: {
     projectId: string;
-    revision: number;
     asset: ProjectAsset;
     busy: boolean;
     onPreview: () => void;
@@ -620,7 +614,7 @@ function ProjectAssetCard({
     onReplace: () => void;
     onDelete: () => void;
 }) {
-    const fileUrl = projectFileUrl(projectId, asset.relPath, revision);
+    const fileUrl = projectFileUrl(projectId, asset.relPath, asset.updatedAt || asset.sizeBytes);
     const refCount = asset.referencedByCardIds.length;
 
     const moreMenuItems: MenuProps["items"] = [

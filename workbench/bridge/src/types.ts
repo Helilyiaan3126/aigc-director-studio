@@ -46,6 +46,7 @@ export type AssetTreeNode = {
 };
 
 export type CanvasDocument = {
+    lastAuthor?: string;
     id: string;
     title: string;
     revision: number;
@@ -106,6 +107,7 @@ export type CanvasUndoBatch = {
     source: "agent" | "ui";
     touchedNodeIds: string[];
     beforeRevision: number;
+    afterRevision?: number;
     beforeNodes: unknown[];
     beforeConnections: unknown[];
 };
@@ -176,12 +178,14 @@ export type AnnotationCropArtifacts = {
 
 export type AnnotationReply = {
     id: string;
-    author: "user" | "agent";
+    author?: string;
+    role?: "user" | "agent";
     message: string;
     createdAt: string;
 };
 
 export type WorkbenchAnnotation = {
+    author?: string;
     id: string;
     projectId: string;
     canvasId?: string;
@@ -511,3 +515,13 @@ export interface BranchListResponse {
     launcherDir: string;
     sandboxes: BranchSandboxInfo[];
 }
+
+export type PresencePeer = {
+    clientId: string;
+    author: string;
+    projectId: string;
+    canvasId?: string | null;
+    view?: string;
+    connectedAt: string;
+    updatedAt: string;
+};

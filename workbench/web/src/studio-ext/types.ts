@@ -400,14 +400,26 @@ export type AnnotationCropArtifacts = {
     pixelBox?: { x: number; y: number; w: number; h: number };
 };
 
+export type PresencePeer = {
+    clientId: string;
+    author: string;
+    projectId: string;
+    canvasId?: string | null;
+    view?: string;
+    connectedAt: string;
+    updatedAt: string;
+};
+
 export type AnnotationReply = {
     id: string;
-    author: "user" | "agent";
+    author?: string;
+    role?: "user" | "agent";
     message: string;
     createdAt: string;
 };
 
 export type WorkbenchAnnotation = {
+    author?: string;
     id: string;
     projectId: string;
     canvasId?: string;

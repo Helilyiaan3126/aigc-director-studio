@@ -1,10 +1,40 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useMemo, useRef, useState } from "react";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { getNodeRoleColor, resolveCanvasNodeRole } from "@/lib/canvas/node-role";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { type CanvasNodeData, type ViewportTransform } from "@/types/canvas";
+
+const NodeMarkers = memo(function NodeMarkers({ nodes, scale, toMinimap }: {
+    nodes: CanvasNodeData[];
+    scale: number;
+    toMinimap: (x: number, y: number) => { x: number; y: number };
+}) {
+    const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    return nodes.map((node) => {
+        const pos = toMinimap(node.position.x, node.position.y);
+        const { role } = resolveCanvasNodeRole(node);
+        const roleColor = getNodeRoleColor(role, theme);
+        const color = role === "plugin" ? getNodeDefinition(node.type)?.minimapColor || roleColor : roleColor;
+        return (
+            <div
+                key={node.id}
+                className="absolute rounded-[1px]"
+                style={{
+                    left: pos.x,
+                    top: pos.y,
+                    width: Math.max(node.width * scale, 2),
+                    height: Math.max(node.height * scale, 2),
+                    backgroundColor: role === "group" ? "transparent" : role === "shot" ? theme.role.asset : color,
+                    border: role === "group" ? `1px dashed ${color}` : undefined,
+                    borderLeft: role === "shot" ? `3px solid ${color}` : undefined,
+                    opacity: role === "asset" ? 0.45 : 0.85,
+                }}
+            />
+        );
+    });
+});
 
 export function Minimap({ nodes, viewport, viewportSize, onViewportChange }: { nodes: CanvasNodeData[]; viewport: ViewportTransform; viewportSize: { width: number; height: number }; onViewportChange: (viewport: ViewportTransform) => void }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
@@ -113,28 +143,7 @@ export function Minimap({ nodes, viewport, viewportSize, onViewportChange }: { n
                 onPointerUp={() => setIsDragging(false)}
                 onPointerLeave={() => setIsDragging(false)}
             >
-                {nodes.map((node) => {
-                    const pos = toMinimap(node.position.x, node.position.y);
-                    const { role } = resolveCanvasNodeRole(node);
-                    const roleColor = getNodeRoleColor(role, theme);
-                    const color = role === "plugin" ? getNodeDefinition(node.type)?.minimapColor || roleColor : roleColor;
-                    return (
-                        <div
-                            key={node.id}
-                            className="absolute rounded-[1px]"
-                            style={{
-                                left: pos.x,
-                                top: pos.y,
-                                width: Math.max(node.width * scale, 2),
-                                height: Math.max(node.height * scale, 2),
-                                backgroundColor: role === "group" ? "transparent" : role === "shot" ? theme.role.asset : color,
-                                border: role === "group" ? `1px dashed ${color}` : undefined,
-                                borderLeft: role === "shot" ? `3px solid ${color}` : undefined,
-                                opacity: role === "asset" ? 0.45 : 0.85,
-                            }}
-                        />
-                    );
-                })}
+                <NodeMarkers nodes={nodes} scale={scale} toMinimap={toMinimap} />
                 <div className="pointer-events-none absolute border" style={{ left: viewportRect.x, top: viewportRect.y, width: viewportRect.w, height: viewportRect.h, borderColor: theme.node.activeStroke, background: `${theme.node.activeStroke}18` }} />
             </div>
         </div>

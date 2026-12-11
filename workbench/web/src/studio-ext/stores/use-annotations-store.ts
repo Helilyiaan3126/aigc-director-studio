@@ -36,6 +36,7 @@ type AnnotationsStore = {
         projectId: string,
         payload: {
             canvasId?: string;
+            author?: string;
             anchor: AnnotationAnchor;
             content: string;
             mode?: "staged" | "direct";
@@ -55,7 +56,7 @@ type AnnotationsStore = {
             agentSummary?: string;
             agentBatchId?: string;
             agentTouchedNodeIds?: string[];
-            reply?: { author?: "user" | "agent"; message: string };
+            reply?: { author?: string; role?: "user" | "agent"; message: string };
         },
     ) => Promise<WorkbenchAnnotation>;
     deleteAnnotation: (projectId: string, annotationId: string) => Promise<void>;
@@ -71,6 +72,7 @@ type AnnotationsStore = {
 };
 
 let seqCounter = 0;
+let latestLoad = 0;
 let highlightTimer: ReturnType<typeof setTimeout> | null = null;
 
 function mergeAnnotation(list: WorkbenchAnnotation[], next: WorkbenchAnnotation): WorkbenchAnnotation[] {
@@ -95,6 +97,7 @@ export const useAnnotationsStore = create<AnnotationsStore>((set) => ({
     locateRequest: null,
 
     loadAnnotations: async (projectId) => {
+        const request = ++latestLoad;
         if (!projectId) {
             set({ projectId: null, annotations: [], loading: false });
             return;
@@ -102,9 +105,9 @@ export const useAnnotationsStore = create<AnnotationsStore>((set) => ({
         set({ loading: true, projectId });
         try {
             const res = await studioApi.listAnnotations(projectId);
-            set((state) => (state.projectId === projectId ? { annotations: res.annotations, loading: false } : state));
+            set((state) => (request === latestLoad && state.projectId === projectId ? { annotations: res.annotations, loading: false } : state));
         } catch {
-            set({ loading: false });
+            if (request === latestLoad) set({ loading: false });
         }
     },
 

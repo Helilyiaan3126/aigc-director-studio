@@ -28,6 +28,7 @@ type ResizeCorner = (typeof resizeCorners)[number];
 
 
 type CanvasNodeProps = {
+    dragOffset?: { dx: number; dy: number };
     data: CanvasNodeData;
     scale: number;
     isSelected: boolean;
@@ -103,7 +104,7 @@ type NodeContentRendererProps = {
 };
 
 export const CanvasNode = React.memo(function CanvasNode({
-    data,
+    data, dragOffset,
     scale,
     isSelected,
     isRelated,
@@ -365,7 +366,7 @@ export const CanvasNode = React.memo(function CanvasNode({
             }}
             className={`node-element group/node absolute flex select-none flex-col transition-shadow duration-200 ${isGroup ? "z-[5]" : isSelected ? "z-50" : "z-10"} ${referenceSelectionState === "available" ? "cursor-pointer" : referenceSelectionState ? "cursor-not-allowed" : ""}`}
             style={{
-                transform: `translate(${data.position.x}px, ${data.position.y}px)`,
+                transform: `translate(${data.position.x + (dragOffset?.dx ?? 0)}px, ${data.position.y + (dragOffset?.dy ?? 0)}px)`,
                 width: data.width,
                 height: data.height,
                 transition: "box-shadow 200ms ease",
@@ -868,7 +869,7 @@ function VideoNodeContent({ node, theme }: NodeContentRendererProps) {
                 <span className="text-sm">{t("canvas.node.emptyVideo")}</span>
             </div>
         );
-    return <video src={node.metadata.content} controls className="h-full w-full rounded-[15px] bg-black object-contain" data-canvas-video={node.id} data-canvas-no-zoom />;
+    return <video preload="metadata" src={node.metadata.content} controls className="h-full w-full rounded-[15px] bg-black object-contain" data-canvas-video={node.id} data-canvas-no-zoom />;
 }
 
 function AudioNodeContent({ node, theme }: NodeContentRendererProps) {
@@ -947,7 +948,7 @@ function ImageContent({
                 : null}
             <div className="h-full w-full overflow-hidden rounded-[15px]">
                 {primaryContent ? (
-                    <img
+                    <img loading="lazy" decoding="async"
                         src={primarySource}
                         alt={node.title}
                         draggable={false}
@@ -1030,7 +1031,7 @@ function ExpandedImageCard({ node, image, index, scale, onView, onSetPrimary, on
                 onView();
             }}
         >
-            {image.content ? <img src={source} alt={node.title} draggable={false} className="pointer-events-none h-full w-full select-none object-contain" /> : <ImageSlotStatus onDismiss={onDismiss} image={image} onRetry={onRetry} />}
+            {image.content ? <img loading="lazy" decoding="async" src={source} alt={node.title} draggable={false} className="pointer-events-none h-full w-full select-none object-contain" /> : <ImageSlotStatus onDismiss={onDismiss} image={image} onRetry={onRetry} />}
             {image.content ? (
                 <div className="pointer-events-none absolute inset-x-2 top-2 flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover/node:pointer-events-auto group-hover/node:opacity-100">
                     <button type="button" className="flex h-8 min-w-0 flex-1 items-center justify-center gap-1 rounded-lg border px-1.5 text-[10px] font-medium shadow-[0_6px_18px_rgba(15,23,42,.16)] backdrop-blur-md transition hover:scale-[1.02]" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.activeText }} title={t("common.download")} onClick={(event) => (event.stopPropagation(), onDownload())}>

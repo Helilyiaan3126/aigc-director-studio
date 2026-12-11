@@ -42,14 +42,20 @@ export const useProjectAssetsStore = create<ProjectAssetsStore>((set, get) => ({
         try {
             const data = await studioApi.listAssets(projectId);
             if (get().projectId !== projectId) return;
-            set((s) => ({
+            // Legacy canvas pickers still use the numeric revision for replaced files.
+            const previous = new Map(get().assets.map((asset) => [asset.relPath, asset]));
+            const replaced = data.assets.some((asset) => {
+                const old = previous.get(asset.relPath);
+                return old && (old.updatedAt !== asset.updatedAt || old.sizeBytes !== asset.sizeBytes);
+            });
+            set({
                 projectId,
+                revision: get().revision + Number(replaced),
                 assets: data.assets,
                 tree: data.tree,
                 loading: false,
                 error: null,
-                revision: s.revision + 1,
-            }));
+            });
         } catch (err) {
             if (get().projectId !== projectId) return;
             set({

@@ -10,11 +10,11 @@ import {
     secondaryNavigationTools,
     type NavigationToolSlug,
 } from "@/constant/navigation-tools";
-import { AppConfigModal } from "@/components/layout/app-config-modal";
+import { useConfigStore } from "@/stores/use-config-store";
 import { MobileNavDrawer } from "@/components/layout/mobile-nav-drawer";
 import { UserStatusActions } from "@/components/layout/user-status-actions";
 import { cn } from "@/lib/utils";
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { discoverAgentConfig } from "@/services/api/canvas-agent";
 import { useAgentStore } from "@/stores/use-agent-store";
 import { AnnotationsBadgeButton } from "@/studio-ext/components/annotations/annotations-drawer";
@@ -24,7 +24,10 @@ import { useProjectAssetsStore } from "@/studio-ext/stores/use-project-assets-st
 import { useStudioStore } from "@/studio-ext/stores/use-studio-store";
 import { useVideoCardsStore } from "@/studio-ext/stores/use-video-cards-store";
 
+const AppConfigModal = lazy(async () => ({ default: (await import("@/components/layout/app-config-modal")).AppConfigModal }));
+
 export function AppTopNav() {
+    const configOpen = useConfigStore((state) => state.isConfigOpen);
     const { t } = useTranslation();
     const { pathname } = useLocation();
     const navigate = useNavigate();
@@ -175,7 +178,7 @@ export function AppTopNav() {
             <StudioUpdateBanner />
             {pro && <BranchLauncherDrawer open={branchesOpen} onClose={() => setBranchesOpen(false)} />}
             <MobileNavDrawer open={mobileNavOpen} activeToolSlug={activeToolSlug} onClose={() => setMobileNavOpen(false)} />
-            <AppConfigModal />
+            {configOpen && <Suspense fallback={null}><AppConfigModal /></Suspense>}
         </>
     );
 }

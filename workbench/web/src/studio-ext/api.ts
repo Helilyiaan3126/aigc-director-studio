@@ -1,5 +1,6 @@
+import { getAuthorName, getClientId, getTabActiveProjectId } from "./collab-identity";
 import type {
-    JobProgress,
+    JobProgress, PresencePeer,
     AnnotationAnchor,
     AnnotationStatus,
     AssetTreeNode,
@@ -51,6 +52,10 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
             ...(init?.body && !(init.body instanceof ArrayBuffer) && !(init.body instanceof Uint8Array) && typeof init.body === "string"
                 ? { "Content-Type": "application/json" }
                 : {}),
+            ...(init?.method && !["GET", "HEAD"].includes(init.method) && {
+                "X-Studio-Author": encodeURIComponent(getAuthorName()),
+                "X-Studio-Client-Id": getClientId(),
+            }),
             ...(init?.headers || {}),
         },
     });
@@ -109,6 +114,24 @@ async function branchRequest<T extends { ok: boolean; error?: string }>(path: st
     if (!result.ok) throw new Error(result.error || "分支操作失败");
     return result;
 }
+
+export const saveStudioCanvas = <T = unknown>(
+    projectId: string,
+    canvasId: string,
+    canvas: T,
+    options?: { expectedRevision?: number; clientId?: string; source?: "agent" | "ui"; author?: string },
+) =>
+    requestJson<{ canvas: T }>(`/api/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}`, {
+        method: "PUT",
+        headers: { "X-Studio-Author": encodeURIComponent(options?.author ?? getAuthorName()) },
+        body: JSON.stringify({
+            ...(canvas as Record<string, unknown>),
+            author: options?.author ?? getAuthorName(),
+            ...(options?.expectedRevision !== undefined ? { expectedRevision: options.expectedRevision } : {}),
+            ...(options?.clientId ? { clientId: options.clientId } : {}),
+            ...(options?.source ? { source: options.source } : {}),
+        }),
+    });
 
 export const studioApi = {
     listBranches: () => branchRequest<BranchListResponse>(branches),
@@ -212,21 +235,8 @@ export const studioApi = {
             body: JSON.stringify(payload),
         }),
 
-    saveCanvas: <T = unknown>(
-        projectId: string,
-        canvasId: string,
-        canvas: T,
-        options?: { expectedRevision?: number; clientId?: string; source?: "agent" | "ui" },
-    ) =>
-        requestJson<{ canvas: T }>(`/api/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}`, {
-            method: "PUT",
-            body: JSON.stringify({
-                ...(canvas as Record<string, unknown>),
-                ...(options?.expectedRevision !== undefined ? { expectedRevision: options.expectedRevision } : {}),
-                ...(options?.clientId ? { clientId: options.clientId } : {}),
-                ...(options?.source ? { source: options.source } : {}),
-            }),
-        }),
+    saveCanvas: saveStudioCanvas,
+    saveStudioCanvas,
 
     saveCanvasViewport: (projectId: string, canvasId: string, viewport: { x: number; y: number; k: number }) =>
         requestJson<{ ok: true; revision: number; viewport: { x: number; y: number; k: number } }>(
@@ -283,6 +293,7 @@ export const studioApi = {
         projectId: string,
         payload: {
             canvasId?: string;
+            author?: string;
             anchor: AnnotationAnchor;
             content: string;
             mode?: "staged" | "direct";
@@ -297,7 +308,7 @@ export const studioApi = {
             `/api/projects/${encodeURIComponent(projectId)}/annotations`,
             {
                 method: "POST",
-                body: JSON.stringify(payload),
+                body: JSON.stringify({ ...payload, author: payload.author ?? getAuthorName() }),
             },
         ),
 
@@ -310,21 +321,31 @@ export const studioApi = {
         projectId: string,
         annotationId: string,
         patch: {
+            author?: string;
             content?: string;
             status?: AnnotationStatus;
             agentSummary?: string;
             agentBatchId?: string;
             agentTouchedNodeIds?: string[];
-            reply?: { author?: "user" | "agent"; message: string };
+            reply?: { author?: string; role?: "user" | "agent"; message: string };
         },
     ) =>
         requestJson<{ annotation: WorkbenchAnnotation }>(
             `/api/projects/${encodeURIComponent(projectId)}/annotations/${encodeURIComponent(annotationId)}`,
             {
                 method: "PATCH",
-                body: JSON.stringify(patch),
+                body: JSON.stringify({
+                    ...patch,
+                    ...(patch.reply && { reply: {
+                        ...patch.reply,
+                        role: patch.reply.role ?? (patch.reply.author === "agent" ? "agent" : "user"),
+                    } }),
+                }),
             },
         ),
+
+    replyAnnotation: (projectId: string, annotationId: string, message: string, author = getAuthorName()) =>
+        studioApi.updateAnnotation(projectId, annotationId, { author, reply: { message, author, role: "user" } }),
 
     deleteAnnotation: (projectId: string, annotationId: string) =>
         requestJson<{ ok: true }>(
@@ -347,8 +368,11 @@ export const studioApi = {
         );
     },
 
-    getLastLocation: () =>
-        requestJson<{ projectId: string | null; canvasId: string | null; updatedAt?: string }>("/api/workbench/last-location"),
+    getLastLocation: async () => {
+        const last = await requestJson<{ projectId: string | null; canvasId: string | null; updatedAt?: string }>("/api/workbench/last-location");
+        const tabProject = getTabActiveProjectId();
+        return tabProject && last.projectId !== tabProject ? { projectId: tabProject, canvasId: null } : last;
+    },
 
     setLastLocation: (projectId: string | null, canvasId: string | null) =>
         requestJson<{ projectId: string | null; canvasId: string | null; updatedAt?: string }>("/api/workbench/last-location", {
@@ -356,8 +380,14 @@ export const studioApi = {
             body: JSON.stringify({ projectId, canvasId }),
         }),
 
-    eventsUrl: (projectId: string) =>
-        studioBridgeUrl(`/api/projects/${encodeURIComponent(projectId)}/events`),
+    eventsUrl: (projectId: string, location?: { clientId: string; author: string; canvasId: string; view: string }) =>
+        studioBridgeUrl(`/api/projects/${encodeURIComponent(projectId)}/events${location ? "?" + new URLSearchParams(location) : ""}`),
+
+    fetchPresence: (projectId: string) =>
+        requestJson<{ peers: PresencePeer[] }>(`/api/projects/${encodeURIComponent(projectId)}/presence`),
+
+    updatePresence: (projectId: string, peer: Pick<PresencePeer, "clientId" | "author" | "canvasId" | "view">) =>
+        requestJson<{ peers: PresencePeer[] }>(`/api/projects/${encodeURIComponent(projectId)}/presence`, jsonBody("POST", peer)),
 
     listEngineProfiles: (refresh = false) =>
         requestJson<{

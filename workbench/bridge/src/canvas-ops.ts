@@ -86,6 +86,7 @@ export async function applyCanvasOps(
         expectedRevision?: number;
         source?: "agent" | "ui";
         summary?: string;
+        author?: string;
         ops: CanvasBridgeOp[];
     },
 ): Promise<{
@@ -106,6 +107,7 @@ export async function applyCanvasOps(
             {
                 currentRevision: existing.revision,
                 expectedRevision: input.expectedRevision,
+                author: existing.lastAuthor,
                 canvas: existing,
             },
         );
@@ -260,10 +262,10 @@ export async function applyCanvasOps(
         source,
         touchedNodeIds,
         beforeRevision: existing.revision,
+        afterRevision: existing.revision + 1,
         beforeNodes,
         beforeConnections,
     });
-    await writeHistory(projectDir, canvasId, history);
 
     const { canvas } = await saveCanvas(
         projectDir,
@@ -273,9 +275,10 @@ export async function applyCanvasOps(
             nodes,
             connections,
         },
-        { expectedRevision: existing.revision },
+        { expectedRevision: existing.revision, author: input.author },
     );
 
+    await writeHistory(projectDir, canvasId, history);
     return { canvas, batchId, summary, touchedNodeIds };
 }
 
@@ -283,6 +286,7 @@ export async function undoCanvasBatch(
     projectDir: string,
     canvasId: string,
     batchId?: string,
+    options?: { force?: boolean; author?: string },
 ): Promise<{
     canvas: CanvasDocument;
     undoneBatchId: string;
@@ -302,6 +306,15 @@ export async function undoCanvasBatch(
 
     const target = history[index];
     const { canvas: existing } = await getCanvas(projectDir, canvasId);
+    const expectedRevision = target.afterRevision ?? target.beforeRevision + 1;
+    if (options?.force !== true && existing.revision !== expectedRevision) {
+        throw new HttpError(409, "画布在此批操作之后已被修改", {
+            error: "undo_conflict",
+            currentRevision: existing.revision,
+            expectedRevision,
+            author: existing.lastAuthor,
+        });
+    }
     const { canvas } = await saveCanvas(
         projectDir,
         canvasId,
@@ -310,10 +323,16 @@ export async function undoCanvasBatch(
             nodes: target.beforeNodes,
             connections: target.beforeConnections,
         },
-        { expectedRevision: existing.revision },
+        { expectedRevision: existing.revision, author: options?.author },
     );
 
     const nextHistory = history.filter((_, idx) => idx !== index);
+    // A normal top-of-stack undo restores exactly the previous adjacent batch.
+    const previous = history[index - 1];
+    if (index === history.length - 1 && existing.revision === expectedRevision && previous &&
+        (previous.afterRevision ?? previous.beforeRevision + 1) === target.beforeRevision) {
+        previous.afterRevision = canvas.revision;
+    }
     await writeHistory(projectDir, canvasId, nextHistory);
 
     return {

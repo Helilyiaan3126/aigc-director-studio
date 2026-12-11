@@ -220,8 +220,19 @@ function openBrowser(url) {
   child.unref();
 }
 
-function runStudio(checkout, subcmd) {
-  const r = spawnSync(process.execPath, [path.join(checkout, 'scripts/studio.mjs'), subcmd], {
+function readRuntimeLanHost(checkout) {
+  const runtimeFile = path.join(checkout, '.studio-runtime.json');
+  if (!fs.existsSync(runtimeFile)) return null;
+  try {
+    const data = JSON.parse(fs.readFileSync(runtimeFile, 'utf8'));
+    return typeof data?.lanHost === 'string' && data.lanHost.trim() ? data.lanHost.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function runStudio(checkout, subcmd, extraArgs = []) {
+  const r = spawnSync(process.execPath, [path.join(checkout, 'scripts/studio.mjs'), subcmd, ...extraArgs], {
     cwd: checkout, stdio: 'inherit', windowsHide: true,
   });
   if (r.status !== 0) throw Error(`studio.mjs ${subcmd} 执行失败`);
@@ -234,6 +245,7 @@ async function main() {
     options: {
       edition: { type: 'string' },
       open: { type: 'boolean' },
+      lan: { type: 'boolean' },
       force: { type: 'boolean' },
       'fresh-deps': { type: 'boolean' },
     },
@@ -283,25 +295,36 @@ async function main() {
     const live = await probeCheckout(ports);
     const url = `http://127.0.0.1:${ports.web}`;
     const runtimeFile = path.join(info.checkout, '.studio-runtime.json');
+    const wantLan = Boolean(v.lan);
+    const liveLan = Boolean(readRuntimeLanHost(info.checkout));
     if (live.running) {
-      if (explicitEdition && live.liveEdition && live.liveEdition !== explicitEdition) {
-        console.log(`[切模式] 当前运行在 ${live.liveEdition}，正在重启切换为 ${explicitEdition}...`);
+      const editionChanged = Boolean(explicitEdition && live.liveEdition && live.liveEdition !== explicitEdition);
+      const lanChanged = wantLan !== liveLan;
+      if (editionChanged || lanChanged) {
+        console.log(`[切换配置] 正在安全重启（模式 ${edition} · ${wantLan ? '局域网共享' : '仅本机'}）...`);
         if (!v.force) await assertNoActiveJobs(ports);
         if (fs.existsSync(runtimeFile)) runStudio(info.checkout, 'stop');
       } else {
-        console.log(`[已在运行] 分支 ${info.branch} (${live.liveEdition || edition}) -> ${url}`);
+        console.log(`[已在运行] 分支 ${info.branch} (${live.liveEdition || edition}${liveLan ? ' · LAN' : ''}) -> ${url}`);
         if (v.open) openBrowser(url);
         return;
       }
+    } else if (fs.existsSync(runtimeFile)) {
+      clearDeadRuntime(info.checkout);
+      if (fs.existsSync(runtimeFile)) {
+        console.log(`[清理残余] 检测到部分服务未完整运行，正在安全重启...`);
+        if (!v.force) await assertNoActiveJobs(ports);
+        runStudio(info.checkout, 'stop');
+      }
     }
     clearDeadRuntime(info.checkout);
-    runStudio(info.checkout, 'start');
-    console.log(`[已启动] 分支 ${info.branch} (${edition}) -> ${url}`);
+    runStudio(info.checkout, 'start', wantLan ? ['--lan'] : []);
+    console.log(`[已启动] 分支 ${info.branch} (${edition}${wantLan ? ' · LAN 团队协作' : ''}) -> ${url}`);
     if (v.open) openBrowser(url);
     return;
   }
 
-  throw Error('用法: node scripts/t3-worktree-entry.mjs <setup|start|stop|status> [--edition pro|friend] [--open] [--force]');
+  throw Error('用法: node scripts/t3-worktree-entry.mjs <setup|start|stop|status|check> [--edition pro|friend] [--lan] [--open] [--force]');
 }
 
 main().catch((err) => {

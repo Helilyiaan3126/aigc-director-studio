@@ -1,35 +1,30 @@
 import { CanvasNodeType, type CanvasNodeData, type CanvasNodeMetadata, type ViewportTransform } from "@/types/canvas";
 import type { CanvasProject } from "@/stores/canvas/use-canvas-store";
 import { projectFileUrl, resolveProjectMediaUrl, studioApi } from "./api";
+import { getAuthorName, getClientId, getTabCanvasViewport, setTabCanvasViewport, subscribeClientId } from "./collab-identity";
 import type { ProjectAsset } from "./types";
 
 const DEFAULT_VIEWPORT: ViewportTransform = { x: 0, y: 0, k: 1 };
 const DEFAULT_SAVE_DEBOUNCE_MS = 400;
-const VIEWPORT_CACHE_PREFIX = "aigc-workbench:viewport:";
-
-export const WORKBENCH_CLIENT_ID = `web_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+export let WORKBENCH_CLIENT_ID = getClientId();
+subscribeClientId(() => { WORKBENCH_CLIENT_ID = getClientId(); });
 
 type SaveCallbacks = {
     onSaved?: (canvas: CanvasProject) => void;
-    onConflict?: (serverCanvas: CanvasProject) => void;
+    onConflict?: (serverCanvas: CanvasProject, author?: string) => void;
 };
 
-type PendingSaveEntry = {
-    timer: ReturnType<typeof setTimeout>;
+type PendingSave = {
     projectId: string;
     canvas: CanvasProject;
+    baseRevision: number;
     callbacks?: SaveCallbacks;
+    timer?: ReturnType<typeof setTimeout>;
+    conflict?: { serverCanvas: CanvasProject; author?: string };
 };
 
-type PendingViewportEntry = {
-    timer: ReturnType<typeof setTimeout>;
-    projectId: string;
-    canvasId: string;
-    viewport: ViewportTransform;
-};
-
-const pendingSaves = new Map<string, PendingSaveEntry>();
-const pendingViewports = new Map<string, PendingViewportEntry>();
+const pendingSaves = new Map<string, PendingSave>();
+const inFlight = new Map<string, Promise<void>>();
 const knownRevisions = new Map<string, number>();
 
 function isTransientOrBase64Url(value: unknown): value is string {
@@ -135,166 +130,127 @@ export async function loadCanvasesFromBridge(projectId: string): Promise<CanvasP
     const res = await studioApi.listCanvases<Partial<CanvasProject>>(projectId);
     return (res.canvases || []).map((item) => {
         const normalized = normalizeBridgeCanvas(item);
+        normalized.viewport = getTabCanvasViewport(projectId, normalized.id) ?? normalized.viewport;
         recordCanvasRevision(projectId, normalized.id, normalized.revision);
         return normalized;
     });
 }
 
-async function performCanvasSave(
-    projectId: string,
-    canvas: CanvasProject,
-    callbacks?: SaveCallbacks,
-): Promise<void> {
-    const key = saveKey(projectId, canvas.id);
-    const expectedRevision = knownRevisions.get(key) ?? canvas.revision;
+export function getPendingCanvasSave(projectId: string, canvasId: string) {
+    return pendingSaves.get(saveKey(projectId, canvasId));
+}
+
+export function hasPendingCanvasSave(canvasId: string, projectId?: string): boolean {
+    if (projectId) return pendingSaves.has(saveKey(projectId, canvasId));
+    return Array.from(pendingSaves.values()).some((entry) => entry.canvas.id === canvasId);
+}
+
+export const isCanvasDirty = hasPendingCanvasSave;
+
+export function pauseForCanvasConflict(projectId: string, canvas: CanvasProject, author?: string) {
+    const entry = getPendingCanvasSave(projectId, canvas.id);
+    if (!entry) return;
+    if ((entry.conflict?.serverCanvas.revision ?? 0) > (canvas.revision ?? 0)) return;
+    clearTimeout(entry.timer);
+    entry.conflict = { serverCanvas: canvas, author: author ?? entry.conflict?.author };
+}
+
+async function saveSnapshot(key: string, entry: PendingSave) {
+    const snapshot = entry.canvas;
+    // Viewports belong to the tab. Omitting this field preserves the Bridge's legacy default.
+    const { viewport: _viewport, ...content } = sanitizeCanvasForBridge(snapshot);
     try {
-        const res = await studioApi.saveCanvas<Partial<CanvasProject>>(projectId, canvas.id, canvas, {
-            ...(expectedRevision ? { expectedRevision } : {}),
-            clientId: WORKBENCH_CLIENT_ID,
+        const { canvas } = await studioApi.saveCanvas<Partial<CanvasProject>>(entry.projectId, snapshot.id, content, {
+            expectedRevision: entry.baseRevision,
+            clientId: getClientId(),
             source: "ui",
+            author: getAuthorName(),
         });
-        const saved = normalizeBridgeCanvas(res.canvas);
-        recordCanvasRevision(projectId, saved.id, saved.revision);
-        callbacks?.onSaved?.(saved);
+        if (pendingSaves.get(key) !== entry || entry.conflict) return;
+        const saved = normalizeBridgeCanvas(canvas);
+        entry.baseRevision = saved.revision ?? entry.baseRevision;
+        recordCanvasRevision(entry.projectId, saved.id, saved.revision);
+        if (entry.canvas === snapshot) pendingSaves.delete(key);
+        entry.callbacks?.onSaved?.(saved);
     } catch (err) {
-        const apiErr = err as Error & { status?: number; payload?: { detail?: { canvas?: Partial<CanvasProject> } } };
-        if (apiErr.status === 409) {
-            let serverRaw = apiErr.payload?.detail?.canvas;
-            if (!serverRaw) {
-                try {
-                    const latest = await studioApi.getCanvas<Partial<CanvasProject>>(projectId, canvas.id);
-                    serverRaw = latest.canvas;
-                } catch {
-                    // Ignore secondary fetch errors
-                }
-            }
-            if (serverRaw) {
-                const serverCanvas = normalizeBridgeCanvas(serverRaw);
-                recordCanvasRevision(projectId, serverCanvas.id, serverCanvas.revision);
-                callbacks?.onConflict?.(serverCanvas);
-                return;
-            }
-        }
-        throw err;
+        if (pendingSaves.get(key) !== entry) return;
+        const error = err as { status?: number; payload?: { detail?: { canvas?: Partial<CanvasProject>; author?: string } } };
+        if (error.status !== 409) throw err;
+        const detail = error.payload?.detail;
+        const remote = detail?.canvas ?? (await studioApi.getCanvas<Partial<CanvasProject>>(entry.projectId, snapshot.id)).canvas;
+        if (pendingSaves.get(key) !== entry) return;
+        const server = normalizeBridgeCanvas(remote);
+        pauseForCanvasConflict(entry.projectId, server, detail?.author);
+        if (entry.conflict) entry.callbacks?.onConflict?.(entry.conflict.serverCanvas, entry.conflict.author);
     }
 }
 
-export function debouncedSaveCanvasToBridge(
+export function scheduleCanvasSave(
     projectId: string,
     canvas: CanvasProject,
     delayMs = DEFAULT_SAVE_DEBOUNCE_MS,
     callbacks?: SaveCallbacks,
 ): void {
     const key = saveKey(projectId, canvas.id);
-    const existing = pendingSaves.get(key);
-    if (existing) clearTimeout(existing.timer);
-
-    const sanitized = sanitizeCanvasForBridge(canvas);
-    const timer = setTimeout(() => {
-        pendingSaves.delete(key);
-        void performCanvasSave(projectId, sanitized, callbacks).catch((err) => {
-            console.warn("[studio-ext] Failed to save canvas to Bridge:", err);
-        });
-    }, delayMs);
-
-    pendingSaves.set(key, { timer, projectId, canvas: sanitized, callbacks });
-}
-
-export function debouncedSaveViewportToBridge(
-    projectId: string,
-    canvasId: string,
-    viewport: ViewportTransform,
-    delayMs = 500,
-): void {
-    const key = saveKey(projectId, canvasId);
-    if (typeof window !== "undefined") {
-        try {
-            window.localStorage.setItem(`${VIEWPORT_CACHE_PREFIX}${key}`, JSON.stringify(viewport));
-        } catch {
-            // Ignore localStorage quota issues
-        }
+    const entry = pendingSaves.get(key) ?? {
+        projectId,
+        canvas,
+        baseRevision: canvas.revision ?? knownRevisions.get(key) ?? 1,
+    };
+    clearTimeout(entry.timer);
+    entry.canvas = canvas;
+    if (callbacks) entry.callbacks = callbacks;
+    pendingSaves.set(key, entry);
+    if (entry.conflict) {
+        entry.callbacks?.onConflict?.(entry.conflict.serverCanvas, entry.conflict.author);
+        return;
     }
-    const existing = pendingViewports.get(key);
-    if (existing) clearTimeout(existing.timer);
-
-    const timer = setTimeout(() => {
-        pendingViewports.delete(key);
-        void studioApi.saveCanvasViewport(projectId, canvasId, viewport).catch((err) => {
-            console.warn("[studio-ext] Failed to save viewport to Bridge:", err);
-        });
-    }, delayMs);
-
-    pendingViewports.set(key, { timer, projectId, canvasId, viewport });
-}
-
-export function readCachedViewport(projectId: string, canvasId: string): ViewportTransform | null {
-    if (typeof window === "undefined") return null;
-    try {
-        const raw = window.localStorage.getItem(`${VIEWPORT_CACHE_PREFIX}${saveKey(projectId, canvasId)}`);
-        if (!raw) return null;
-        const parsed = JSON.parse(raw) as Partial<ViewportTransform>;
-        if (typeof parsed.x === "number" && typeof parsed.y === "number" && typeof parsed.k === "number") {
-            return { x: parsed.x, y: parsed.y, k: parsed.k };
-        }
-    } catch {
-        return null;
+    if (!inFlight.has(key)) {
+        entry.timer = setTimeout(() => {
+            void flushCanvasSave(projectId, canvas.id).catch((err) => {
+                console.warn("[studio-ext] Failed to save canvas to Bridge:", err);
+            });
+        }, delayMs);
     }
-    return null;
 }
+
+export const debouncedSaveCanvasToBridge = scheduleCanvasSave;
+export function debouncedSaveViewportToBridge(projectId: string, canvasId: string, viewport: ViewportTransform, _delayMs?: number) {
+    setTabCanvasViewport(projectId, canvasId, viewport);
+}
+export const readCachedViewport = getTabCanvasViewport;
 
 export function cancelCanvasSave(projectId: string, canvasId: string): void {
     const key = saveKey(projectId, canvasId);
-    const existing = pendingSaves.get(key);
-    if (existing) {
-        clearTimeout(existing.timer);
-        pendingSaves.delete(key);
-    }
-    const existingViewport = pendingViewports.get(key);
-    if (existingViewport) {
-        clearTimeout(existingViewport.timer);
-        pendingViewports.delete(key);
-    }
+    clearTimeout(pendingSaves.get(key)?.timer);
+    pendingSaves.delete(key);
 }
 
 export async function flushCanvasSave(projectId: string, canvasId: string): Promise<void> {
     const key = saveKey(projectId, canvasId);
-    const existing = pendingSaves.get(key);
-    if (existing) {
-        clearTimeout(existing.timer);
-        pendingSaves.delete(key);
-        await performCanvasSave(existing.projectId, existing.canvas, existing.callbacks);
-    }
-    const existingViewport = pendingViewports.get(key);
-    if (existingViewport) {
-        clearTimeout(existingViewport.timer);
-        pendingViewports.delete(key);
-        await studioApi.saveCanvasViewport(existingViewport.projectId, existingViewport.canvasId, existingViewport.viewport);
+    for (;;) {
+        const active = inFlight.get(key);
+        if (active) {
+            await active;
+            continue;
+        }
+        const entry = pendingSaves.get(key);
+        if (!entry || entry.conflict) return;
+        clearTimeout(entry.timer);
+        const request = saveSnapshot(key, entry).finally(() => inFlight.delete(key));
+        inFlight.set(key, request);
+        await request;
     }
 }
 
 export async function flushPendingCanvasSaves(): Promise<void> {
-    const entries = [...pendingSaves.values()];
-    pendingSaves.clear();
-    const viewportEntries = [...pendingViewports.values()];
-    pendingViewports.clear();
-    await Promise.all([
-        ...entries.map(async (entry) => {
-            clearTimeout(entry.timer);
-            try {
-                await performCanvasSave(entry.projectId, entry.canvas, entry.callbacks);
-            } catch (err) {
-                console.warn("[studio-ext] Failed to flush canvas save to Bridge:", err);
-            }
-        }),
-        ...viewportEntries.map(async (entry) => {
-            clearTimeout(entry.timer);
-            try {
-                await studioApi.saveCanvasViewport(entry.projectId, entry.canvasId, entry.viewport);
-            } catch (err) {
-                console.warn("[studio-ext] Failed to flush viewport save to Bridge:", err);
-            }
-        }),
-    ]);
+    await Promise.all(Array.from(pendingSaves.values(), async ({ projectId, canvas }) => {
+        try {
+            await flushCanvasSave(projectId, canvas.id);
+        } catch (err) {
+            console.warn("[studio-ext] Failed to flush canvas save to Bridge:", err);
+        }
+    }));
 }
 
 export function resolveStudioAssetNodeMetadata(

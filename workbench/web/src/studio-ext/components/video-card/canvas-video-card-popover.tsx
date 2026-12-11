@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
     AlertTriangle,
     ChevronDown,
@@ -23,13 +23,12 @@ import { useVideoCardsStore } from "@/studio-ext/stores/use-video-cards-store";
 import type { Candidate, ProfileSchema, VideoCard } from "@/studio-ext/types";
 import { useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
-import { DraftAutoSaveController, type DraftSaveStatus } from "./draft-autosave";
 import { SchemaParamControls } from "./schema-param-controls";
 import { SchemaSlotGrid, type UpstreamImageAsset } from "./schema-slot-grid";
 import { ScreeningDeskSplit } from "./screening-desk-split";
 import { extractCloudModelName, isCloudModelId, VideoCardModelPicker } from "./video-card-model-picker";
 import { VideoCardScreeningStage } from "./video-card-screening-stage";
-import { runCloudVideoCardDispatch } from "./video-card-workbench-panel";
+import { CardDraftConflict, runCloudVideoCardDispatch, useVideoCardDraft } from "./video-card-workbench-panel";
 
 export type CanvasVideoCardPopoverProps = {
     variant?: "drawer" | "popover";
@@ -70,7 +69,6 @@ export function CanvasVideoCardPopover({
     const cardsLoading = useVideoCardsStore((s) => s.loading);
     const loadCards = useVideoCardsStore((s) => s.loadCards);
     const createCard = useVideoCardsStore((s) => s.createCard);
-    const updateCard = useVideoCardsStore((s) => s.updateCard);
     const dispatchCard = useVideoCardsStore((s) => s.dispatchCard);
     const completeCloudCandidate = useVideoCardsStore((s) => s.completeCloudCandidate);
     const failCloudCandidate = useVideoCardsStore((s) => s.failCloudCandidate);
@@ -89,11 +87,14 @@ export function CanvasVideoCardPopover({
 
     const card = useMemo(() => cards.find((c) => c.id === cardId && c.projectId === projectId), [cardId, cards, projectId]);
 
-    const [promptPrimary, setPromptPrimary] = useState(card?.promptPrimary ?? initialPrompt);
-    const [promptZhNote, setPromptZhNote] = useState(card?.promptZhNote ?? "");
-    const [profileId, setProfileId] = useState(card?.profileId ?? "");
-    const [slots, setSlots] = useState<Record<string, string>>(card?.slots ?? {});
-    const [params, setParams] = useState<Record<string, unknown>>(card?.params ?? {});
+    const { view, session } = useVideoCardDraft(card);
+    const draft = view.draft ?? card;
+    const promptPrimary = draft?.promptPrimary ?? initialPrompt;
+    const promptZhNote = draft?.promptZhNote ?? "";
+    const profileId = draft?.profileId ?? "";
+    const slots = draft?.slots ?? {};
+    const params = draft?.params ?? {};
+    const saveStatus = view.status;
     const [expanded, setExpanded] = useState(() => {
         try {
             return window.localStorage.getItem("studio-video-card-popover-expanded") === "true";
@@ -123,146 +124,17 @@ export function CanvasVideoCardPopover({
     const [creating, setCreating] = useState(false);
     const [selectedCandidateId, setSelectedCandidateId] = useState<string | null>(null);
 
-    type PopoverDraft = {
-        promptPrimary: string;
-        promptZhNote: string;
-        profileId: string;
-        slots: Record<string, string>;
-        params: Record<string, unknown>;
-    };
-    type PopoverSavePayload = {
-        projectId: string;
-        draft: PopoverDraft;
-    };
-
-    const revRef = useRef<number | undefined>(card?.revision);
-    const cardIdRef = useRef<string | undefined>(card?.id);
-    const stateRef = useRef<PopoverDraft>({ promptPrimary, promptZhNote, profileId, slots, params });
-    stateRef.current = { promptPrimary, promptZhNote, profileId, slots, params };
-    const updateCardRef = useRef(updateCard);
-    updateCardRef.current = updateCard;
-
-    const autoSaveRef = useRef<DraftAutoSaveController<PopoverSavePayload, VideoCard> | null>(null);
-    if (!autoSaveRef.current) {
-        autoSaveRef.current = new DraftAutoSaveController<PopoverSavePayload, VideoCard>({
-            debounceMs: 450,
-            save: async (targetCardId, payload) => {
-                const s = payload.draft;
-                return updateCardRef.current(payload.projectId, targetCardId, {
-                    profileId: s.profileId,
-                    promptPrimary: s.promptPrimary,
-                    promptZhNote: s.promptZhNote,
-                    slots: s.slots,
-                    params: s.params,
-                });
-            },
-            onStateChange: (changedCardId, status) => {
-                if (changedCardId === cardIdRef.current) {
-                    setSaveStatus(status);
-                }
-            },
-            onSaved: (savedCardId, saved) => {
-                if (savedCardId === cardIdRef.current) {
-                    revRef.current = saved.revision;
-                }
-            },
-        });
-    }
-    const autoSave = autoSaveRef.current;
-    const [saveStatus, setSaveStatus] = useState<DraftSaveStatus>(() => autoSave.getStatus(card?.id));
-
     useEffect(() => {
-        if (!card) {
-            if (cardIdRef.current) {
-                void autoSave.flushInBackground(cardIdRef.current);
-                cardIdRef.current = undefined;
-                revRef.current = undefined;
-                setSaveStatus(autoSave.getStatus(undefined));
-            }
-            return;
-        }
-        if (card.id !== cardIdRef.current) {
-            const prevCardId = cardIdRef.current;
-            if (prevCardId) {
-                void autoSave.flushInBackground(prevCardId);
-            }
-            cardIdRef.current = card.id;
-            revRef.current = card.revision;
-            setSelectedCandidateId(null);
-            const pendingDraft = autoSave.isDirty(card.id) ? autoSave.getLatestDraft(card.id)?.draft : null;
-            const nextDraft: PopoverDraft = pendingDraft ?? {
-                promptPrimary: card.promptPrimary || "",
-                promptZhNote: card.promptZhNote || "",
-                profileId: card.profileId || "",
-                slots: { ...(card.slots || {}) },
-                params: { ...(card.params || {}) },
-            };
-            stateRef.current = nextDraft;
-            setPromptPrimary(nextDraft.promptPrimary);
-            setPromptZhNote(nextDraft.promptZhNote);
-            setShowZhSplit(Boolean(nextDraft.promptZhNote.trim()));
-            setProfileId(nextDraft.profileId);
-            setSlots(nextDraft.slots);
-            setParams(nextDraft.params);
-            setSaveStatus(autoSave.getStatus(card.id));
-            return;
-        }
-        if (card.revision !== revRef.current) {
-            revRef.current = card.revision;
-            if (!autoSave.hasPendingWork(card.id)) {
-                const nextDraft: PopoverDraft = {
-                    promptPrimary: card.promptPrimary || "",
-                    promptZhNote: card.promptZhNote || "",
-                    profileId: card.profileId || "",
-                    slots: { ...(card.slots || {}) },
-                    params: { ...(card.params || {}) },
-                };
-                stateRef.current = nextDraft;
-                setPromptPrimary(nextDraft.promptPrimary);
-                setPromptZhNote(nextDraft.promptZhNote);
-                setProfileId(nextDraft.profileId);
-                setSlots(nextDraft.slots);
-                setParams(nextDraft.params);
-            }
-        }
-    }, [autoSave, card]);
+        setSelectedCandidateId(null);
+        setShowZhSplit(Boolean((session.view.getState().draft ?? card)?.promptZhNote?.trim()));
+        // Reset the note toggle only when opening a different card.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [session]);
 
-    useEffect(() => {
-        return () => {
-            void autoSave.flushAllPending();
-        };
-    }, [autoSave]);
-
-    const flushSave = useCallback(async (): Promise<VideoCard | null> => {
-        if (!projectId || !card) return null;
-        const saved = await autoSave.flush(card.id);
-        return saved ?? card;
-    }, [autoSave, card, projectId]);
-
-    const handleRetrySave = useCallback(async () => {
-        if (!card) return;
-        try {
-            await autoSave.retry(card.id);
-            message.success("草稿已保存");
-        } catch (err) {
-            message.error(err instanceof Error ? err.message : "保存失败，请检查 Studio Bridge 连接");
-        }
-    }, [autoSave, card, message]);
-
-    const scheduleSave = useCallback(
-        (immediate = false) => {
-            if (!projectId || !card) return;
-            const snapshot: PopoverDraft = {
-                promptPrimary: stateRef.current.promptPrimary,
-                promptZhNote: stateRef.current.promptZhNote,
-                profileId: stateRef.current.profileId,
-                slots: { ...stateRef.current.slots },
-                params: { ...stateRef.current.params },
-            };
-            autoSave.recordEdit(card.id, { projectId, draft: snapshot }, { immediate });
-        },
-        [autoSave, card, projectId],
-    );
+    const handleRetrySave = () => {
+        if (card) void session.flush().catch((error: unknown) =>
+            message.error(error instanceof Error ? error.message : "保存失败，请检查 Studio Bridge 连接"));
+    };
 
     const activeSchema: ProfileSchema | undefined = useMemo(
         () => profiles.find((p) => p.id === profileId),
@@ -309,12 +181,12 @@ export function CanvasVideoCardPopover({
 
     const handleDispatch = async (rerollFromCandidate?: Candidate) => {
         if (!projectId || !card || dispatching) return;
-        const promptText = rerollFromCandidate ? rerollFromCandidate.frozenRun.promptPrimary : stateRef.current.promptPrimary;
+        const promptText = rerollFromCandidate ? rerollFromCandidate.frozenRun.promptPrimary : promptPrimary;
         if (!promptText.trim()) {
             message.warning("请先填写生成正文");
             return;
         }
-        const targetProfileId = rerollFromCandidate ? rerollFromCandidate.frozenRun.profileId : stateRef.current.profileId;
+        const targetProfileId = rerollFromCandidate ? rerollFromCandidate.frozenRun.profileId : profileId;
         const targetIsCloud = isCloudModelId(targetProfileId, profiles);
 
         if (targetIsCloud) {
@@ -328,7 +200,7 @@ export function CanvasVideoCardPopover({
 
         setDispatching(true);
         try {
-            const saved = (await flushSave()) || card;
+            const saved = (await session.flush()) || card;
             if (targetIsCloud) {
                 const cloudModel = extractCloudModelName(targetProfileId);
                 await runCloudVideoCardDispatch({
@@ -360,14 +232,8 @@ export function CanvasVideoCardPopover({
     const handleModelPick = (nextId: string, schema?: ProfileSchema) => {
         const nextParams = reconcileParamsForSchema(params, schema);
         const { slots: nextSlots, removedKeys } = reconcileSlotsForSchema(slots, schema);
-        setSlots(nextSlots);
-        stateRef.current.slots = nextSlots;
         if (removedKeys.length) message.info(`已清除不兼容的素材槽位：${removedKeys.join("、")}`);
-        setProfileId(nextId);
-        setParams(nextParams);
-        stateRef.current.profileId = nextId;
-        stateRef.current.params = nextParams;
-        scheduleSave(true);
+        if (card) session.edit(card, { profileId: nextId, params: nextParams, slots: nextSlots }, true);
     };
 
     if (!projectId) {
@@ -442,11 +308,7 @@ export function CanvasVideoCardPopover({
                 missingSlotKeys={effectiveMissingSlotKeys}
                 isCloudMode={isCloud}
                 videoMode={typeof params.videoMode === "string" ? params.videoMode : undefined}
-                onChange={(nextSlots) => {
-                    setSlots(nextSlots);
-                    stateRef.current.slots = nextSlots;
-                    scheduleSave(true);
-                }}
+                onChange={nextSlots => session.edit(card, { slots: nextSlots }, true)}
             />
         </div>
     );
@@ -465,7 +327,7 @@ export function CanvasVideoCardPopover({
                     上游缺失
                 </Tag>
             ) : null}
-            {saveStatus.error ? (
+            {view.conflict ? <CardDraftConflict session={session} /> : saveStatus.error ? (
                 <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-red-600 dark:text-red-400">
                     <Tooltip title={saveStatus.error}>
                         <span className="font-medium">保存失败</span>
@@ -526,21 +388,9 @@ export function CanvasVideoCardPopover({
         </div>
     );
 
-    function changePrompt(value: string) {
-        setPromptPrimary(value);
-        stateRef.current.promptPrimary = value;
-        scheduleSave(false);
-    }
-    function changeNote(value: string) {
-        setPromptZhNote(value);
-        stateRef.current.promptZhNote = value;
-        scheduleSave(false);
-    }
-    function changeParams(value: Record<string, unknown>) {
-        setParams(value);
-        stateRef.current.params = value;
-        scheduleSave(true);
-    }
+    const changePrompt = (value: string) => session.edit(card, { promptPrimary: value });
+    const changeNote = (value: string) => session.edit(card, { promptZhNote: value });
+    const changeParams = (value: Record<string, unknown>) => session.edit(card, { params: value }, true);
 
     if (isDeskLayout) {
         return (
@@ -557,6 +407,7 @@ export function CanvasVideoCardPopover({
                     storageKeyPrefix="studio-canvas-screening-desk"
                     topLeft={
                         <VideoCardScreeningStage
+                            key={card.id}
                             fillHeight
                             showFullActions
                             projectId={projectId}
@@ -592,6 +443,7 @@ export function CanvasVideoCardPopover({
             {statusBar}
 
             <VideoCardScreeningStage
+                key={card.id}
                 compact
                 showFullActions
                 projectId={projectId}
