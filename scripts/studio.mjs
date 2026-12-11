@@ -263,7 +263,7 @@ async function start(root) {
     [node.executable,[...tsFlags(node.version),p('workbench/bridge/src/index.ts')],p('workbench/bridge')],
     [node.executable,[...preload,...webArgs],webDir],
   ];
-  const state={status:'starting',ownerPid:process.pid,STUDIO_ROOT:root,ports,processes:[]};
+  const state={status:'starting',ownerPid:process.pid,STUDIO_ROOT:root,ports,lanHost:lanHost||null,processes:[]};
   fs.writeFileSync(runtime,JSON.stringify(state),{flag:'wx',mode:0o600});
   let service='engine',logOffset=0;
   try {
