@@ -1,7 +1,11 @@
 import { create } from "zustand";
 
 import { studioApi } from "../api";
+import { isTelaProfile, videoProfileAvailability } from "../schema-helpers";
 import type { Candidate, ShotBoardItem, VideoCard } from "../types";
+import { targetDisabledReason } from "../workflows-helpers";
+import { useEngineProfilesStore } from "./use-engine-profiles-store";
+import { useStudioStore } from "./use-studio-store";
 
 type VideoCardsStore = {
     projectId: string | null;
@@ -137,6 +141,24 @@ export const useVideoCardsStore = create<VideoCardsStore>((set, get) => ({
     },
 
     dispatchCard: async (projectId, cardId, options = {}) => {
+        // Existing cards and frozen rerolls can still point at a target that is now disabled.
+        if (options.dispatchMode !== "cloud-record") {
+            const card = get().cards.find(c => c.projectId === projectId && c.id === cardId);
+            const source = options.rerollFromCandidateId
+                ? card?.candidates.find(c => c.id === options.rerollFromCandidateId)?.frozenRun : card;
+            const schema = useEngineProfilesStore.getState().getProfile(options.modelOverride ?? source?.profileId);
+            const compute = useStudioStore.getState();
+            const { features, localHardware, localTela, computeTargets } = compute;
+            const target = String(options.paramOverrides?.compute_target ?? source?.params.compute_target ?? "auto").trim();
+            const availability = schema && videoProfileAvailability(schema, compute);
+            if (availability?.disabled) throw new Error(availability.reason || "当前工作流不可用，请改选可用工作流");
+            const reason = targetDisabledReason(target, computeTargets.find(t => t.id === target), { features, localHardware, localTela, schema });
+            if (reason) throw new Error(`${reason}，请重新选择执行显卡`);
+            if (features?.cloudConfigured === false && availability?.canLocal && (!target || target === "auto")) {
+                const compute_target = isTelaProfile(schema) ? "local:tela" : "local:video";
+                options = { ...options, paramOverrides: { ...options.paramOverrides, compute_target } };
+            }
+        }
         const res = await studioApi.dispatchCard(projectId, cardId, options);
         set((s) => ({ cards: mergeCard(s.cards, res.card) }));
         return res;

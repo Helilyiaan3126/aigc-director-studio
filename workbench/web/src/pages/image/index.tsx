@@ -24,13 +24,13 @@ import { useWorkbenchAgentStore } from "@/stores/use-workbench-agent-store";
 import type { ReferenceImage } from "@/types/image";
 import i18n from "@/i18n";
 import { prepareEngineImageReferences, runEngineImageGeneration } from "@/studio-ext/image-engine";
-import { defaultParamsForSchema, extractEngineProfileId, isEngineImageModel, resolveVideoHandoffProfileId } from "@/studio-ext/schema-helpers";
+import { defaultParamsForSchema, extractEngineProfileId, isEngineImageModel, reconcileParamsForSchema, videoHandoffProfiles } from "@/studio-ext/schema-helpers";
 import { SchemaParamControls } from "@/studio-ext/components/video-card/schema-param-controls";
 import { useEngineProfilesStore } from "@/studio-ext/stores/use-engine-profiles-store";
 import { useProjectAssetsStore } from "@/studio-ext/stores/use-project-assets-store";
-import { useStudioStore } from "@/studio-ext/stores/use-studio-store";
+import { useComputeStatus, useStudioStore } from "@/studio-ext/stores/use-studio-store";
 import { useVideoCardsStore } from "@/studio-ext/stores/use-video-cards-store";
-import type { JobProgress, VideoCard } from "@/studio-ext/types";
+import type { JobProgress, ProfileSchema, VideoCard } from "@/studio-ext/types";
 
 type GeneratedImage = {
     id: string;
@@ -44,8 +44,8 @@ type GeneratedImage = {
 };
 
 type VideoHandoffTarget =
-    | { mode: "new"; profileId: "cloud_u32_768p" | "tela_fl2va_w4a8_768p" }
-    | { mode: "existing"; cardId: string; slot: "first_frame" | "last_frame" };
+    | { mode: "new"; schema: ProfileSchema }
+    | { mode: "existing"; schema: ProfileSchema; cardId: string; slot: "first_frame" | "last_frame" };
 
 type GenerationResult = {
     id: string;
@@ -346,18 +346,12 @@ export default function ImagePage() {
         setHandoffImageId(image.id);
         try {
             const relPath = await ensureImageUploadedToProject(image);
-            const allProfiles = useEngineProfilesStore.getState().profiles;
-            const fl2vaSchema =
-                allProfiles.find((p) => p.id === "tela_fl2va_w4a8_768p") ||
-                allProfiles.find((p) => p.id === "fl2va_8step") ||
-                allProfiles.find((p) => p.kind === "video");
-            const targetProfileId = fl2vaSchema?.id || "tela_fl2va_w4a8_768p";
+            const { schema } = target;
 
             if (target.mode === "new") {
-                const schema = allProfiles.find(p => p.id === target.profileId) ?? allProfiles.find(p => p.kind === "video");
                 const created = await createCard(activeProjectId, {
                     title: prompt.trim().slice(0, 18) || "首帧视频卡",
-                    profileId: target.profileId,
+                    profileId: schema.id,
                     promptPrimary: "",
                     promptZhNote: prompt.trim(),
                     slots: { first_frame: relPath },
@@ -374,9 +368,9 @@ export default function ImagePage() {
                 message.warning("目标视频卡已不存在");
                 return;
             }
-            const nextProfileId = resolveVideoHandoffProfileId(existing.profileId, target.slot, allProfiles, targetProfileId);
             await updateCard(activeProjectId, existing.id, {
-                profileId: nextProfileId,
+                profileId: schema.id,
+                ...(existing.profileId !== schema.id && { params: reconcileParamsForSchema(existing.params, schema) }),
                 slots: { ...(existing.slots || {}), [target.slot]: relPath },
             });
             setSelectedCardId(existing.id);
@@ -756,16 +750,20 @@ function ResultImageCard({
     const { t } = useTranslation();
     useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
     const recentCards = [...cards].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 5);
+    const profiles = useEngineProfilesStore(s => s.profiles);
+    const { u32, tela, forCard } = videoHandoffProfiles(profiles, useComputeStatus());
     const videoMenuItems: MenuProps["items"] = [
         {
-            key: "cloud_u32_768p",
-            label: "新建首帧+多参视频卡 (U32 768P · Hybrid)",
-            onClick: () => onSendToVideo({ mode: "new", profileId: "cloud_u32_768p" }),
+            key: "new-u32",
+            label: `新建首帧+多参视频卡（${u32?.label || "U32 暂不可用"}）`,
+            disabled: !u32,
+            onClick: () => u32 && onSendToVideo({ mode: "new", schema: u32 }),
         },
         {
-            key: "tela_fl2va_w4a8_768p",
-            label: "新建极速首尾帧视频卡 (Tela FL2VA 768P · 8步)",
-            onClick: () => onSendToVideo({ mode: "new", profileId: "tela_fl2va_w4a8_768p" }),
+            key: "new-tela",
+            label: `新建极速首尾帧视频卡（${tela?.label || "Tela FL2VA 暂不可用"}）`,
+            disabled: !tela,
+            onClick: () => tela && onSendToVideo({ mode: "new", schema: tela }),
         },
         ...(recentCards.length
             ? [
@@ -773,18 +771,15 @@ function ResultImageCard({
                   ...recentCards.map((card) => ({
                       key: `card-${card.id}`,
                       label: `填入「${card.shotId ? `${card.shotId} · ` : ""}${card.title}」`,
-                      children: [
-                          {
-                              key: `ff-${card.id}`,
-                              label: "设为首帧",
-                              onClick: () => onSendToVideo({ mode: "existing", cardId: card.id, slot: "first_frame" }),
-                          },
-                          {
-                              key: `lf-${card.id}`,
-                              label: "设为尾帧",
-                              onClick: () => onSendToVideo({ mode: "existing", cardId: card.id, slot: "last_frame" }),
-                          },
-                      ],
+                      children: (["first_frame", "last_frame"] as const).map(slot => {
+                          const schema = forCard(card.profileId, slot);
+                          return {
+                              key: `${slot}-${card.id}`,
+                              label: slot === "first_frame" ? "设为首帧" : "设为尾帧",
+                              disabled: !schema,
+                              onClick: () => schema && onSendToVideo({ mode: "existing", schema, cardId: card.id, slot }),
+                          };
+                      }),
                   })),
               ]
             : []),

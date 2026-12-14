@@ -41,7 +41,7 @@ import { deleteStoredMedia, resolveMediaUrl } from "@/services/file-storage";
 import { resolveImageUrl, ensureImagePreview, getImagePreviewRevision, previewUrlFor, subscribeImagePreviews, uploadImage } from "@/services/image-storage";
 import { createVideoGenerationTask, pollVideoGenerationTask, storeGeneratedVideo, type VideoGenerationTask } from "@/services/api/video";
 import { VideoCardWorkbenchPanel } from "@/studio-ext/components/video-card/video-card-workbench-panel";
-import { defaultParamsForSchema, FALLBACK_VIDEO_PROFILE_ID, pickDefaultVideoProfile, naturalCompareShotId } from "@/studio-ext/schema-helpers";
+import { defaultParamsForSchema, pickDefaultVideoProfile, naturalCompareShotId } from "@/studio-ext/schema-helpers";
 import { useEngineProfilesStore } from "@/studio-ext/stores/use-engine-profiles-store";
 import { useProjectAssetsStore } from "@/studio-ext/stores/use-project-assets-store";
 import { selectActiveProject, useStudioStore } from "@/studio-ext/stores/use-studio-store";
@@ -204,10 +204,10 @@ function StudioVideoWorkbench({ projectId }: { projectId: string }) {
     const handleCreateCard = async (initialPrompt = "", autoDispatch = false) => {
         setCreating(true);
         try {
-            const defaultSchema = pickDefaultVideoProfile(profiles);
+            const defaultSchema = pickDefaultVideoProfile(profiles, useStudioStore.getState());
             const created = await createCard(projectId, {
                 title: initialPrompt.trim().slice(0, 18) || `视频卡 ${cards.length + 1}`,
-                profileId: defaultSchema?.id || FALLBACK_VIDEO_PROFILE_ID,
+                profileId: defaultSchema?.id,
                 promptPrimary: initialPrompt.trim(),
                 promptZhNote: "",
                 slots: {},

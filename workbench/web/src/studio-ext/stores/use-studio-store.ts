@@ -1,11 +1,12 @@
 import { create } from "zustand";
+import { useShallow } from "zustand/react/shallow";
 
 import { getTabActiveProjectId, setTabActiveProjectId } from "../collab-identity";
 import { studioApi } from "../api";
-import type { PresencePeer, StudioEdition, ComputeTargetInfo, BridgeHealth, CloudPowerStatus, StudioProjectSummary, SystemUpdateStatus } from "../types";
+import type { PresencePeer, StudioEdition, ComputeStatus, ComputeTargetInfo, ComputeTargetsResponse, BridgeHealth, CloudPowerStatus, StudioProjectSummary, SystemUpdateStatus } from "../types";
 import { useEngineProfilesStore } from "./use-engine-profiles-store";
 
-type StudioStore = {
+type StudioStore = ComputeStatus & {
     edition: StudioEdition;
     computeTargets: ComputeTargetInfo[];
     busyCloudSlots: Record<string, "waking" | "sleeping">;
@@ -46,6 +47,34 @@ type StudioStore = {
     createProject: (input: { projectId: string; title: string; summary?: string; aspect?: string }) => Promise<StudioProjectSummary>;
 };
 
+const emptyCompute = { features: undefined, localHardware: undefined, localTela: undefined, computeTargets: [] };
+
+function computeState(data: BridgeHealth | ComputeTargetsResponse, previous: StudioStore) {
+    const targets = "targets" in data ? data.targets : data.computeTargets;
+    if ("engineHealthy" in data && !data.engineHealthy) return emptyCompute;
+    return {
+        features: data.features ?? previous.features,
+        localHardware: data.localHardware === undefined ? previous.localHardware : data.localHardware,
+        localTela: data.localTela === undefined ? previous.localTela : data.localTela,
+        computeTargets: targets ?? previous.computeTargets,
+    };
+}
+
+type ComputeSnapshot = ComputeStatus & Pick<StudioStore, "computeTargets">;
+
+function availabilityChanged(before: ComputeSnapshot, after: ComputeSnapshot) {
+    const localOnline = (snapshot: ComputeSnapshot, id: string) =>
+        snapshot.computeTargets.some(t => t.id === id && (t.reachable || t.online));
+    return before.features?.localGpu !== after.features?.localGpu
+        || before.features?.cloudConfigured !== after.features?.cloudConfigured
+        || before.localHardware?.tier !== after.localHardware?.tier
+        || before.localHardware?.localRunnable !== after.localHardware?.localRunnable
+        || before.localHardware?.maxResolution !== after.localHardware?.maxResolution
+        || before.localTela?.binaryReady !== after.localTela?.binaryReady
+        || before.localTela?.modelsReady !== after.localTela?.modelsReady
+        || ["local:video", "local:image"].some(id => localOnline(before, id) !== localOnline(after, id));
+}
+
 function cloudIsOnline(health: BridgeHealth) {
     const power = health.cloudPower;
     const poweredOn = (slot: CloudPowerStatus) => slot.phase === "ready" || slot.comfyReady || slot.instanceStatus === "running";
@@ -68,11 +97,14 @@ let initialUpdateChecked = false;
 
 export const useStudioStore = create<StudioStore>((set, get) => ({
     edition: "friend",
-    computeTargets: [],
+    ...emptyCompute,
     busyCloudSlots: {},
     refreshTargets: async (probe) => {
         const data = await studioApi.getComputeTargets({ probe });
-        set({ edition: data.edition, computeTargets: data.targets });
+        const compute = computeState(data, get());
+        const changed = availabilityChanged(get(), compute);
+        set({ edition: data.edition, ...compute });
+        if (changed || probe) void useEngineProfilesStore.getState().fetchProfiles(false);
     },
     initialized: false,
     loading: false,
@@ -145,11 +177,13 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
                 selectionInitialized = true;
                 setTabActiveProjectId(activeProjectId);
             }
+            const compute = computeState(health, get());
+            const changed = availabilityChanged(get(), compute);
             set({
                 initialized: true,
                 loading: false,
                 edition: health.edition ?? "friend",
-                computeTargets: health.computeTargets ?? get().computeTargets,
+                ...compute,
                 bridgeOnline: Boolean(health.ok),
                 engineHealthy: Boolean(health.engineHealthy),
                 engineUrl: health.engineUrl || "地址待获取",
@@ -172,7 +206,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
                 if (
                     !profileState.loading &&
                     (
-                        (health.engineHealthy && (!prevEngineHealthy || !profileState.engineHealthy)) ||
+                        (health.engineHealthy && (changed || !prevEngineHealthy || !profileState.engineHealthy)) ||
                         codexAvailable !== profileState.codexImageAvailable ||
                         profileState.profiles.length === 0
                     )
@@ -188,7 +222,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
                 initialized: true,
                 loading: false,
                 bridgeOnline: false,
-                computeTargets: [],
+                ...emptyCompute,
                 engineHealthy: false,
                 codexImageAvailable: false,
                 remoteComfy: null,
@@ -203,9 +237,11 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
         set({ probingRemote: true });
         try {
             const health = await studioApi.getHealth({ probeRemote: true });
+            const compute = computeState(health, get());
+            const changed = availabilityChanged(get(), compute);
             set({
                 edition: health.edition ?? "friend",
-                computeTargets: health.computeTargets ?? get().computeTargets,
+                ...compute,
                 bridgeOnline: Boolean(health.ok),
                 engineHealthy: Boolean(health.engineHealthy),
                 engineUrl: health.engineUrl || get().engineUrl,
@@ -214,6 +250,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
                 cloudPower: health.cloudPower ?? null,
                 ...(cloudIsOnline(health) ? { cloudActionError: null } : {}),
             });
+            if (changed && health.engineHealthy) void useEngineProfilesStore.getState().fetchProfiles(false);
         } catch {
             // Keep existing status if probe fails
         } finally {
@@ -419,6 +456,12 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
         return res.project;
     },
 }));
+
+export function useComputeStatus() {
+    return useStudioStore(useShallow(({ features, localHardware, localTela, computeTargets }) => ({
+        features, localHardware, localTela, computeTargets,
+    })));
+}
 
 export function selectActiveProject(state: Pick<StudioStore, "projects" | "activeProjectId">): StudioProjectSummary | null {
     if (!state.activeProjectId) return null;

@@ -16,6 +16,8 @@ import type {
     BridgeHealth,
     CanvasDocument,
     CloudPowerStatus,
+    ComputeStatus,
+    ComputeTargetInfo,
     ProfileSchema,
     ProjectAsset,
     ShotBoardItem,
@@ -31,6 +33,7 @@ const fakeTarget = {
 
 type FakeEngineState = {
     requests: Array<{ method: string; path: string; body?: unknown }>;
+    compute?: ComputeStatus & { targets?: ComputeTargetInfo[] };
     profiles: ProfileSchema[];
     batches: Map<string, { batch_id: string; status: string; spec: Record<string, unknown> }>;
     jobs: Map<string, Record<string, unknown>>;
@@ -151,7 +154,7 @@ async function startFakeEngine(externalOutputDir: string) {
         };
 
         if (method === "GET" && pathname === "/api/health") {
-            send(200, { ok: true, engine: "fake-h3-engine", edition: "pro", targets: [fakeTarget], autodl: state.cloudPower });
+            send(200, { ok: true, engine: "fake-h3-engine", edition: "pro", targets: [fakeTarget], autodl: state.cloudPower, ...state.compute });
             return;
         }
         if (pathname === "/api/targets" || pathname.startsWith("/api/workflows")) {
@@ -1258,6 +1261,92 @@ describe("Studio Bridge Vertical Slice (Issues 01–07)", () => {
             profiles.splice(0, profiles.length, ...original);
         }
     });
+
+    test("forwards availability on profile reads and reloads, and defaults to a runnable video workflow", async t => {
+        const state = fakeEngine.state;
+        const original = state.profiles;
+        const reload = state.supportsReloadEndpoint;
+        t.after(() => {
+            state.profiles = original;
+            state.supportsReloadEndpoint = reload;
+        });
+        const turbo: ProfileSchema = {
+            ...original[0], id: "tela_w4a8_pika_480p", backend: "tela",
+            localSupported: true, localReady: true, localOffloadLevel: "moderate",
+            localModelsMissing: false, localReason: "", cloudReady: true, runnable: true,
+        };
+        const cloud: ProfileSchema = {
+            ...original[0], id: "cloud_u32_768p", backend: "cloud", localReady: false, cloudReady: true, runnable: true,
+        };
+        const weak: ProfileSchema = {
+            ...turbo, localSupported: false, localReady: false, localReason: "本机显存不足",
+            localOffloadLevel: "unsupported", cloudReady: false, runnable: false,
+        };
+        state.profiles = [weak, cloud];
+        state.supportsReloadEndpoint = true;
+        for (const path of ["/api/engine/profiles", "/api/engine/profiles/reload"]) {
+            const reply = await apiJson<{ profiles: ProfileSchema[] }>(bridgeUrl, path, { method: path.endsWith("reload") ? "POST" : "GET" });
+            assert.deepEqual(reply.data.profiles.find(p => p.id === weak.id), weak);
+        }
+        async function create(profiles: ProfileSchema[]) {
+            state.profiles = profiles;
+            const result = await apiJson<{ card: VideoCard }>(bridgeUrl, "/api/projects/seed-proj/cards", { method: "POST", body: "{}" });
+            assert.equal(result.status, 201);
+            return result.data.card.profileId;
+        }
+        assert.equal(await create([cloud, turbo]), turbo.id);
+        assert.equal(await create([cloud, { ...turbo, cloudReady: false }]), turbo.id);
+        assert.equal(await create([weak, cloud]), cloud.id);
+        assert.equal(await create([{ ...turbo, localReady: false, localModelsMissing: true }, cloud]), cloud.id);
+        const other = { ...turbo, id: "tela_fl2va_w4a8_480p", cloudReady: false };
+        assert.equal(await create([original[1], weak, { ...cloud, runnable: false }, other]), other.id);
+    });
+});
+
+test("friend health forwards hardware and missing model reports without probing unconfigured cloud services", async t => {
+    const studioRoot = await fs.mkdtemp(path.join(os.tmpdir(), "studio-local-gpu-"));
+    t.after(() => fs.rm(studioRoot, { recursive: true, force: true }));
+    const engine = await startFakeEngine(studioRoot);
+    t.after(() => engine.close());
+    const compute: NonNullable<FakeEngineState["compute"]> = {
+        features: { localGpu: true, cloudConfigured: false },
+        localHardware: {
+            probed: true, platform: "win32", gpuVendor: "NVIDIA", gpuName: "Test GPU", vramTotalMb: 4096, vramFreeMb: null,
+            computeCap: null, ramTotalGb: 32, ramAvailGb: null, tier: "unsupported", localRunnable: false,
+            offloadLevel: "unsupported", recommendedVramBudget: "auto", maxResolution: "none", supportedResolutions: [],
+            summary: "4 GB", reason: "显存不足",
+        },
+        localTela: {
+            binaryReady: true, binaryPath: "tela", modelsDir: "models", modelsReady: false,
+            missingModels: ["missing.safetensors"], presentModels: [],
+        },
+        targets: [{
+            ...fakeTarget, id: "local:tela", label: "本机 Tela", kind: "local", mediaScope: "video", configured: false,
+            available: false, reachable: false, supported: false, disabledReason: "显存不足", offloadLevel: "unsupported",
+            binaryReady: true, modelsReady: false, missingModels: ["missing.safetensors"],
+        }],
+    };
+    engine.state.compute = compute;
+    const bridge = createBridgeServer({
+        studioRoot, port: 0, host: "127.0.0.1", engineUrl: engine.url,
+        codexEnv: { STUDIO_EDITION: "friend", REMOTE_COMFY_PRIMARY_URL: engine.url },
+    });
+    const { url } = await bridge.start();
+    t.after(() => bridge.stop());
+    const { data } = await apiJson<BridgeHealth>(url, "/api/health?probeRemote=1");
+    assert.equal(data.engineHealthy, true);
+    assert.equal(data.edition, "friend");
+    assert.deepEqual(data.features, compute.features);
+    assert.deepEqual(data.localHardware, compute.localHardware);
+    assert.deepEqual(data.localTela, compute.localTela);
+    assert.deepEqual(data.computeTargets, compute.targets);
+    assert.deepEqual(engine.state.requests.map(r => r.path), ["/api/health"]);
+    engine.state.compute = { features: compute.features, localHardware: { localRunnable: false }, localTela: null };
+    const partial = await apiJson<BridgeHealth>(url, "/api/health?probeRemote=1");
+    assert.equal(partial.data.engineHealthy, true);
+    assert.equal(partial.data.localHardware?.localRunnable, false);
+    assert.equal(partial.data.features?.cloudConfigured, false);
+    assert.deepEqual(engine.state.requests.map(r => r.path), ["/api/health", "/api/health"]);
 });
 
 describe("Codex Built-in Image Provider", () => {

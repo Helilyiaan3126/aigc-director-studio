@@ -3,7 +3,7 @@ import { Button, Drawer, Input, InputNumber, Select, Switch, Tabs, Tag } from "a
 import CodeMirror from "@uiw/react-codemirror";
 import { json } from "@codemirror/lang-json";
 import { studioApi } from "../api";
-import { useStudioStore } from "../stores/use-studio-store";
+import { useComputeStatus } from "../stores/use-studio-store";
 import type { WorkflowDetailResponse, WorkflowPreflightResult } from "../types";
 import { targetOptions } from "../workflows-helpers";
 
@@ -61,14 +61,17 @@ export function WorkflowEditor({ detail, close, saved }: { detail: WorkflowDetai
     const [params, setParams] = useState(JSON.stringify(form.params ?? [], null, 2));
     const [presets, setPresets] = useState<Array<[string, string]>>(() => normalizePresetEntries(detail.manifest.presets));
     const isTela = detail.manifest.backend === "tela" || detail.workflow.default_target === "local:tela";
-    const targets = useStudioStore(s => s.computeTargets);
-    const options = targetOptions(detail.workflow.kind, targets, isTela ? "tela" : "remote_http");
+    const compute = useComputeStatus();
+    const options = targetOptions(detail.workflow.kind, compute.computeTargets, isTela ? "tela" : "remote_http", {
+        ...compute, schema: detail.workflow,
+    });
     const preferredTarget = isTela
         ? (detail.workflow.default_target?.startsWith("local:") ? "local:tela" : "cloud:primary")
         : (detail.workflow.kind === "image" ? "local:image" : "local:video");
     const [probeTarget, setTarget] = useState<string>(preferredTarget);
-    const target = options.some(o => o.value === probeTarget) ? probeTarget
-        : options.find(o => o.value.startsWith("cloud:") && o.value !== "cloud:auto")?.value ?? "cloud:auto";
+    const probeOptions = options.filter(o => o.value !== "auto");
+    const target = probeOptions.some(o => o.value === probeTarget && !o.disabled) ? probeTarget
+        : probeOptions.find(o => !o.disabled)?.value ?? "";
     const [result, setResult] = useState<WorkflowPreflightResult>();
     const [error, setError] = useState("");
     const [busy, setBusy] = useState(false);
@@ -221,8 +224,9 @@ export function WorkflowEditor({ detail, close, saved }: { detail: WorkflowDetai
                             <div className="space-y-3">
                                 <div className="flex gap-2">
                                     <Select
-                                        value={target}
-                                        options={options.filter(o => o.value !== "auto")}
+                                        value={target || undefined}
+                                        placeholder="暂无可用显卡"
+                                        options={probeOptions}
                                         onChange={(v) => {
                                             setTarget(v);
                                             setResult(undefined);
@@ -230,7 +234,7 @@ export function WorkflowEditor({ detail, close, saved }: { detail: WorkflowDetai
                                     />
                                     <Button
                                         loading={busy}
-                                        disabled={!!syntax}
+                                        disabled={!!syntax || !target}
                                         onClick={() =>
                                             run(async () => {
                                                 if (syntax) throw new Error(syntax);

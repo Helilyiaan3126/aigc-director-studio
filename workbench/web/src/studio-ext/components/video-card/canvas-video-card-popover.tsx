@@ -16,7 +16,7 @@ import { createPortal } from "react-dom";
 import { VideoCardPromptPane } from "./video-card-prompt-pane";
 import { useCanvasInspectorHeaderSlots, type CanvasInspectorMode } from "@/components/canvas/canvas-inspector-drawer";
 import { canvasThemes } from "@/lib/canvas-theme";
-import { defaultParamsForSchema, FALLBACK_VIDEO_PROFILE_ID, pickDefaultVideoProfile, reconcileParamsForSchema, reconcileSlotsForSchema, getEngineVideoProfiles, snapH3Frames } from "@/studio-ext/schema-helpers";
+import { defaultParamsForSchema, pickDefaultVideoProfile, reconcileParamsForSchema, reconcileSlotsForSchema, getEngineVideoProfiles, snapH3Frames } from "@/studio-ext/schema-helpers";
 import { useEngineProfilesStore } from "@/studio-ext/stores/use-engine-profiles-store";
 import { useStudioStore } from "@/studio-ext/stores/use-studio-store";
 import { useVideoCardsStore } from "@/studio-ext/stores/use-video-cards-store";
@@ -162,10 +162,10 @@ export function CanvasVideoCardPopover({
         if (!projectId) return;
         setCreating(true);
         try {
-            const defaultSchema = pickDefaultVideoProfile(profiles);
+            const defaultSchema = pickDefaultVideoProfile(profiles, useStudioStore.getState());
             const created = await createCard(projectId, {
                 title: initialPrompt.slice(0, 16) || "画布视频卡",
-                profileId: defaultSchema?.id || FALLBACK_VIDEO_PROFILE_ID,
+                profileId: defaultSchema?.id,
                 promptPrimary: initialPrompt,
                 promptZhNote: "",
                 slots: {},

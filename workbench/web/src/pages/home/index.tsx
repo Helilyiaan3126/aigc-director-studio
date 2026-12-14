@@ -15,12 +15,12 @@ import {
 import { useTranslation } from "react-i18next";
 import { Link, useNavigate } from "react-router-dom";
 
-import { labels, targetStatus } from "@/studio-ext/workflows-helpers";
+import { labels, localGpuOverview, targetStatus } from "@/studio-ext/workflows-helpers";
 import { secondaryNavigationTools } from "@/constant/navigation-tools";
 import { cn } from "@/lib/utils";
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { useAnnotationsStore } from "@/studio-ext/stores/use-annotations-store";
-import { selectActiveProject, useStudioStore } from "@/studio-ext/stores/use-studio-store";
+import { selectActiveProject, useComputeStatus, useStudioStore } from "@/studio-ext/stores/use-studio-store";
 import type { AnnotationStatus, WorkbenchAnnotation } from "@/studio-ext/types";
 
 function formatShortTime(value: string | undefined, locale: string): string {
@@ -57,6 +57,7 @@ export default function IndexPage() {
     const engineHealthy = useStudioStore((s) => s.engineHealthy);
     const codexImageAvailable = useStudioStore((s) => s.codexImageAvailable);
     const remoteComfy = useStudioStore((s) => s.remoteComfy);
+    const cloudConfigured = useStudioStore((s) => s.features?.cloudConfigured);
     const probingRemote = useStudioStore((s) => s.probingRemote);
     const probeRemote = useStudioStore((s) => s.probeRemote);
     const cloudPower = useStudioStore((s) => s.cloudPower);
@@ -76,7 +77,7 @@ export default function IndexPage() {
     const autoProbedRef = useRef(false);
 
     useEffect(() => {
-        if (!initialized || !bridgeOnline || autoProbedRef.current) return;
+        if (!initialized || !bridgeOnline || cloudConfigured === false || autoProbedRef.current) return;
         const primary = remoteComfy?.primary;
         const backup = remoteComfy?.backup;
         const anyConfigured = Boolean(primary?.configured || backup?.configured);
@@ -85,7 +86,7 @@ export default function IndexPage() {
             autoProbedRef.current = true;
             void probeRemote();
         }
-    }, [bridgeOnline, initialized, probeRemote, remoteComfy]);
+    }, [bridgeOnline, cloudConfigured, initialized, probeRemote, remoteComfy]);
 
     const canvasesHydrated = useCanvasStore((s) => s.hydrated);
     const canvasStudioProjectId = useCanvasStore((s) => s.studioProjectId);
@@ -560,9 +561,16 @@ function StudioStatusOverviewCard({
     onCheckUpdate: () => void;
     onStartUpdate: () => void;
 }) {
+    const pro = useStudioStore(s => s.edition === "pro");
+    const compute = useComputeStatus();
+    const { features, localHardware, computeTargets: targets } = compute;
+    const showLocal = features?.localGpu !== false || Boolean(localHardware) || pro;
+    const gpu = localGpuOverview(compute, isZh);
+    const localImage = targets.find(t => t.id === "local:image");
+    const localImageReady = Boolean(localImage?.reachable || localImage?.online);
     const primary = remoteComfy?.primary;
     const backup = remoteComfy?.backup;
-    const anyConfigured = Boolean(primary?.configured || backup?.configured);
+    const anyConfigured = features?.cloudConfigured ?? Boolean(primary?.configured || backup?.configured);
     const anyOnline = Boolean(primary?.reachable === true || backup?.reachable === true);
     const anyOffline = Boolean(
         anyConfigured && !anyOnline && (primary?.reachable === false || backup?.reachable === false),
@@ -588,22 +596,26 @@ function StudioStatusOverviewCard({
             : "";
     const localDesc = !bridgeOnline
         ? (isZh ? "请先启动本地工作台服务" : "Start local studio services first")
-        : `${isZh ? "仅负责画布与任务调度，不占本地显存" : "Canvas & queue only; zero local VRAM"}${upToDateSuffix}`;
+        : `${isZh ? "管理画布、素材和生成任务" : "Manages canvases, assets and jobs"}${upToDateSuffix}`;
 
     const imageDot = !bridgeOnline
         ? "bg-stone-400 dark:bg-stone-500"
-        : codexImageAvailable
+        : codexImageAvailable || localImageReady
           ? "bg-emerald-500"
-          : "bg-sky-500";
+          : features?.cloudConfigured === false ? "bg-stone-400" : "bg-sky-500";
     const imageTitle = !bridgeOnline
         ? (isZh ? "待连接" : "Waiting")
         : codexImageAvailable
           ? (isZh ? "Codex 本机直出" : "Codex local image")
+          : localImageReady ? (isZh ? "本机 H3 生图" : "Local H3 Image")
+          : features?.cloudConfigured === false ? (isZh ? "待配置" : "Setup required")
           : (isZh ? "云端 H3 备用" : "Cloud H3 fallback");
     const imageDesc = !bridgeOnline
         ? (isZh ? "连接本地工作台后自动检测" : "Detected once Bridge connects")
         : codexImageAvailable
           ? (isZh ? "生图免占云端显卡，适合先定角色与首尾帧" : "Free of cloud GPU; great for character & frame prep")
+          : localImageReady ? (isZh ? "本机 8189 已连接" : "Local 8189 is online")
+          : features?.cloudConfigured === false ? (isZh ? "请登录 Codex 或启动本机生图服务" : "Sign in to Codex or start the local image service")
           : (isZh ? "未检测到本机 Codex，生图自动走云端 H3" : "No local Codex found; uses cloud H3 Image");
 
     const formatSlot = (label: string, slot: typeof primary) => {
@@ -623,8 +635,6 @@ function StudioStatusOverviewCard({
         .filter(Boolean)
         .join(" · ");
 
-    const pro = useStudioStore(s => s.edition === "pro");
-    const targets = useStudioStore(s => s.computeTargets);
     const busySlots = useStudioStore(s => s.busyCloudSlots);
     const slots = cloudPower?.slots ?? (cloudPower?.configured ? [{ ...cloudPower, slot: cloudPower.activeSlot ?? "primary" }] : []);
     const refreshPool = async () => {
@@ -634,7 +644,8 @@ function StudioStatusOverviewCard({
             useStudioStore.setState({ cloudActionError: String(error) });
         }
     };
-    const hasAutoPower = Boolean(cloudPower?.configured);
+    const hasAutoPower = features?.cloudConfigured !== false && Boolean(cloudPower?.configured);
+    const showSlots = hasAutoPower && (pro || slots.length > 1) && slots.length > 0;
     const isCloudWaking = Boolean(
         hasAutoPower && (wakingCloud || cloudPower?.phase === "waking" || cloudPower?.phase === "waiting_comfy"),
     );
@@ -696,14 +707,14 @@ function StudioStatusOverviewCard({
                 ? "bg-amber-500"
                 : "bg-stone-400 dark:bg-stone-500";
         remoteTitle = !anyConfigured
-            ? (isZh ? "尚未配置" : "Not configured")
+            ? (isZh ? "未配置（无 Token 不扣费）" : "Not configured (no GPU charges)")
             : anyOnline
               ? (isZh ? "已连通" : "Reachable")
               : anyOffline
                 ? (isZh ? "当前未连通" : "Unreachable")
                 : (isZh ? "已配置（待测）" : "Configured");
         remoteDesc = !anyConfigured
-            ? (isZh ? "写入自动开机密钥或云端网址后即可出视频" : "Set AutoDL auto-wake or remote URL in .env.local")
+            ? (isZh ? "未配置云端 Token 时仅使用本机算力，不会消耗任何云端资费；填入 Token 或网址即可同时调用云端" : "Local compute only, with no cloud GPU charges. Add a token or URL to use cloud compute too.")
             : anyOffline
               ? `${slotText}${isZh ? "（若云端尚未开机属正常）" : " (normal if instance is stopped)"}`
               : slotText;
@@ -765,39 +776,36 @@ function StudioStatusOverviewCard({
                 <p className="mt-1 text-xs leading-5 text-stone-500 dark:text-stone-400">{imageDesc}</p>
             </div>
 
-            {pro || (cloudPower?.slots?.length ?? 0) > 1 ? (
-                <div className="space-y-2.5 px-4 py-3.5 sm:px-5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                            <span className="text-xs font-medium text-stone-500 dark:text-stone-400">
-                                {isZh ? "算力池与显卡状态" : "Compute GPU pool"}
-                            </span>
-                            {cloudPower?.concurrencyMode ? (
-                                <span className="rounded bg-stone-100 px-1.5 py-0.5 text-[11px] font-medium text-stone-600 dark:bg-stone-800 dark:text-stone-300">
-                                    {cloudPower.concurrencyMode === "parallel" ? "双路并发已开" : "主备容灾"}
-                                </span>
-                            ) : null}
-                        </div>
-                        <div className="flex items-center gap-2">
-                            {pro ? (
-                                <Button size="small" type="text" onClick={refreshPool}>
-                                    检测显卡
+            <div className="min-w-0 space-y-3 divide-y divide-stone-200/70 px-4 py-3.5 sm:px-5 dark:divide-stone-800">
+                {showLocal ? (
+                    <div className="space-y-1 pb-3">
+                        <div className="flex flex-wrap items-center justify-between gap-1 text-xs font-medium text-stone-500 dark:text-stone-400">
+                            <span>{isZh ? "本机显卡（Tela / 本地算力）" : "Local GPU (Tela)"}</span>
+                            <div className="flex items-center gap-2">
+                                {pro ? (
+                                    <Link to="/workflows" className="text-sky-700 hover:underline dark:text-sky-400">
+                                        {isZh ? "工作流管理 ↗" : "Workflows ↗"}
+                                    </Link>
+                                ) : null}
+                                <Button size="small" type="text" onClick={refreshPool} disabled={!engineHealthy}>
+                                    {isZh ? "检测显卡" : "Check GPU"}
                                 </Button>
-                            ) : null}
-                            {pro ? (
-                                <Link
-                                    to="/workflows"
-                                    className="text-xs font-medium text-sky-700 hover:underline dark:text-sky-400"
-                                >
-                                    工作流管理 ↗
-                                </Link>
-                            ) : null}
+                            </div>
                         </div>
-                    </div>
-                    {pro ? (
+                        <div className="flex items-center gap-2 text-sm font-semibold text-stone-950 dark:text-stone-50">
+                            <span className={cn("inline-block size-2 shrink-0 rounded-full", gpu.dot)} />
+                            {gpu.title}
+                        </div>
+                        {gpu.description ? (
+                            <p className="text-xs leading-5 text-stone-500 dark:text-stone-400">
+                                {gpu.description}
+                                {gpu.setup ? <code className="ml-1 select-all break-words">{gpu.setup}</code> : null}
+                            </p>
+                        ) : null}
                         <div className="space-y-1 text-xs">
                             {(["local:video", "local:image"] as const).map((id) => {
                                 const info = targets.find((t) => t.id === id);
+                                if (!pro && !info?.configured && !info?.online && !info?.reachable && !info?.busy) return null;
                                 const st = targetStatus(info);
                                 const dot = st === "在线" ? "bg-emerald-500" : st === "忙碌" ? "bg-amber-500" : "bg-stone-400";
                                 return (
@@ -814,9 +822,62 @@ function StudioStatusOverviewCard({
                                 );
                             })}
                         </div>
-                    ) : null}
-                    {slots.length ? (
-                        <div className="divide-y divide-stone-200/70 border-t border-stone-200/70 pt-1 dark:divide-stone-800 dark:border-stone-800">
+                    </div>
+                ) : null}
+                <div>
+                    <div className="flex flex-wrap items-center justify-between gap-1 text-xs font-medium text-stone-500 dark:text-stone-400">
+                        <span>{isZh ? "云端显卡（按需 Token / 6006）" : "Cloud GPU (Token / 6006)"}</span>
+                        {showSlots && cloudPower?.concurrencyMode ? (
+                            <span className="rounded bg-stone-100 px-1.5 py-0.5 text-[11px] dark:bg-stone-800">
+                                {cloudPower.concurrencyMode === "parallel" ? "双路并发已开" : "主备容灾"}
+                            </span>
+                        ) : null}
+                        {hasAutoPower || anyConfigured ? (
+                            <div className="flex items-center gap-1.5">
+                                {bridgeOnline && hasAutoPower && !showSlots ? (
+                                    isCloudReady ? (
+                                        <Button
+                                            size="small"
+                                            icon={<Power className="size-3" />}
+                                            loading={isCloudStopping}
+                                            onClick={onSleepCloud}
+                                        >
+                                            {isZh ? "关机" : "Sleep"}
+                                        </Button>
+                                    ) : isCloudWaking ? (
+                                        <Button size="small" loading disabled>
+                                            {isZh ? "开机中" : "Waking"}
+                                        </Button>
+                                    ) : (
+                                        <Button
+                                            size="small"
+                                            type="primary"
+                                            icon={<Power className="size-3" />}
+                                            loading={isCloudStopping}
+                                            disabled={isCloudStopping}
+                                            onClick={onWakeCloud}
+                                        >
+                                            {isZh ? "开机" : "Wake"}
+                                        </Button>
+                                    )
+                                ) : null}
+                                <Button
+                                    size="small"
+                                    className="shrink-0"
+                                    icon={<RefreshCw className={cn("size-3", probingRemote && "animate-spin")} />}
+                                    loading={probingRemote}
+                                    disabled={!bridgeOnline}
+                                    onClick={onProbeRemote}
+                                    aria-label={hasAutoPower ? (isZh ? "刷新云端状态" : "Refresh cloud status") : undefined}
+                                    title={hasAutoPower ? (isZh ? "刷新状态" : "Refresh status") : undefined}
+                                >
+                                    {hasAutoPower ? null : (isZh ? "测连通" : "Check")}
+                                </Button>
+                            </div>
+                        ) : null}
+                    </div>
+                    {showSlots ? (
+                        <div className="divide-y divide-stone-200/70 dark:divide-stone-800">
                             {slots.map((slot) => {
                                 const slotReady = slot.phase === "ready" || slot.comfyReady === true;
                                 const slotWaking = slot.phase === "waking" || slot.phase === "waiting_comfy" || busySlots[slot.slot] === "waking";
@@ -874,76 +935,20 @@ function StudioStatusOverviewCard({
                                 );
                             })}
                         </div>
-                    ) : anyConfigured ? (
-                        <div className="flex items-center justify-between gap-2 border-t border-stone-200/70 pt-2 text-xs text-stone-600 dark:border-stone-800 dark:text-stone-400">
-                            <span>云端静态地址：{slotText}</span>
-                            <Button size="small" loading={probingRemote} onClick={onProbeRemote}>
-                                测连通
-                            </Button>
-                        </div>
-                    ) : null}
-                    {cloudActionError ? (
-                        <p role="alert" className="text-xs text-amber-600 dark:text-amber-400">
-                            {cloudActionError}
-                        </p>
-                    ) : null}
-                </div>
-            ) : <div className="flex items-start justify-between gap-3 px-4 py-3.5 sm:px-5">
-                <div className="min-w-0">
-                    <div className="text-xs font-medium text-stone-500 dark:text-stone-400">
-                        {isZh ? "云端显卡（出视频 / 超分）" : "Cloud GPU (Video / Upscale)"}
-                    </div>
-                    <div className="mt-1 flex items-center gap-2 text-sm font-semibold text-stone-950 dark:text-stone-50">
-                        <span className={cn("inline-block size-2 shrink-0 rounded-full", remoteDot)} />
-                        <span>{remoteTitle}</span>
-                    </div>
-                    <p className="mt-1 text-xs leading-5 text-stone-500 dark:text-stone-400">{remoteDesc}</p>
-                    {isCloudReady && cloudActionError ? (
-                        <p className="mt-1 text-xs leading-5 text-amber-600 dark:text-amber-400">{cloudActionError}</p>
+                    ) : (
+                        <>
+                            <div className="mt-1 flex items-center gap-2 text-sm font-semibold text-stone-950 dark:text-stone-50">
+                                <span className={cn("inline-block size-2 shrink-0 rounded-full", remoteDot)} />
+                                <span>{remoteTitle}</span>
+                            </div>
+                            <p className="mt-1 text-xs leading-5 text-stone-500 dark:text-stone-400">{remoteDesc}</p>
+                        </>
+                    )}
+                    {cloudActionError && (showSlots || remoteDesc !== cloudActionError) ? (
+                        <p role="alert" className="mt-1 text-xs leading-5 text-amber-600 dark:text-amber-400">{cloudActionError}</p>
                     ) : null}
                 </div>
-                <div className="flex shrink-0 items-center gap-1.5">
-                    {bridgeOnline && hasAutoPower ? (
-                        isCloudReady ? (
-                            <Button
-                                size="small"
-                                icon={<Power className="size-3" />}
-                                loading={isCloudStopping}
-                                onClick={onSleepCloud}
-                            >
-                                {isZh ? "关机" : "Sleep"}
-                            </Button>
-                        ) : isCloudWaking ? (
-                            <Button size="small" loading disabled>
-                                {isZh ? "开机中" : "Waking"}
-                            </Button>
-                        ) : (
-                            <Button
-                                size="small"
-                                type="primary"
-                                icon={<Power className="size-3" />}
-                                loading={isCloudStopping}
-                                disabled={isCloudStopping}
-                                onClick={onWakeCloud}
-                            >
-                                {isZh ? "开机" : "Wake"}
-                            </Button>
-                        )
-                    ) : null}
-                    <Button
-                        size="small"
-                        className="shrink-0"
-                        icon={<RefreshCw className={cn("size-3", probingRemote && "animate-spin")} />}
-                        loading={probingRemote}
-                        disabled={!bridgeOnline}
-                        onClick={onProbeRemote}
-                        aria-label={hasAutoPower ? (isZh ? "刷新云端状态" : "Refresh cloud status") : undefined}
-                        title={hasAutoPower ? (isZh ? "刷新状态" : "Refresh status") : undefined}
-                    >
-                        {hasAutoPower ? null : (isZh ? "测连通" : "Check")}
-                    </Button>
-                </div>
-            </div>}
+            </div>
         </section>
     );
 }

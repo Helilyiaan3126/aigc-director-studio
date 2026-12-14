@@ -1,3 +1,7 @@
+import type { ComputeStatus, ProfileAvailability, TargetAvailability } from "./compute.ts";
+
+export type { ComputeStatus, LocalHardwareReport, LocalTelaStatus, ProfileAvailability, TargetAvailability } from "./compute.ts";
+
 export type StudioConfig = {
     studio_root: string;
     active_project: string | null;
@@ -278,7 +282,7 @@ export type ProfileHints = {
     promptLanguage?: "zh" | "en" | "any";
 };
 
-export type ProfileSchema = {
+export type ProfileSchema = ProfileAvailability & {
     supports_keyframe_guides?: boolean;
     enabled?: boolean;
     pro_enabled?: boolean;
@@ -406,7 +410,7 @@ export type RemoteEndpointHealth = {
 
 export type StudioEdition = "pro" | "friend";
 
-export type ComputeTargetInfo = {
+export type ComputeTargetInfo = TargetAvailability & {
     id: string;
     label: string;
     kind: "local" | "cloud";
@@ -455,7 +459,7 @@ export type CloudPowerStatus = {
     checkedAt?: string;
 };
 
-export type BridgeHealth = {
+export type BridgeHealth = ComputeStatus & {
     edition: StudioEdition;
     computeTargets?: ComputeTargetInfo[];
     ok: boolean;
