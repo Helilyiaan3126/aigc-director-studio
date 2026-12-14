@@ -9,9 +9,10 @@ import {ensureNode,ensurePython,installCommand} from './lib/bootstrap.mjs';
 import {download,networkPreflight,networkHint,proxyEnv} from './lib/network.mjs';
 import {setupSteps} from './lib/setup-state.mjs';
 import {alive,identity,probePort,portLabel,serviceHealth,stopTracked,waitPortsFree} from './lib/ports.mjs';
-import {diagnosticReport,diagnoseServiceFailure,logTail,redactor} from './lib/diagnose.mjs';
+import {cloudConfigKeys,diagnosticReport,diagnoseServiceFailure,logTail,redactor} from './lib/diagnose.mjs';
+import {probeLocalRuntime,resolveLocalGpuEnabled,setupLocalRuntime,TELA_MODELS} from './lib/local-runtime.mjs';
 import {tokenChanges} from './lib/tokens.mjs';
-import {parseArgs} from 'node:util';
+import {parseArgs,parseEnv} from 'node:util';
 import {repo,local,env,win,rootPath,userRoot,run,python,inspectPython,maskRemoteHost,archive,checkDirWritable,upsertEnvFile,atomicWrite} from './shared.mjs';
 
 const [command,...args]=process.argv.slice(2);
@@ -19,12 +20,12 @@ if(command==='branch') {
   const {runCli}=await import('./branch-launcher.mjs');
   process.exit(await runCli(args));
 }
-const options=Object.fromEntries(['demo-zip','zip','primary','backup','token','autodl-token','autodl-primary','autodl-backup','idle-minutes','concurrency','preferred-slot','edition','local-gpu','local-video','local-image','delay-ms','url','target','studio-root','proxy','lines','autodl-token-env','autodl-token-file','token-env'].map(k=>[k,{type:'string'}]));
-for(const k of ['skip-demo','force-stop','restart','help','all','json','skip-network-check','resume','force','keep-partial','lan','autodl-token-stdin','prompt-token']) options[k]={type:'boolean'};
+const options=Object.fromEntries(['demo-zip','zip','primary','backup','token','autodl-token','autodl-primary','autodl-backup','idle-minutes','concurrency','preferred-slot','edition','local-gpu','local-video','local-image','delay-ms','url','target','studio-root','models-dir','hf-endpoint','proxy','lines','autodl-token-env','autodl-token-file','token-env'].map(k=>[k,{type:'string'}]));
+for(const k of ['skip-demo','skip-local','skip-local-models','skip-models','force-stop','restart','help','all','json','skip-network-check','resume','force','keep-partial','lan','autodl-token-stdin','prompt-token']) options[k]={type:'boolean'};
 let v;
 try {({values:v}=parseArgs({args,options,allowPositionals:command==='check-workflow'}));}
 catch {console.error('参数格式错误，请查看 node scripts/studio.mjs --help');process.exit(1);}
-const usage='studio.mjs branch <list|create|start|stop|shortcut|remove> | doctor | diagnose [--lines N] [--json] | setup [--studio-root PATH] [--resume | --force] [--proxy URL] [--skip-network-check] [--demo-zip PATH | --skip-demo] | start [--lan] [--keep-partial] | stop | status | health | check-workflow [profile|api.json ...] [--target local:video|local:image|cloud:primary|cloud:backup] [--all] [--json] | release-check | update [--force-stop] [--restart] [--delay-ms MS] | download-demo [--zip PATH] | set-remote [--edition pro|friend] [--local-gpu on|off] [--local-video URL] [--local-image URL] [--autodl-token-env VAR | --autodl-token-file PATH | --autodl-token-stdin | --prompt-token] [--token-env VAR] [--autodl-primary UUID] [--autodl-backup UUID] [--concurrency failover|parallel] [--preferred-slot primary|backup] [--idle-minutes N] [--primary URL] [--backup URL] [--token TOKEN]';
+const usage='studio.mjs branch <list|create|start|stop|shortcut|remove> | doctor | diagnose [--lines N] [--json] | setup [--studio-root PATH] [--resume | --force] [--proxy URL] [--skip-network-check] [--demo-zip PATH | --skip-demo] [--skip-local | --skip-local-models] [--models-dir PATH] [--hf-endpoint URL] | setup-local [--models-dir PATH] [--skip-models] [--hf-endpoint URL] [--proxy URL] | start [--lan] [--keep-partial] | stop | status | health | check-workflow [profile|api.json ...] [--target local:video|local:image|cloud:primary|cloud:backup] [--all] [--json] | release-check | update [--force-stop] [--restart] [--delay-ms MS] | download-demo [--zip PATH] | set-remote [--edition pro|friend] [--local-gpu on|off] [--local-video URL] [--local-image URL] [--autodl-token-env VAR | --autodl-token-file PATH | --autodl-token-stdin | --prompt-token] [--token-env VAR] [--autodl-primary UUID] [--autodl-backup UUID] [--concurrency failover|parallel] [--preferred-slot primary|backup] [--idle-minutes N] [--primary URL] [--backup URL] [--token TOKEN]';
 const p=(...a)=>path.join(repo,...a);
 const runtime=p('.studio-runtime.json');
 const updateStatusPath=p('.studio-logs','update-status.json');
@@ -121,29 +122,41 @@ async function probeJson(url,headers={}) {
 function resolveEdition() {
   return (env.STUDIO_EDITION||'friend').trim().toLowerCase()==='pro'?'pro':'friend';
 }
-function resolveLocalGpuEnabled() {
-  const raw=(env.FEATURE_LOCAL_GPU||'').trim().toLowerCase();
-  if(['1','true','yes','on'].includes(raw)) return true;
-  if(['0','false','no','off'].includes(raw)) return false;
-  return resolveEdition()==='pro';
+function showLocalRuntime(){
+  const {hardware,tela}=probeLocalRuntime();
+  const scrub=redactor(env);
+  console.log('[配置] FEATURE_LOCAL_GPU='+resolveLocalGpuEnabled(env));
+  console.log('[检测] 本机 GPU 与内存分级：'+scrub(hardware.tier+' · '+hardware.summary));
+  if(!hardware.localRunnable) console.log('[提示] 本机显卡选项已灰置：'+scrub(hardware.reason||hardware.summary));
+  console.log(tela.binaryReady?'[通过] TELA_BIN：'+scrub(tela.binaryPath):'[提示] TELA_BIN：未就绪');
+  const count=TELA_MODELS.length;
+  const missing=tela.missingModels||[];
+  console.log((tela.modelsReady?'[通过] ':'[提示] ')+'TELA_MODELS（Tela W4A8）：'+
+    (tela.modelsReady?count+'/'+count+' 已就绪':'缺少 '+missing.length+'/'+count+' · '+scrub(missing.join('、'))));
+  if(resolveLocalGpuEnabled(env) && hardware.localRunnable && (!tela.binaryReady || !tela.modelsReady)){
+    console.log('[提示] 运行 node scripts/studio.mjs setup-local 补齐本机 Tela 环境');
+  }
+}
+function showCloudHint(){
+  console.log(env.AUTODL_TOKEN?.trim()?'[提示] 云端显卡配置：已填 Token，请用 set-remote 补充实例 ID':
+    '[提示] 云端显卡配置：未配置（无 Token 不产生云端资费；如需云端可运行 set-remote 写入）');
 }
 function localComfyEndpoints() {
-  const on=resolveLocalGpuEnabled();
-  if(!on) return {video:'',image:''};
-  const video=(env.LOCAL_COMFY_VIDEO_URL||'http://127.0.0.1:8188').trim().replace(/\/$/,'');
-  const image=(env.LOCAL_COMFY_IMAGE_URL||'http://127.0.0.1:8189').trim().replace(/\/$/,'');
-  return {video,image};
+  if(!resolveLocalGpuEnabled(env)) return {video:'',image:''};
+  const url=(value,port)=>/^off$/i.test(value?.trim())?'':(value?.trim()||'http://127.0.0.1:'+port).replace(/\/$/,'');
+  return {video:url(env.LOCAL_COMFY_VIDEO_URL,8188),image:url(env.LOCAL_COMFY_IMAGE_URL,8189)};
 }
 async function status() {
   console.log('STUDIO_ROOT',redactor(env)(rootPath()));
   const edition=resolveEdition();
   console.log('edition', edition==='pro'?'超测服 (pro · 本机+云端全量工作流)':'好友发布版 (friend)');
+  if(command==='status') showLocalRuntime();
   const checks=endpoints.map((url,i)=>[services[i],url,{}]);
   const localComfy=localComfyEndpoints();
   if(localComfy.video) checks.push(['LOCAL_VIDEO', localComfy.video+'/system_stats', {}]);
   if(localComfy.image) checks.push(['LOCAL_IMAGE', localComfy.image+'/system_stats', {}]);
   for(const slot of ['PRIMARY','BACKUP']) {
-    const url=env['REMOTE_COMFY_'+slot+'_URL'];
+    const url=env['REMOTE_COMFY_'+slot+'_URL']?.trim();
     const key=env.REMOTE_COMFY_AUTH_HEADER||'Authorization';
     const token=env.REMOTE_COMFY_TOKEN;
     if(url) checks.push([slot, url.replace(/\/$/,'')+'/history?max_items=1',token?{[key]:key.toLowerCase()==='authorization'?'Bearer '+token:token}:{}]);
@@ -156,7 +169,7 @@ async function status() {
   for(const [label,ok] of results.filter(([label])=>!['PRIMARY','BACKUP'].includes(label))) console.log(label,ok?'在线':'无响应');
   const bridgeHealth=results[1]?.[2];
   if(bridgeHealth && typeof bridgeHealth.codexImageAvailable==='boolean') {
-    console.log('codex_image', bridgeHealth.codexImageAvailable?'可用（默认优先 · 免云端显卡）':'未检测到（回退云端 H3 Image）');
+    console.log('codex_image', bridgeHealth.codexImageAvailable?'可用（默认优先 · 免云端显卡）':'未检测到（云端 H3 Image 需另行配置）');
   }
   const hasAutodlEnv=Boolean((env.AUTODL_TOKEN||'').trim() && ((env.AUTODL_PRIMARY_INSTANCE_UUID||'').trim() || (env.AUTODL_BACKUP_INSTANCE_UUID||'').trim()));
   const cloudPower=bridgeHealth?.cloudPower;
@@ -185,6 +198,7 @@ async function status() {
     console.log('云端显卡状态: '+phaseText+' · '+mode);
   }
   const staticSlots=results.filter(([label])=>['PRIMARY','BACKUP'].includes(label));
+  if(!staticSlots.length && !hasAutodl) showCloudHint();
   console.log('静态 ComfyUI 地址: '+(staticSlots.length?staticSlots.map(([name,ok])=>name+' '+(ok?'在线':'无响应')).join(' / '):'未配置'));
   if(command==='health') {
     const failed=results.some(([label,ok])=>{
@@ -239,6 +253,7 @@ async function studioServiceHealth(port,name) {
 }
 
 async function start(root) {
+  env.FEATURE_LOCAL_GPU=String(resolveLocalGpuEnabled(env));
   const previous=readState();
   if(previous) {
     const active=previous.processes.some(s=>{
@@ -440,24 +455,25 @@ async function doctor() {
   // 7. Codex CLI (optional, never blocking)
   const codexDisabled=['false','0','no','off'].includes((env.CODEX_IMAGE_ENABLED||'').trim().toLowerCase());
   if(codexDisabled) {
-    line('[提示]','Codex 生图','已在 .env.local 关闭（CODEX_IMAGE_ENABLED=false），生图将改走云端 H3 Image');
+    line('[提示]','Codex 生图','已关闭（CODEX_IMAGE_ENABLED=false），云端 H3 Image 需另行配置');
   } else {
     const customCodex=(env.CODEX_BIN||'').trim();
     const hasCodex=(customCodex && fs.existsSync(customCodex)) || probeCmd(win?'where.exe':'which',['codex']).ok;
     if(hasCodex) line('[通过]','Codex 生图','已检测到 Codex CLI，生图默认走本机免云端显卡');
-    else line('[提示]','Codex 生图','未安装（完全可选，不影响使用；生图将自动改走云端 H3 Image）');
+    else line('[提示]','Codex 生图','未安装（可选，云端 H3 Image 需另行配置）');
   }
 
-  // 8. Edition & Local ComfyUI (Pro mode)
+  // 8. Local Tela and optional ComfyUI are available in both editions.
   const edition=resolveEdition();
-  line('[通过]','当前模式',edition==='pro'?'超测服 Pro（本机+云端混跑 · 全量工作流 · 可视化工作流管理）':'好友发布版 Friend（精简云端工作流）');
+  line('[通过]','当前模式',edition==='pro'?'超测服 Pro（本机+云端混跑 · 全量工作流 · 可视化工作流管理）':'好友发布版 Friend（本机显卡默认开启，云端可选）');
+  showLocalRuntime();
   const localComfy=localComfyEndpoints();
   if(localComfy.video || localComfy.image) {
     const localChecks=await Promise.all([
       localComfy.video ? probe(localComfy.video+'/system_stats').then(ok=>'视频 '+(ok?'在线':'离线')) : Promise.resolve(null),
       localComfy.image ? probe(localComfy.image+'/system_stats').then(ok=>'生图 '+(ok?'在线':'离线')) : Promise.resolve(null),
     ]);
-    line('[通过]','本机 ComfyUI',localChecks.filter(Boolean).join(' | '));
+    line('[提示]','本机 ComfyUI（可选）',localChecks.filter(Boolean).join(' | '));
   }
 
   // 9. Cloud Auto-Wake (AutoDL Pro API) & Static Remote ComfyUI (.env.local)
@@ -475,7 +491,7 @@ async function doctor() {
   const remoteSlots=[['PRIMARY','主槽'],['BACKUP','备槽']].map(([slot,name])=>[name,(env['REMOTE_COMFY_'+slot+'_URL']||'').trim()]);
   const configuredSlots=remoteSlots.filter(([,u])=>Boolean(u));
   if(!configuredSlots.length && !hasAutodl) {
-    line('[提示]','云端显卡配置','尚未配置（拿到 AutoDL Token 与实例 ID 后运行 node scripts/studio.mjs set-remote --autodl-token-env TOKEN --autodl-primary "..." 写入；或用 --primary URL）');
+    showCloudHint();
   } else if(configuredSlots.length) {
     const key=env.REMOTE_COMFY_AUTH_HEADER||'Authorization';
     const token=env.REMOTE_COMFY_TOKEN;
@@ -506,9 +522,22 @@ function releaseCheck() {
   const branch=currentBranch();
   console.log('=== 好友发布版发版前体检 ===');
   console.log('当前分支：'+branch);
-  const trackedEnv=spawnSync('git',['ls-files','--','.env.local'],{cwd:repo,encoding:'utf8',windowsHide:true}).stdout?.trim();
+  const trackedEnv=git('ls-files','--','.env.local');
   if(trackedEnv) { hasIssue=true; console.log('[拦截] .env.local 已被 Git 跟踪，严禁推送！'); }
   else console.log('[通过] 敏感配置 .env.local 未被 Git 跟踪');
+  const template=fs.readFileSync(p('.env.example'),'utf8');
+  const example=parseEnv(template);
+  if(example.FEATURE_LOCAL_GPU!=='true'){
+    hasIssue=true;
+    console.log('[拦截] .env.example 必须设置 FEATURE_LOCAL_GPU=true');
+  }
+  // A trailing empty assignment can hide a credential in parseEnv's merged result.
+  const entries=template.split(/\r?\n/).map(line=>parseEnv(line));
+  const unsafe=cloudConfigKeys.filter(key=>example[key]!=='' || entries.some(entry=>entry[key]));
+  if(unsafe.length){
+    hasIssue=true;
+    console.log('[拦截] .env.example 必须包含并留空这些云端配置：'+unsafe.join('、'));
+  } else console.log('[通过] .env.example 云端凭据、实例 ID 和地址均为空');
 
   const profilesDir=p('engine','profiles');
   const files=fs.readdirSync(profilesDir).filter(f=>f.endsWith('.profile.json')).sort();
@@ -524,7 +553,7 @@ function releaseCheck() {
         console.log('[拦截] 好友工作流 '+id+' 使用不支持的后端 '+data.backend);
       }
       const targets=[data.default_target,...(Array.isArray(data.target_chain)?data.target_chain:[])];
-      const localTarget=targets.find(target=>String(target).startsWith('local:'));
+      const localTarget=targets.find(target=>String(target).startsWith('local:') && target!=='local:tela');
       if(localTarget) {
         hasIssue=true;
         console.log('[拦截] 好友工作流 '+id+' 的默认目标或兜底链包含 '+localTarget);
@@ -557,6 +586,10 @@ function releaseCheck() {
     console.log('\n发版前体检通过！合入 main 并推送即可向好友发布。');
   }
 }
+function setupLocal(){
+  return setupLocalRuntime({repo,env,modelsDir:v['models-dir'],hfEndpoint:v['hf-endpoint'],
+    skipModels:v['skip-local-models']||v['skip-models']});
+}
 async function setup(root) {
   env.STUDIO_ROOT=root;
   upsertEnvFile(local,{STUDIO_ROOT:root});
@@ -585,7 +618,12 @@ async function setup(root) {
     web:()=>fs.existsSync(p('workbench/web/node_modules/vite/bin/vite.js')) && inspectWebNode(webDir,env).ok,
     demo:()=>fs.existsSync(path.join(root,'projects/zhiqing-demo')),
   };
-  await setupSteps({repo,root,artifacts,actions:{engine:()=>dependencies('engine'),bridge:()=>dependencies('bridge'),web:()=>dependencies('web'),demo:()=>demo(root,v['demo-zip'])},force:v.force,skipDemo:v['skip-demo']});
+  const actions={
+    engine:()=>dependencies('engine'),bridge:()=>dependencies('bridge'),web:()=>dependencies('web'),
+    ...(!v['skip-local'] && {local:setupLocal}),
+    demo:()=>demo(root,v['demo-zip']),
+  };
+  await setupSteps({repo,root,artifacts,actions,force:v.force,skipDemo:v['skip-demo']});
 }
 async function diagnose(){
   const lines=Number(v.lines??50);
@@ -596,7 +634,7 @@ async function diagnose(){
   let state;
   try {state=readState();} catch {state={status:'运行记录无法读取',processes:[]};}
   const [portStates,health]=await Promise.all([portInfo(state),Promise.all(ports.map((port,i)=>studioServiceHealth(port,services[i])))]);
-  const report=diagnosticReport({env,root:rootPath(),node,python:py,tools,ports:portStates,health:Object.fromEntries(services.map((name,i)=>[name,health[i]])),runtime:state,logsDir:p('.studio-logs'),lines});
+  const report=diagnosticReport({env,root:rootPath(),node,python:py,tools,ports:portStates,health:Object.fromEntries(services.map((name,i)=>[name,health[i]])),runtime:state,logsDir:p('.studio-logs'),lines,localRuntime:probeLocalRuntime()});
   const rootInfo=checkDirWritable(rootPath(),repo);
   if(!rootInfo.ok) report.fixes.push(rootAdvice(rootInfo));
   const scrub=redactor(env);
@@ -619,6 +657,7 @@ async function main(){
   if(v.proxy) Object.assign(env,proxyEnv(v.proxy));
   switch(command){
     case 'setup':return setup(await setupRoot());
+    case 'setup-local':return setupLocal();
     case 'start':return start(userRoot());
     case 'stop':if(fs.existsSync(runtime)) await stop(readState());else console.log('无运行记录');break;
     case 'status':case 'health':return status();

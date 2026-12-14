@@ -1,12 +1,13 @@
 {
   "name": "aigc-director-studio",
-  "version": "1.0.2",
+  "version": "1.1.0",
   "private": true,
   "engines": {
     "node": ">=22"
   },
   "scripts": {
     "setup": "node scripts/studio.mjs setup",
+    "setup-local": "node scripts/studio.mjs setup-local",
     "start": "node scripts/studio.mjs start",
     "stop": "node scripts/studio.mjs stop",
     "status": "node scripts/studio.mjs status",

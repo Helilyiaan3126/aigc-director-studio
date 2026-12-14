@@ -9,7 +9,8 @@ export async function setupSteps({root,repo,artifacts,actions,skipDemo=false,for
   const steps={};
   const save=()=>atomicWrite(file,JSON.stringify({root,steps},null,2));
   for(const name of Object.keys(actions)){
-    const present=artifacts[name]();
+    // Local hardware, disk space and partial downloads are re-checked on each setup.
+    const present=artifacts[name]?.();
     const canReuse=present && (name==='demo' || (!force && (!previous[name] || previous[name]==='done')));
     steps[name]=canReuse?'done':name==='demo'&&skipDemo?'skipped':'pending';
     const kept=name==='demo'?'保留现有 zhiqing-demo':'保留已安装依赖';
@@ -20,8 +21,12 @@ export async function setupSteps({root,repo,artifacts,actions,skipDemo=false,for
     if(steps[name]!=='pending') continue;
     steps[name]='running';save();log('[进行中] '+name);
     try{
-      await act();
-      if(!artifacts[name]()) throw Error(name+' 安装后缺少所需文件');
+      const result=await act();
+      if(result?.skipped || result?.deferred){
+        steps[name]=result.skipped?'skipped':'deferred';save();
+        continue;
+      }
+      if(artifacts[name] && !artifacts[name]()) throw Error(name+' 安装后缺少所需文件');
       steps[name]='done';save();log('[已完成] '+name);
     }catch(e){steps[name]='failed';save();log('[失败] '+name);throw e;}
   }

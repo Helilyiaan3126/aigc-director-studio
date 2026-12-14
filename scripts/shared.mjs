@@ -47,7 +47,9 @@ export function upsertEnvFile(file, changes, fallbackTemplate=template) {
   const remaining=new Map(Object.entries(changes));
   function line(key,value){
     if(!/^\w+$/.test(key)||/[\r\n\0]/.test(value)) throw Error('配置值包含非法字符');
-    const quote=['"',"'"].find(q=>!value.includes(q));
+    // parseEnv turns \n in double-quoted Windows paths into a newline.
+    const quotes=value.includes('\\')?["'",'"']:['"',"'"];
+    const quote=quotes.find(q=>!value.includes(q));
     if(!quote) throw Error('配置值包含不兼容引号');
     return key+'='+quote+value+quote;
   }
@@ -97,8 +99,10 @@ export function maskRemoteHost(rawUrl) {
     return host ? host.slice(0,1) + '***' : '';
   } catch { return ''; }
 }
-export function archive(action,src,dest) {
+export function archive(action,src,dest,kind='demo') {
   const [cmd,...args]=python();
+  // Tela's pinned ZIP has already passed SHA-256 verification. Keep demo validation separate.
+  if(action==='install' && kind==='tela') return run(cmd,[...args,'-m','zipfile','-e',src,dest]);
   run(cmd,[...args,path.join(repo,'scripts/demo_archive.py'),action,src,dest]);
 }
 

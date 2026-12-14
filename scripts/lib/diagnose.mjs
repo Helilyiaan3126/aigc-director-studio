@@ -1,11 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import {resolveLocalGpuEnabled} from './local-runtime.mjs';
+
+export const cloudConfigKeys=['AUTODL_TOKEN','AUTODL_PRIMARY_INSTANCE_UUID','AUTODL_BACKUP_INSTANCE_UUID',
+  'REMOTE_COMFY_PRIMARY_URL','REMOTE_COMFY_BACKUP_URL','REMOTE_COMFY_TOKEN'];
 
 export function redactor(env={}) {
   const literals=new Set();
   for(const [key,value] of Object.entries(env)){
-    if(!value) continue;
+    if(!value || !String(value).trim()) continue;
     if(/TOKEN|PASSWORD|PASSWD|SECRET|API_KEY|INSTANCE_UUID/i.test(key)) literals.add(value);
     if(/URL|HOST|PROXY/i.test(key)){
       try {
@@ -66,7 +70,7 @@ export function diagnoseServiceFailure(name,log){
   return name+' 启动失败。运行 node scripts/studio.mjs diagnose 查看启动日志。';
 }
 
-export function diagnosticReport({env,root,node,python,tools,ports,health,runtime,logsDir,lines}){
+export function diagnosticReport({env,root,node,python,tools,ports,health,runtime,logsDir,lines,localRuntime}){
   const scrub=redactor(env);
   const logs={},fixes=new Set();
   for(const name of ['engine','bridge','web']){
@@ -82,9 +86,11 @@ export function diagnosticReport({env,root,node,python,tools,ports,health,runtim
     os:[os.platform(),os.arch(),os.release()].join(' '),
     node:{current:process.execPath,version:process.version,signedHost:node.signedHost,standalone:node.executable||null},
     python:{version:python.version,source:python.source,executable:python.executable},
-    tools,ports,health,
+    tools,ports,health,localRuntime,
     runtime:runtime?{status:runtime.status||'running',processes:runtime.processes.map(({name,pid})=>({name,pid}))}:null,
-    configuration:{STUDIO_ROOT:root,STUDIO_EDITION:env.STUDIO_EDITION==='pro'?'pro':'friend',...Object.fromEntries(['AUTODL_TOKEN','AUTODL_PRIMARY_INSTANCE_UUID','AUTODL_BACKUP_INSTANCE_UUID','REMOTE_COMFY_PRIMARY_URL','REMOTE_COMFY_BACKUP_URL','REMOTE_COMFY_TOKEN'].map(key=>[key,env[key]?'已配置':'未配置']))},
+    configuration:{STUDIO_ROOT:root,STUDIO_EDITION:env.STUDIO_EDITION==='pro'?'pro':'friend',
+      FEATURE_LOCAL_GPU:resolveLocalGpuEnabled(env),
+      ...Object.fromEntries(cloudConfigKeys.map(key=>[key,env[key]?.trim()?'已配置':'未配置']))},
     logs,fixes:[...fixes],
   };
 }

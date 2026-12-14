@@ -97,8 +97,19 @@ function put(tree,name,data){
   return dest;
 }
 
+function engineProbe(tree,runnable=true){
+  const report={
+    hardware:{tier:runnable?'high':'unsupported',summary:'Test GPU · 显存 16 GB · 内存 32 GB',
+      localRunnable:runnable,reason:runnable?'':'测试机显存不满 10 GB'},
+    tela:{binaryReady:runnable,binaryPath:runnable?process.execPath:null,modelsReady:false,
+      presentModels:[],missingModels:['vae/missing.safetensors']},
+  };
+  put(tree,'engine/src/local_hardware.py','import sys\nassert sys.argv[1:] == ["--json"]\nprint('+JSON.stringify(JSON.stringify(report))+')');
+}
+
 test('release-check accepts the nine video workflows and three helpers and rejects invalid Friend routes',t=>{
   const {tree,cli}=fixture(t);
+  execFileSync('git',['init','-q'],{cwd:tree,windowsHide:true});
   const profiles=path.join(tree,'engine','profiles');
   const save=(id,data)=>put(profiles,id+'.profile.json',JSON.stringify({id,...data}));
   const comfy={backend:'remote_http',template:'workflow.api.json'};
@@ -111,14 +122,16 @@ test('release-check accepts the nine video workflows and three helpers and rejec
   }
   for(const id of ['relayvsr_2k','h3_image_t2i','h3_image_edit']) save(id,{template:comfy.template});
   save('local_only',{...tela,enabled:false,default_target:'local:tela',target_chain:['local:tela']});
+  save('tela_w4a8_pika_480p',{...tela,enabled:true,target_chain:['local:tela','cloud:auto']});
+  save('tela_w4a8_pika_768p',{...tela,enabled:true,default_target:'local:tela',target_chain:['cloud:auto']});
   const valid=cli(['release-check']);
   assert.equal(valid.status,0,valid.stdout+valid.stderr);
   assert.match(valid.stdout,/好友发布版开放 · 12 套/);
 
   const id='tela_w4a8_pika_480p';
   for(const [overrides,diagnostic] of [
-    [{default_target:'local:tela'},/\[拦截\].*local:tela/],
-    [{target_chain:['cloud:primary','local:tela']},/\[拦截\].*local:tela/],
+    [{default_target:'local:video'},/\[拦截\].*local:video/],
+    [{target_chain:['cloud:primary','local:unknown']},/\[拦截\].*local:unknown/],
     [{tela:{checkpoint:'  '}},/\[缺失\].*tela\.checkpoint/],
     [{backend:'other',template:comfy.template},/\[拦截\].*other/],
     [{backend:'remote_http',template:'missing.api.json'},/\[缺失\].*missing\.api\.json/],
@@ -128,6 +141,41 @@ test('release-check accepts the nine video workflows and three helpers and rejec
     assert.equal(invalid.status,1,invalid.stdout+invalid.stderr);
     assert.match(invalid.stdout,diagnostic);
   }
+});
+
+test('release-check requires local GPU by default, six empty cloud entries and an untracked .env.local',t=>{
+  const {tree,cli}=fixture(t);
+  const git=(...args)=>execFileSync('git',args,{cwd:tree,windowsHide:true});
+  git('init','-q');
+  fs.mkdirSync(path.join(tree,'engine/profiles'),{recursive:true});
+  const keys=['AUTODL_TOKEN','AUTODL_PRIMARY_INSTANCE_UUID','AUTODL_BACKUP_INSTANCE_UUID',
+    'REMOTE_COMFY_PRIMARY_URL','REMOTE_COMFY_BACKUP_URL','REMOTE_COMFY_TOKEN'];
+  const template=fs.readFileSync(path.join(tree,'.env.example'),'utf8');
+  assert.equal(parseEnv(template).STUDIO_EDITION,'friend');
+  put(tree,'.env.local','AUTODL_TOKEN=fixture-value-only\n');
+  const check=()=>cli(['release-check'],{env:{FEATURE_LOCAL_GPU:'off',REMOTE_COMFY_TOKEN:'fixture-value-only'}});
+  assert.equal(check().status,0);
+  put(tree,'.env.example',keys.reduce((text,k)=>text.replace(k+'=',k+'=fake-private-value'),template));
+  const dirty=check();
+  assert.equal(dirty.status,1);
+  for(const key of keys) assert.ok(dirty.stdout.includes(key),key);
+  assert.doesNotMatch(dirty.stdout+dirty.stderr,/fake-private-value|fixture-value-only/);
+  put(tree,'.env.example',template.replace('FEATURE_LOCAL_GPU=true','FEATURE_LOCAL_GPU=').replace('AUTODL_TOKEN=',''));
+  const missing=check();
+  assert.equal(missing.status,1);
+  assert.match(missing.stdout,/FEATURE_LOCAL_GPU=true/);
+  assert.match(missing.stdout,/AUTODL_TOKEN/);
+  put(tree,'.env.example','REMOTE_COMFY_TOKEN=hidden-by-last-assignment\n'+template);
+  const duplicate=check();
+  assert.equal(duplicate.status,1);
+  assert.match(duplicate.stdout,/REMOTE_COMFY_TOKEN/);
+  assert.doesNotMatch(duplicate.stdout+duplicate.stderr,/hidden-by-last-assignment/);
+  put(tree,'.env.example',template);
+  put(tree,'.env.local','FEATURE_LOCAL_GPU=true\n');
+  git('-c','core.autocrlf=false','add','-f','.env.local');
+  const tracked=check();
+  assert.equal(tracked.status,1);
+  assert.match(tracked.stdout,/\[拦截\] .env.local 已被 Git 跟踪/);
 });
 
 function venvFixture(tree){
@@ -162,13 +210,47 @@ test('setup CLI persists absolute root, resumes from artifacts, and refuses EPER
   put(tree,'workbench/web/node_modules/vite/bin/vite.js','');
   const selected=path.join(path.dirname(tree),'creative space');
   const demo=put(selected,'projects/zhiqing-demo/existing.txt','keep');
-  const result=cli(['setup','--studio-root',selected,'--skip-network-check','--resume'],{env:{PYTHONPATH:path.join(tree,'mock')}});
+  engineProbe(tree);
+  const models=path.join(tree,'local models');
+  const limited=put(tree,'limited.mjs',"import fs from 'node:fs'; fs.statfsSync=()=>({bavail:1,bsize:4096});");
+  const result=cli(['setup','--studio-root',selected,'--skip-network-check','--resume','--models-dir',models],
+    {env:{FEATURE_LOCAL_GPU:'',PYTHONPATH:path.join(tree,'mock'),NODE_OPTIONS:'--import "'+pathToFileURL(limited).href+'"'}});
   assert.equal(result.status,0,result.stderr);
+  assert.match(result.stdout,/空间不足.*--models-dir.*setup-local/);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(tree,'.studio-logs/setup-state.json'))).steps.local,'deferred');
+  const local=parseEnv(fs.readFileSync(path.join(tree,'.env.local'),'utf8'));
+  assert.equal(local.FEATURE_LOCAL_GPU,'true');
+  assert.equal(local.TELA_BIN,process.execPath);
+  assert.equal(local.TELA_MODELS,models);
   assert.equal(parseEnv(fs.readFileSync(path.join(tree,'.env.local'),'utf8')).STUDIO_ROOT,selected);
   assert.ok(cli(['status']).stdout.includes(selected));
   assert.equal(parseEnv(fs.readFileSync(path.join(tree,'.env.local'),'utf8')).STUDIO_PYTHON_BIN || '', '');
   assert.equal(fs.readFileSync(demo,'utf8'),'keep');assert.equal(fs.existsSync(root),false);
   assert.match(result.stdout,/\[已完成\].*zhiqing-demo/);
+});
+test('setup-local respects opt-out, weak hardware, engine --json report and skip-models',t=>{
+  const {tree,cli}=fixture(t);
+  engineProbe(tree,false);
+  const models=path.join(tree,'new models');
+  const result=cli(['setup-local','--models-dir',models]);
+  assert.equal(result.status,0,result.stderr);
+  assert.match(result.stdout,/测试机显存不满 10 GB/);
+  assert.equal(fs.existsSync(path.join(tree,'.studio-tools')),false);
+  const local=path.join(tree,'.env.local');
+  assert.equal(parseEnv(fs.readFileSync(local,'utf8')).FEATURE_LOCAL_GPU,'true');
+  engineProbe(tree);
+  for(const flag of ['--skip-models','--skip-local-models']){
+    const skip=cli(['setup-local','--models-dir',models,'--hf-endpoint','http://127.0.0.1:1',flag]);
+    assert.equal(skip.status,0,skip.stderr);
+    assert.match(skip.stdout,/跳过模型下载/);
+    assert.equal(parseEnv(fs.readFileSync(local,'utf8')).TELA_MODELS,models);
+    assert.equal(fs.existsSync(models),false);
+  }
+  upsertEnvFile(local,{FEATURE_LOCAL_GPU:'off'});
+  const disabled=cli(['setup-local']);
+  assert.equal(disabled.status,0,disabled.stderr);
+  assert.match(disabled.stdout,/FEATURE_LOCAL_GPU 已关闭/);
+  assert.equal(parseEnv(fs.readFileSync(local,'utf8')).FEATURE_LOCAL_GPU,'off');
 });
 test('MCP failure shows sanitized JSON and pasteable Codex TOML',t=>{
   const {tree,cli}=fixture(t);
@@ -209,7 +291,36 @@ test('status distinguishes static cloud and AutoDL; diagnose emits redacted tail
   const diag=cli(['diagnose','--json','--lines','4'],{env});
   assert.equal(diag.status,0,diag.stderr);
   const report=JSON.parse(diag.stdout);assert.equal(report.ports.length,3);assert.equal(report.logs.web.split('\n').length,4);
+  assert.equal(report.configuration.FEATURE_LOCAL_GPU,true);
+  assert.equal(typeof report.localRuntime.hardware.localRunnable,'boolean');
   for(const value of [secret,uuid,domain,'unknown-auth','unconfigured-token','excluded']) assert.ok(!diag.stdout.includes(value),value);
+});
+test('doctor and status explain optional GPU services; health only needs studio services without cloud',async t=>{
+  const {tree,cli}=fixture(t);
+  engineProbe(tree,false);
+  const [engine,bridge,web]=await availablePorts();
+  const stub=put(tree,'health.mjs',[
+    'globalThis.fetch=async url=>{',
+    "if(url.endsWith('/system_stats')) throw Error('offline');",
+    "return Response.json({ok:true},{status:process.env.BROKEN&&url.endsWith('/')?503:200});};",
+  ].join('\n'));
+  const env={H3_ENGINE_PORT:String(engine),WORKBENCH_BRIDGE_PORT:String(bridge),WORKBENCH_WEB_PORT:String(web),
+    AUTODL_TOKEN:'',REMOTE_COMFY_PRIMARY_URL:'',REMOTE_COMFY_BACKUP_URL:'',FEATURE_LOCAL_GPU:'',
+    LOCAL_COMFY_VIDEO_URL:'',LOCAL_COMFY_IMAGE_URL:'',NODE_OPTIONS:'--import "'+pathToFileURL(stub).href+'"'};
+  for(const command of ['doctor','status']){
+    const result=cli([command],{env});
+    assert.match(result.stdout,/FEATURE_LOCAL_GPU=true/);
+    assert.match(result.stdout,/unsupported.*Test GPU.*32 GB/);
+    assert.match(result.stdout,/灰置.*测试机显存不满 10 GB/);
+    assert.match(result.stdout,/TELA_BIN.*未就绪/);
+    assert.match(result.stdout,/TELA_MODELS.*missing\.safetensors/);
+    assert.match(result.stdout,/\[提示\] 云端显卡配置：未配置（无 Token 不产生云端资费；如需云端可运行 set-remote 写入）/);
+  }
+  const health=cli(['health'],{env});
+  assert.equal(health.status,0,health.stderr);
+  assert.match(health.stdout,/LOCAL_VIDEO 无响应/);
+  assert.match(health.stdout,/LOCAL_IMAGE 无响应/);
+  assert.equal(cli(['health'],{env:{...env,BROKEN:'1'}}).status,1);
 });
 async function availablePorts(){
   const servers=[],ports=[];
@@ -379,8 +490,9 @@ test('forced setup installs private dependencies when branch launcher shares dir
     "for(const name of files){const f=path.join(opts.cwd,'node_modules',name);fs.mkdirSync(path.dirname(f),{recursive:true});fs.writeFileSync(f,'{}');}return {status:0};}",
     "return original(cmd,args,opts);};syncBuiltinESMExports();",
   ].join('\n'));
-  const result=cli(['setup','--force','--skip-network-check'],{env:{PYTHONPATH:path.join(tree,'mock'),NODE_OPTIONS:'--import "'+pathToFileURL(stub).href+'"'}});
+  const result=cli(['setup','--force','--skip-network-check','--skip-local'],{env:{PYTHONPATH:path.join(tree,'mock'),NODE_OPTIONS:'--import "'+pathToFileURL(stub).href+'"'}});
   assert.equal(result.status,0,result.stderr);
+  assert.doesNotMatch(result.stdout,/\[进行中\] local/);
   for(const name of ['bridge','web']){
     assert.deepEqual(fs.readdirSync(path.join(base,name)),['marker']);
     assert.equal(fs.lstatSync(path.join(tree,'workbench',name,'node_modules')).isSymbolicLink(),false);
