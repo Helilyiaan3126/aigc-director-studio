@@ -84,6 +84,7 @@ class LocalGpuFeatureTests(unittest.TestCase):
         for name in ("studio.mjs", "shared.mjs"):
             shutil.copy(ROOT / "scripts" / name, scripts)
         shutil.copytree(ROOT / "scripts/lib", scripts / "lib")
+        shutil.copy(ROOT / ".env.example", self.root)
         subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
 
     def cli(self, *args, ok=True):

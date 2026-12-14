@@ -39,6 +39,9 @@ export function isTelaProfile(schema?: Pick<ProfileSchema, "backend" | "default_
 
 type VideoCompute = ComputeStatus & Pick<BridgeHealth, "computeTargets">;
 
+export const hasMissingModels = (value?: string[] | boolean | null) =>
+    Array.isArray(value) ? value.length > 0 : Boolean(value);
+
 export function videoProfileAvailability(profile: ProfileSchema, compute: VideoCompute = {}) {
     const { features, localHardware, localTela, computeTargets } = compute;
     const tela = isTelaProfile(profile);
@@ -48,7 +51,7 @@ export function videoProfileAvailability(profile: ProfileSchema, compute: VideoC
     const resolutionUnsupported = resolution && localHardware?.supportedResolutions?.some(r => r === resolution) === false;
     const unsupported = profile.localSupported === false || local?.supported === false
         || (tela && (localHardware?.localRunnable === false || resolutionUnsupported));
-    const modelsMissing = profile.localModelsMissing || (tela && (localTela?.modelsReady === false || local?.modelsReady === false));
+    const modelsMissing = hasMissingModels(profile.localModelsMissing) || (tela && (localTela?.modelsReady === false || local?.modelsReady === false));
     const binaryMissing = tela && (localTela?.binaryReady === false || local?.binaryReady === false);
     const localDetected = tela
         ? localHardware?.localRunnable && localTela?.binaryReady && localTela.modelsReady

@@ -44,7 +44,7 @@ export const profileAvailabilitySchema = z.object({
     localReady: z.boolean(),
     localOffloadLevel: offloadLevel,
     localReason: z.string(),
-    localModelsMissing: z.boolean(),
+    localModelsMissing: z.union([z.array(z.string()), z.boolean()]),
     cloudReady: z.boolean(),
     runnable: z.boolean(),
 }).partial();

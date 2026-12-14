@@ -1,3 +1,4 @@
+import { hasMissingModels } from "./schema-helpers.ts";
 import type { ComputeStatus, ComputeTargetInfo, WorkflowRecord } from "./types";
 export const labels: Record<string, string> = {
     auto: "跟随工作流默认",
@@ -31,7 +32,7 @@ export function targetDisabledReason(id: string, target: ComputeTargetInfo | und
         if (schema?.localSupported === false) return "配置不足 · 已灰置";
         if (hasReport && !localHardware?.localRunnable) return "待检测本机配置";
         if (target?.binaryReady === false || (hasReport && !localTela?.binaryReady)) return "待装本机引擎";
-        if (target?.modelsReady === false || (hasReport && !localTela?.modelsReady) || schema?.localModelsMissing) return "待装模型";
+        if (target?.modelsReady === false || (hasReport && !localTela?.modelsReady) || hasMissingModels(schema?.localModelsMissing)) return "待装模型";
         if (schema?.localReady === false) return schema.localReason || target?.disabledReason || "本机未就绪";
     } else if (!target?.reachable && !target?.online) {
         if (schema || hasReport || target?.reachable !== undefined || target?.online !== undefined) return "本机未运行";

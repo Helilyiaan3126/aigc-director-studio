@@ -2,6 +2,24 @@
 
 本文件按时间倒序记录 `aigc-director-studio` 的核心功能演进与发版记录。
 
+## [1.1.0] - 2026-12-14
+
+### Added
+- **原生本机部署与硬件五档准入（零 Token 可直接跑通本机）**：
+  - `FEATURE_LOCAL_GPU` 在 `main` 与所有版本默认开启（`true`）；新增 `engine/src/local_hardware.py` 与 `scripts/lib/local-runtime.mjs` 统一完成 NVIDIA GPU / 算力架构 (`sm_86+`) / 显存 / 系统内存分级探测：
+    - `unsupported`（`< sm_86`、显存 `< 10 GB`、内存 `< 24 GB` 或非 NVIDIA）：自动跳过 54 GiB 权重下载，并在工作台将本机选项整卡灰置、展示硬件原因；
+    - `tier_480p_offload`（放行 480P，Win `8gb` 中度 Offload）、`tier_768p_offload`（放行 480P/768P，中度 Offload）、`tier_16gb_sweetspot`（放行 480P/768P/1080P，Win `12gb` 轻度 Offload）、`tier_24gb_full`（>=24 GB 显存全常驻零 Offload）。
+  - `node scripts/studio.mjs setup` 与新增独立命令 `node scripts/studio.mjs setup-local` 会在硬件达标时自动下载并校验 `sfumato-ai/tela` `v0.4.10` SHA-256，断点续传 7 个官方公共 W4A8 模型（约 54 GiB，含 4 GiB 磁盘余量前置校验与已有目录复用）。
+- **无 Token 云端资费隔离与前端状态总览**：
+  - `.env.example` 与发布包严格保持云端 Token、UUID、6006 地址全空，避免朋友误刷维护者云端余额；`release-check` 新增对 `.env.example` 凭据留空与 `FEATURE_LOCAL_GPU=true` 的自动拦截校验。
+  - 工作台首页新增「本机显卡（Tela / 本地算力）」与「云端显卡（按需 Token / 6006）」并列卡片，按硬件分级与模型/Token 就绪态对视频工作流、执行显卡和图生视频「转视频」入口精准灰置，并在客户端和引擎双侧拦截未配置 Token 下的旧云端卡片派发/重抽。
+- **小团队协同与画布防丢失重构（合并自 `feat/solo-team-ux-and-perf`）**：
+  - 支持 Bridge SSE 在线协作感知（`PresencePill`、`--lan` 局域网安全访问与主机写操作隔离）、画布防旧版本静默覆盖校检、选项卡状态隔离、拖拽框选局部平滑渲染、`Cmd/Ctrl+K` 跳镜定位与拉片 A/B 对比同步，以及 T3 worktree 启动脚本 `--lan` 透传修复。
+
+### Changed
+- `engine/src/compiler.py` 与工作台新建视频卡默认在本地 Tela 硬件及模型就绪时优先选用 `tela_w4a8_pika_480p`（否则回退至可用工作流或 `cloud_u32_768p`）；9+3 全量工作流在无本地权重与未给 Token 情况下清晰呈现状态与禁用提示。
+- 同步更新无 Token 安装启动词、交互教程网页与 AI 部署指南至 `v1.1.0`。
+
 ## [1.0.2] - 2026-12-10
 
 ### Changed

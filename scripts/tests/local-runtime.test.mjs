@@ -34,24 +34,30 @@ test('local GPU defaults on for both editions, including empty values, and honor
   }
 });
 
-test('hardware fallback uses total GPU memory and RAM for resolution tiers and explains exclusions',()=>{
+test('hardware fallback uses total GPU memory, computeCap and RAM for canonical tiers and explains exclusions',()=>{
   for(const [overrides,pattern] of [
     [{platform:'darwin'},/darwin/],[{arch:'arm64'},/arm64/],[{gpuVendor:'AMD'},/NVIDIA/],
-    [{vramTotalMb:8192},/显存不足 10 GB/],[{ramTotalGb:16},/内存不足 24 GB/],
+    [{computeCap:7.5},/sm_86\+/],[{vramTotalMb:8192},/显存不足 10 GB/],[{ramTotalGb:16},/内存不足 24 GB/],
   ]){
     const result=evaluateLocalHardware({...capable,...overrides});
     assert.equal(result.localRunnable,false);
+    assert.equal(result.tier,'unsupported');
+    assert.equal(result.maxResolution,'none');
     assert.deepEqual(result.supportedResolutions,[]);
     assert.match(result.reason,pattern);
   }
-  for(const [vramTotalMb,ramTotalGb,resolution,tier] of [
-    [10240,24,'480p','basic'],[12288,24,'480p','basic'],[12288,32,'768p','balanced'],
-    [16376,32,'1080p','high'],[24576,64,'1080p','full'],
+  for(const [vramTotalMb,ramTotalGb,resolution,tier,offload] of [
+    [9800,22,'480p','tier_480p_offload','moderate'],
+    [12288,24,'480p','tier_480p_offload','moderate'],
+    [12288,29,'768p','tier_768p_offload','moderate'],
+    [16376,32,'1080p','tier_16gb_sweetspot','light'],
+    [24576,64,'1080p','tier_24gb_full','none'],
   ]){
     const hw=evaluateLocalHardware({...capable,vramTotalMb,ramTotalGb});
     assert.equal(hw.localRunnable,true);
     assert.equal(hw.maxResolution,resolution);
     assert.equal(hw.tier,tier);
+    assert.equal(hw.offloadLevel,offload);
   }
   const hw=probeLocalHostHardware({...capable,spawn:(command,args)=>{
     assert.equal(command,'nvidia-smi');

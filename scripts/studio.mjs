@@ -525,19 +525,25 @@ function releaseCheck() {
   const trackedEnv=git('ls-files','--','.env.local');
   if(trackedEnv) { hasIssue=true; console.log('[拦截] .env.local 已被 Git 跟踪，严禁推送！'); }
   else console.log('[通过] 敏感配置 .env.local 未被 Git 跟踪');
-  const template=fs.readFileSync(p('.env.example'),'utf8');
-  const example=parseEnv(template);
-  if(example.FEATURE_LOCAL_GPU!=='true'){
+  const envExample=p('.env.example');
+  if(!fs.existsSync(envExample)){
     hasIssue=true;
-    console.log('[拦截] .env.example 必须设置 FEATURE_LOCAL_GPU=true');
+    console.log('[拦截] 缺少 .env.example 配置模板');
+  } else {
+    const template=fs.readFileSync(envExample,'utf8');
+    const example=parseEnv(template);
+    if(example.FEATURE_LOCAL_GPU!=='true'){
+      hasIssue=true;
+      console.log('[拦截] .env.example 必须设置 FEATURE_LOCAL_GPU=true');
+    }
+    // A trailing empty assignment can hide a credential in parseEnv's merged result.
+    const entries=template.split(/\r?\n/).map(line=>parseEnv(line));
+    const unsafe=cloudConfigKeys.filter(key=>example[key]!=='' || entries.some(entry=>entry[key]));
+    if(unsafe.length){
+      hasIssue=true;
+      console.log('[拦截] .env.example 必须包含并留空这些云端配置：'+unsafe.join('、'));
+    } else console.log('[通过] .env.example 云端凭据、实例 ID 和地址均为空');
   }
-  // A trailing empty assignment can hide a credential in parseEnv's merged result.
-  const entries=template.split(/\r?\n/).map(line=>parseEnv(line));
-  const unsafe=cloudConfigKeys.filter(key=>example[key]!=='' || entries.some(entry=>entry[key]));
-  if(unsafe.length){
-    hasIssue=true;
-    console.log('[拦截] .env.example 必须包含并留空这些云端配置：'+unsafe.join('、'));
-  } else console.log('[通过] .env.example 云端凭据、实例 ID 和地址均为空');
 
   const profilesDir=p('engine','profiles');
   const files=fs.readdirSync(profilesDir).filter(f=>f.endsWith('.profile.json')).sort();

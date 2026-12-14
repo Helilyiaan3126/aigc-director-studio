@@ -1273,7 +1273,7 @@ describe("Studio Bridge Vertical Slice (Issues 01–07)", () => {
         const turbo: ProfileSchema = {
             ...original[0], id: "tela_w4a8_pika_480p", backend: "tela",
             localSupported: true, localReady: true, localOffloadLevel: "moderate",
-            localModelsMissing: false, localReason: "", cloudReady: true, runnable: true,
+            localModelsMissing: [], localReason: "", cloudReady: true, runnable: true,
         };
         const cloud: ProfileSchema = {
             ...original[0], id: "cloud_u32_768p", backend: "cloud", localReady: false, cloudReady: true, runnable: true,

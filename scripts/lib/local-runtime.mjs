@@ -37,34 +37,44 @@ export const TELA_MODELS=[
 const disabled=value=>['0','false','no','off'].includes(String(value??'').trim().toLowerCase());
 export const resolveLocalGpuEnabled=(env=studioEnv)=>!disabled(env.FEATURE_LOCAL_GPU);
 
-// Match the nominal memory capacity even when drivers reserve a few MiB.
+const RESOLUTIONS=['480p','768p','1080p'];
+
 export function evaluateLocalHardware({platform=process.platform,arch=process.arch,gpuVendor='',gpuName='',
   vramTotalMb=0,vramFreeMb=0,computeCap=null,ramTotalGb=0}){
-  const vram=Math.round(vramTotalMb/1024);
-  let reason='';
-  if(!TELA_BINARIES[platform+'-'+arch]) reason='本机 Tela 仅支持 Windows / Linux x64，当前为 '+platform+' '+arch;
-  else if(gpuVendor.toLowerCase()!=='nvidia') reason='未检测到可用的 NVIDIA 显卡，请检查显卡及 nvidia-smi 驱动';
-  else if(vram<10) reason='显存不足 10 GB（当前 '+vramTotalMb+' MiB）';
-  else if(ramTotalGb<24) reason='系统内存不足 24 GB（当前 '+ramTotalGb+' GB）';
-  const supportedResolutions=[];
-  if(!reason){
-    supportedResolutions.push('480p');
-    if(vram>=12 && ramTotalGb>=32) supportedResolutions.push('768p');
-    if(vram>=16 && ramTotalGb>=32) supportedResolutions.push('1080p');
+  const vendor=String(gpuVendor||'unknown').toLowerCase();
+  const cap=computeCap!=null?Number(computeCap):null;
+  let reason='',tier='unsupported',count=0,offloadLevel='unsupported',budget='auto';
+  if(!TELA_BINARIES[platform+'-'+arch]){
+    reason='本机 Tela 仅支持 Windows / Linux x64，当前为 '+platform+' '+arch;
+  } else if(vendor!=='nvidia'){
+    reason='未检测到可用的 NVIDIA 显卡，请检查显卡及 nvidia-smi 驱动';
+  } else if(cap!==null && cap<8.6){
+    reason='显卡架构低于 RTX 30xx（需 sm_86+，当前 computeCap '+cap+'）';
+  } else if(vramTotalMb<9800){
+    reason='显存不足 10 GB（当前 '+vramTotalMb+' MiB）';
+  } else if(ramTotalGb<22){
+    reason='系统内存不足 24 GB（当前 '+ramTotalGb+' GB）';
+  } else if(vramTotalMb<11500 || (vramTotalMb<13500 && ramTotalGb<29)){
+    tier='tier_480p_offload';count=1;offloadLevel='moderate';budget='8gb';
+  } else if(vramTotalMb<13500 || ramTotalGb<29){
+    tier='tier_768p_offload';count=2;offloadLevel='moderate';budget='8gb';
+  } else if(vramTotalMb<22000){
+    tier='tier_16gb_sweetspot';count=3;offloadLevel='light';budget='12gb';
+  } else {
+    tier='tier_24gb_full';count=3;offloadLevel='none';budget='auto';
   }
-  const level=vram>=24 && supportedResolutions.length===3?4:supportedResolutions.length;
-  const tier=['unsupported','basic','balanced','high','full'][level];
-  const offloadLevel=['unavailable','heavy','moderate','light','none'][level];
-  const recommendedVramBudget=platform==='win32' && level>0 && level<4?(level===3?'12gb':'8gb'):'auto';
-  const summary=[gpuName||'未检测到 NVIDIA GPU','显存 '+vramTotalMb+' MiB','内存 '+ramTotalGb+' GB',
-    supportedResolutions.join(' / ')].filter(Boolean).join(' · ');
-  return {probed:true,platform,gpuVendor,gpuName,vramTotalMb,vramFreeMb,computeCap,ramTotalGb,
-    tier,localRunnable:!reason,offloadLevel,recommendedVramBudget,maxResolution:supportedResolutions.at(-1)||null,
+  const supportedResolutions=RESOLUTIONS.slice(0,count);
+  const maxResolution=supportedResolutions.at(-1)||'none';
+  const recommendedVramBudget=platform==='win32'?budget:'auto';
+  const summary=[gpuName||'未检测到 NVIDIA GPU','显存 '+vramTotalMb+' MiB ('+(vramTotalMb/1024).toFixed(1)+' GB)',
+    '内存 '+ramTotalGb+' GB',count?maxResolution:'配置不足'].join(' · ');
+  return {probed:true,platform,gpuVendor:vendor,gpuName,vramTotalMb,vramFreeMb,computeCap:cap,ramTotalGb,
+    tier,localRunnable:count>0,offloadLevel,recommendedVramBudget,maxResolution,
     supportedResolutions,summary,reason};
 }
 
 export function probeLocalHostHardware({env=studioEnv,platform=process.platform,arch=process.arch,
-  spawn=spawnSync,ramTotalGb=Math.round(os.totalmem()/GiB)}={}){
+  spawn=spawnSync,ramTotalGb=Number((os.totalmem()/GiB).toFixed(2))}={}){
   const host={platform,arch,ramTotalGb};
   if(!TELA_BINARIES[platform+'-'+arch]) return evaluateLocalHardware(host);
   const query=fields=>spawn('nvidia-smi',['--query-gpu='+fields,'--format=csv,noheader,nounits'],
@@ -120,7 +130,15 @@ export function probeLocalRuntime({repo=studioRepo,env=studioEnv}={}){
       if(result.status===0){
         try {
           const report=JSON.parse(result.stdout);
-          if(typeof report.hardware?.localRunnable==='boolean' && report.tela) return report;
+          const hardware=report.localHardware||report.hardware;
+          const tela=report.localTela||report.tela;
+          if(typeof hardware?.localRunnable==='boolean' && tela){
+            if(!hardware.summary){
+              hardware.summary=[hardware.gpuName||'GPU','显存 '+(hardware.vramTotalMb||0)+' MiB',
+                '内存 '+(hardware.ramTotalGb||0)+' GB',hardware.maxResolution||'none'].join(' · ');
+            }
+            return {hardware,tela};
+          }
         } catch {} // Older checkouts may not yet implement the JSON contract.
       }
     }
@@ -238,8 +256,15 @@ export async function setupLocalRuntime({repo=studioRepo,env=studioEnv,modelsDir
   log('[检测] 本机硬件 '+hardware.tier+' · '+hardware.summary);
   if(!hardware.localRunnable) return skip(hardware.reason||hardware.summary);
 
-  const binaryPath=(tela.binaryReady && tela.binaryPath) || findTelaBinary(repo,env) ||
-    await installTelaBinary({repo,env,log,fetcher});
+  let binaryPath=(tela.binaryReady && tela.binaryPath) || findTelaBinary(repo,env);
+  if(!binaryPath){
+    try {binaryPath=await installTelaBinary({repo,env,log,fetcher});}
+    catch(e){
+      const reason=e.message||String(e);
+      log('[提示] '+reason);
+      return {deferred:true,reason};
+    }
+  }
   persist({TELA_BIN:binaryPath});
   log('[已就绪] TELA_BIN '+binaryPath);
   if(!findTool('ffmpeg',env)){

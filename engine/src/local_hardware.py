@@ -37,6 +37,7 @@ _CACHE_SECONDS = 10
 
 
 class HardwareProbe(TypedDict):
+    probed: bool
     platform: str
     gpuVendor: str
     gpuName: str
@@ -44,6 +45,7 @@ class HardwareProbe(TypedDict):
     vramTotalMb: int
     vramFreeMb: int
     ramTotalGb: float
+    ramAvailGb: float | None
 
 
 class LocalHardwareReport(HardwareProbe):
@@ -53,16 +55,19 @@ class LocalHardwareReport(HardwareProbe):
     supportedResolutions: list[str]
     offloadLevel: str
     recommendedVramBudget: str
+    summary: str
     reason: str
 
 
 class LocalTelaStatus(TypedDict):
     enabled: bool
     binaryReady: bool
+    binaryPath: str
     doctorOk: bool | None
     modelsDir: str
     modelsReady: bool
     missingModels: list[str]
+    presentModels: list[str]
 
 
 def evaluate_local_hardware(probe: Mapping[str, Any]) -> LocalHardwareReport:
@@ -86,12 +91,18 @@ def evaluate_local_hardware(probe: Mapping[str, Any]) -> LocalHardwareReport:
         tier, count, offload, budget = "tier_16gb_sweetspot", 3, "light", "12gb"
     else:
         tier, count, offload, budget = "tier_24gb_full", 3, "none", "auto"
+    max_res = RESOLUTIONS[count - 1] if count else "none"
+    ram_text = f"{ram:.1f}".rstrip("0").rstrip(".")
+    summary = f"{name} · 显存 {vram} MiB ({vram / 1024:.1f} GB) · 内存 {ram_text} GB · {max_res if count else '配置不足'}"
     return LocalHardwareReport(
+        probed=bool(probe.get("probed", True)),
         platform=system, gpuVendor=vendor, gpuName=name, computeCap=cap,
-        vramTotalMb=vram, vramFreeMb=int(probe.get("vramFreeMb") or 0), ramTotalGb=ram,
-        tier=tier, localRunnable=count > 0, maxResolution=RESOLUTIONS[count - 1] if count else "none",
+        vramTotalMb=vram, vramFreeMb=int(probe.get("vramFreeMb") or 0),
+        ramTotalGb=ram, ramAvailGb=probe.get("ramAvailGb"),
+        tier=tier, localRunnable=count > 0, maxResolution=max_res,
         supportedResolutions=list(RESOLUTIONS[:count]), offloadLevel=offload,
-        recommendedVramBudget=budget if system == "win32" else "auto", reason=reason,
+        recommendedVramBudget=budget if system == "win32" else "auto",
+        summary=summary, reason=reason,
     )
 
 
@@ -124,9 +135,30 @@ def total_ram_gb() -> float:
     return 0.0
 
 
+def avail_ram_gb() -> float | None:
+    try:
+        if sys.platform == "win32":
+            class MemoryStatus(ctypes.Structure):
+                _fields_ = [("length", ctypes.c_uint32), ("load", ctypes.c_uint32),
+                            ("total", ctypes.c_uint64), ("avail", ctypes.c_uint64),
+                            ("other", ctypes.c_uint64 * 5)]
+
+            status = MemoryStatus(length=ctypes.sizeof(MemoryStatus))
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)) and status.avail:
+                return round(status.avail / 1024 ** 3, 2)
+        elif sys.platform != "darwin":
+            for line in Path("/proc/meminfo").read_text().splitlines():
+                if line.startswith("MemAvailable:"):
+                    return round(int(line.split()[1]) / 1024 ** 2, 2)
+    except (OSError, ValueError, IndexError, AttributeError):
+        pass
+    return None
+
+
 def probe_local_hardware() -> HardwareProbe:
-    probe = HardwareProbe(platform=sys.platform, gpuVendor="unknown", gpuName="", computeCap=None,
-                          vramTotalMb=0, vramFreeMb=0, ramTotalGb=round(total_ram_gb(), 2))
+    probe = HardwareProbe(probed=True, platform=sys.platform, gpuVendor="unknown", gpuName="", computeCap=None,
+                          vramTotalMb=0, vramFreeMb=0, ramTotalGb=round(total_ram_gb(), 2),
+                          ramAvailGb=avail_ram_gb())
     if sys.platform == "darwin":
         try:
             data = json.loads(_output("system_profiler", "SPDisplaysDataType", "-json"))
@@ -206,8 +238,10 @@ def get_local_tela_status(cfg: Mapping[str, Any], *, refresh: bool = False) -> L
     binary = str(cfg["TELA_BIN"]) if enabled and has_tela_bin(cfg) else ""
     directory = str(cfg.get("TELA_MODELS") or "")
     doctor, missing = _installation(binary, directory, int(time.monotonic() // _CACHE_SECONDS))
-    return LocalTelaStatus(enabled=enabled, binaryReady=bool(binary), doctorOk=doctor,
-                           modelsDir=directory, modelsReady=not missing, missingModels=missing)
+    present = [path for path in REQUIRED_MODELS if path not in missing]
+    return LocalTelaStatus(enabled=enabled, binaryReady=bool(binary), binaryPath=binary, doctorOk=doctor,
+                           modelsDir=directory, modelsReady=not missing, missingModels=missing,
+                           presentModels=present)
 
 
 def tier_for_profile(profile: Mapping[str, Any]) -> str:

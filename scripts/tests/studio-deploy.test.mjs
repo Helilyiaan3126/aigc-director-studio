@@ -99,9 +99,9 @@ function put(tree,name,data){
 
 function engineProbe(tree,runnable=true){
   const report={
-    hardware:{tier:runnable?'high':'unsupported',summary:'Test GPU · 显存 16 GB · 内存 32 GB',
+    localHardware:{tier:runnable?'tier_16gb_sweetspot':'unsupported',summary:'Test GPU · 显存 16 GB · 内存 32 GB',
       localRunnable:runnable,reason:runnable?'':'测试机显存不满 10 GB'},
-    tela:{binaryReady:runnable,binaryPath:runnable?process.execPath:null,modelsReady:false,
+    localTela:{binaryReady:runnable,binaryPath:runnable?process.execPath:null,modelsReady:false,
       presentModels:[],missingModels:['vae/missing.safetensors']},
   };
   put(tree,'engine/src/local_hardware.py','import sys\nassert sys.argv[1:] == ["--json"]\nprint('+JSON.stringify(JSON.stringify(report))+')');

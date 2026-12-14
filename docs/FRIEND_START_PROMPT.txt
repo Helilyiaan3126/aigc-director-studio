@@ -1,40 +1,39 @@
 【发给朋友先看的 3 句话说明（不用发给 AI）】
 1. 在你电脑上打开一个能操作本地文件的桌面 AI 助手（T3 Code、Codex、Cursor、TRAE 或腾讯 WorkBuddy 都可以；网页版/纯聊天版豆包连不上本地画布，请勿使用）。
-2. 把我刚在微信里填好【AutoDL Token 和 主实例 ID】（填这一次就行，以后点生成会自动开机、用完空闲 20 分钟自动关机省钱，不用每次找我开机或换网址）的下方整段话，从「=== 从下面开始复制发给 AI ===」以下全选复制发给 AI 助手即可；如果电脑缺基础软件，它会自动先体检并帮你补齐。
+2. 新版无需维护者提供任何云端 Token 也能开箱安装：把「=== 从下面开始复制发给 AI ===」以下整段话全选复制发给 AI 助手，它会先检查你电脑的显卡与内存。只要有 RTX 30 系及以上、>=10 GB 显存和 >=24 GB 内存，就会自动装好本机 Tela 极速视频引擎（支持轻/中度 Offload）；如果电脑配置不足，会自动跳过几十 GB 模型并把本机生视频灰置；生图如已装 Codex 则免显卡直接本机画图。如果你另外自己有 AutoDL Token，也可以随时让助手用 set-remote 配成「本机+云端」双开。
 3. 等它回复“已启动”后，把本地画布网址贴进 AI 助手右侧内置浏览器打开，也可以在仓库 docs/ 里双击打开 FRIEND_TUTORIAL.html 离线看图文攻略。
 
-=== 从下面开始复制发给 AI（注意先替换括号里的密钥与实例 ID） ===
+=== 从下面开始复制发给 AI ===
 
-请帮我从零部署并启动 AIGC Director Studio（好友版）：https://github.com/Helilyiaan3126/aigc-director-studio
+请帮我从零部署并启动 AIGC Director Studio（v1.1.0 本机优先免 Token 版）：https://github.com/Helilyiaan3126/aigc-director-studio
 
 请你全程严格按照仓库里的 docs/AGENT_DEPLOY_GUIDE.md 执行，不要遗漏任何一步：
 
 1. 环境体检与缺项补齐：
-   - 克隆仓库到本地后，先运行 node scripts/studio.mjs doctor（若当前电脑连 Node.js 都没装，请先按指南装好 Git、Node.js >=22.18 LTS 与 Python >=3.10，Windows 特别留意避开微软商店占位假 Python）。
-   - 注意：一旦 Node.js 就位，一律优先跑 node scripts/studio.mjs <子命令> 绕开 Windows PowerShell 脚本拦截；如果电脑里没有安装 Codex CLI 属于正常可选项，绝不要报错阻断，工作台会自动切换云端生图。
+   - 克隆仓库到本地（确保在 main 最新版本）后，先运行 node scripts/studio.mjs doctor（若连 Node.js 都没装，请先按指南装好 Git、Node.js >=22.18 LTS 与 Python >=3.10，Windows 留意避开微软商店占位假 Python）。
+   - 一旦 Node.js 就位，一律优先跑 node scripts/studio.mjs <子命令> 绕开 Windows PowerShell 脚本拦截。
+   - 注意 doctor 里输出的「本机 GPU 与内存分级」：
+     - 本机配置达到最低线（NVIDIA sm_86+、>=10 GB 显存、>=24 GB 内存，含轻/中度 Offload）时，下一步 setup 会自动尝试安装本机 Tela v0.4.10 与 7 个公共 W4A8 模型（约 54 GiB，要求磁盘至少留出 ~58 GiB 空闲；如某盘空间不足或需要换盘，请先提示我并用 --models-dir "<空间充足的目录>"）。
+     - 若检测到本机配置不足（unsupported），请不要强行下载大模型，setup 会自动跳过大模型下载，并在工作台将本机通道灰置提示原因。
+     - 没有安装 Codex CLI 属于正常可选项，绝不要报错阻断。
 
-2. 初始化依赖与示范工程：
-   - 运行 node scripts/studio.mjs setup，等待后台依赖与《植青小屋》示范工程（zhiqing-demo）拉取完成（如当前沙箱不能写默认 ~/AIGC-Studio，请按 doctor/setup 提示传 --studio-root "<可写目录>"；如国内网络受限，可传 --proxy "<代理URL>"，下载支持断点续传，中断后直接重跑即可继续，不会从 0% 重来）。
+2. 初始化依赖、本机引擎与示范工程：
+   - 运行 node scripts/studio.mjs setup（如本机硬盘空间不足先跑通主界面可加 --skip-local-models，后续随时跑 node scripts/studio.mjs setup-local --models-dir "<盘符路径>" 断点续传 7 个模型；如沙箱不能写 ~/AIGC-Studio 请加 --studio-root "<可写目录>"；国内下载慢可传 --proxy "<代理URL>" 或 --hf-endpoint "<镜像URL>"）。
+   - 未向我索要任何云端 Token，也绝不要写入他人的云端配置；保持 .env.local 仅存本机路径即可，这样完全不会触发任何云端计费。
 
 3. 加载最新 V4 导演提示词技能与连接画布 MCP：
-   - 加载并对齐仓库内最新版已适配好友版的 skills/h3 技能（主入口 skills/h3/SKILL.md，配合按需附页 references/modes-and-tags.md、references/director-craft.md、references/workbench-and-profiles.md），以后写或改分镜提示词严格遵守该规范。
-   - 按你当前的客户端类型运行 node scripts/install-mcp.mjs --client <codex|t3|cursor|trae|workbuddy> 注册 aigc-workbench 的 stdio MCP（如遇权限拦截，直接把脚本自动打印的 JSON/TOML 片段给我复制进设置，或改用 node scripts/workbench-cli.mjs）。
+   - 加载仓库内最新版 skills/h3 技能（主入口 skills/h3/SKILL.md，配合 references/modes-and-tags.md、references/director-craft.md、references/workbench-and-profiles.md），以后写或改分镜提示词严格遵守该规范。
+   - 按你当前的客户端类型运行 node scripts/install-mcp.mjs --client <codex|t3|cursor|trae|workbuddy> 注册 aigc-workbench 的 stdio MCP（如遇权限拦截，把脚本打印的 JSON/TOML 片段给我复制进设置，或改用 node scripts/workbench-cli.mjs）。
 
-4. 安全写入云端按需自动开机配置（严禁提交到 Git，严禁在屏幕或聊天里打印完整 Token）：
-   - 优先引导我在本机终端使用隐藏输入（--prompt-token）或通过环境变量写入，避免把完整 Token 留在聊天和命令历史中；写入完成后立即生效：
-     node scripts/studio.mjs set-remote --autodl-primary "<主实例 ID>" [--autodl-backup "<备用实例 ID>"] --idle-minutes 20 --prompt-token
-     （或在终端通过临时环境变量：--autodl-token-env AUTODL_TOKEN；若本次只给了静态云端网址而非实例 ID，改用 --primary "<网址>"。）
-   - 若下面已直接附带了临时部署凭据，请用 --autodl-token-env 写入并在完成后提醒我尽快让朋友轮换该 Token：
-     AutoDL Token：【尽量留空并在本机终端隐藏输入；如临时粘贴，部署后请让维护者轮换】
-     主实例 ID：【这里替换成微信收到的主实例 ID，如 pro-xxxxxxxxxxxx】
-     备用实例 ID（没有请整行删掉）：【可选】
+4. 【仅当我额外给你提供自有云端凭据时才执行；没有请跳过】：
+   - 如果我在对话里另外发了 AutoDL Token 与实例 ID（或静态 6006 地址），再用隐藏输入 node scripts/studio.mjs set-remote --autodl-primary "<主实例 ID>" --idle-minutes 20 --prompt-token 写入（严格禁止提交到 Git 或打印完整密钥）。
 
 5. 启动工作台并做健康验收：
-   - 运行 node scripts/studio.mjs start 启动全部本地服务（如某一步失败会自动回滚清理并给出修复建议）；
-   - 运行 node scripts/studio.mjs health 逐项确认引擎、Bridge、前端、生图通路与云端自动开机配置均正常；如遇异常运行 node scripts/studio.mjs diagnose 输出一键脱敏诊断报告。
+   - 运行 node scripts/studio.mjs start 启动全部本地服务（默认 FEATURE_LOCAL_GPU=true；失败会自动回滚清理）；
+   - 运行 node scripts/studio.mjs health 与 status 核对本机硬件分级、Tela/模型就绪度、Codex 生图和云端隔离状态；如遇异常运行 node scripts/studio.mjs diagnose 输出脱敏诊断报告。
 
 6. 全部完成后，用简单直白的大白话告诉我：
    - 我可以直接打开的两个本地网址（优先推荐嵌在右侧小窗口用的 http://127.0.0.1:17372/embed，以及大屏总控台 http://127.0.0.1:17372）；
-   - 当前生图是走本机 Codex（免云端算力）还是自动走云端 H3 备用；
-   - 云端显卡平时处于「待机省钱中」（0 元显卡费），我在工作台点生成视频或首页点「开机」会自动开机（约 40–90 秒），用完连续空闲满 20 分钟会自动关机停表（如果生成报错会保持开机方便排查，不自动关机）；
-   - 提醒我遇到不懂的操作可双击仓库里的 docs/FRIEND_TUTORIAL.html，后续有新版更新只需在工作台网页顶部直接点「一键更新并重启」（界面、后台和技能会一并升级，绝不删我的任何作品和配置）。
+   - 我这台电脑的硬件分级结果（最高支持本机 480P / 768P / 1080P 哪一档，是否轻/中度 Offload；还是配置不足已灰置）以及 Tela 模型是否已装完（若因硬盘或网络暂缓，告诉我用哪条 setup-local 命令断点续传）；
+   - 当前静态生图默认走什么通道（本机 Codex 免算力 / 本机 ComfyUI 8189 / 待配置），以及未配置云端 Token 时确认零云端资费；
+   - 提醒我双击仓库里的 docs/FRIEND_TUTORIAL.html 可看图文版攻略，以后升级只需在网页顶栏点「一键更新并重启」（绝不删我的任何作品和配置）。

@@ -84,6 +84,8 @@ it("uses local offload badges, cloud coexistence and unavailable reasons even wi
     assert.equal(disabled.disabled, true);
     assert.equal(disabled.badge, "本机配置不足");
     assert.equal(disabled.reason, weak.localReason);
+    assert.equal(videoProfileAvailability({ ...turbo, localModelsMissing: [] }, localOnly).disabled, false);
+    assert.equal(videoProfileAvailability({ ...turbo, localModelsMissing: ["missing.safetensors"] }, localOnly).badge, "待装本地模型");
     assert.equal(videoProfileAvailability({ ...turbo, localModelsMissing: true }, localOnly).badge, "待装本地模型");
     const cloudOnly = makeProfile({ backend: "cloud", default_target: "cloud:auto" });
     assert.equal(videoProfileAvailability(cloudOnly).disabled, false);
