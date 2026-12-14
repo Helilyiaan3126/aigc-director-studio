@@ -35,33 +35,26 @@ class LocalGpuFeatureTests(unittest.TestCase):
             listing = compute_targets.list_compute_targets(cfg)
             return listing["features"]["localGpu"], [n for n in listing["targets"] if n["kind"] == "local"]
 
-        friend_cfg = {"STUDIO_EDITION": "friend", "LOCAL_COMFY_VIDEO_URL": "http://127.0.0.1:8188", "LOCAL_COMFY_IMAGE_URL": "http://127.0.0.1:8189"}
-        enabled, nodes = local_nodes(friend_cfg)
-        self.assertFalse(enabled)
-        self.assertEqual(nodes, [])
-        self.assertEqual(compute_targets.local_url(friend_cfg, "local:video"), "")
-
-        pro_cfg = dict(friend_cfg, STUDIO_EDITION="pro")
-        enabled, nodes = local_nodes(pro_cfg)
-        self.assertTrue(enabled)
-        self.assertEqual([n["mediaScope"] for n in nodes], ["video", "image"])
-        self.assertEqual(compute_targets.local_url(pro_cfg, "local:video"), "http://127.0.0.1:8188")
-
-        pro_off = dict(pro_cfg, FEATURE_LOCAL_GPU=False)
-        enabled, nodes = local_nodes(pro_off)
-        self.assertFalse(enabled)
-        self.assertEqual(nodes, [])
-
-        friend_on = dict(friend_cfg, FEATURE_LOCAL_GPU=True)
-        enabled, nodes = local_nodes(friend_on)
-        self.assertTrue(enabled)
-        self.assertEqual([n["id"] for n in nodes], ["local:video", "local:image"])
+        for edition in ("friend", "pro"):
+            cfg = {"STUDIO_EDITION": edition}
+            for flags in ({}, {"FEATURE_LOCAL_GPU": ""}, {"FEATURE_LOCAL_GPU": True}):
+                enabled, nodes = local_nodes({**cfg, **flags})
+                self.assertTrue(enabled)
+                self.assertEqual([n["id"] for n in nodes], ["local:video", "local:image", "local:tela"])
+                self.assertFalse(nodes[-1]["available"])
+                self.assertTrue(nodes[-1]["disabledReason"])
+            self.assertEqual(compute_targets.local_url(cfg, "local:video"), "http://127.0.0.1:8188")
+            for flag in (False, "false", "0", "no", "off"):
+                disabled = dict(cfg, FEATURE_LOCAL_GPU=flag)
+                self.assertEqual(local_nodes(disabled), (False, []))
+                self.assertEqual(compute_targets.local_url(disabled, "local:video"), "")
+        friend_on = dict(STUDIO_EDITION="friend", LOCAL_COMFY_IMAGE_URL="http://127.0.0.1:8189")
         route = compute_targets.resolve_shot_target
         cloud = dict(friend_on, REMOTE_COMFY_PRIMARY_URL="https://example.invalid")
         self.assertEqual(route({"compute_target": "local:image"}, {}, cloud), "local:image")
         self.assertEqual(route({"media_type": "image"}, {}, friend_on), "local:image")
         with self.assertRaises(ValueError):
-            route({"compute_target": "local:image"}, {}, friend_cfg)
+            route({"compute_target": "local:image"}, {}, dict(friend_on, FEATURE_LOCAL_GPU=False))
 
     def test_friend_local_tela_uses_feature_switch_and_opt_out(self):
         (self.root / "engine_config.json").write_text("{}")
@@ -81,7 +74,7 @@ class LocalGpuFeatureTests(unittest.TestCase):
                 cfg = engine_settings.load_engine_config()
                 self.assertFalse(cfg["LOCAL_TELA_ENABLED"])
                 self.assertEqual((cfg["TELA_BIN"], cfg["LOCAL_TELA_URL"]), ("", ""))
-                self.assertEqual(lanes(cfg), ["local:video", "local:image"] if cfg["FEATURE_LOCAL_GPU"] else [])
+                self.assertEqual(lanes(cfg), ["local:video", "local:image", "local:tela"] if cfg["FEATURE_LOCAL_GPU"] else [])
         with patch.dict(os.environ, TELA_BIN=""), patch("shutil.which", return_value=sys.executable):
             self.assertTrue(engine_settings.load_engine_config()["LOCAL_TELA_ENABLED"])
 

@@ -1,11 +1,14 @@
 import json
 import os
-import sys
 import shutil
+import sys
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
+LOCAL_COMFY_DEFAULTS = {"video": "http://127.0.0.1:8188", "image": "http://127.0.0.1:8189"}
 REMOTE_KEYS = ("REMOTE_COMFY_PRIMARY_URL", "REMOTE_COMFY_BACKUP_URL", "REMOTE_COMFY_TOKEN", "REMOTE_COMFY_AUTH_HEADER")
 AUTODL_KEYS = (
     "AUTODL_TOKEN",
@@ -21,7 +24,26 @@ def configure_console():
             stream.reconfigure(encoding="utf-8", errors="backslashreplace")
 
 
-def load_engine_config():
+def local_gpu_enabled(cfg: Mapping[str, object]) -> bool:
+    return str(cfg.get("FEATURE_LOCAL_GPU", "")).strip().lower() not in ("0", "false", "no", "off")
+
+
+def _tela_binary(explicit: str) -> str:
+    if explicit:
+        return os.path.expanduser(explicit)
+    bundled = ROOT.parent / ".studio-tools" / "tela" / "bin" / ("tela.exe" if os.name == "nt" else "tela")
+    return str(bundled) if bundled.is_file() else shutil.which("tela") or ""
+
+
+def _tela_models(explicit: str) -> str:
+    if explicit:
+        return os.path.expanduser(explicit)
+    home = Path(os.path.expanduser("~"))
+    candidates = (home / ".tela/models", home / "ComfyUI/models", ROOT.parent / ".studio-tools/tela-models")
+    return next((str(path) for path in candidates if path.is_dir()), "")
+
+
+def load_engine_config() -> dict[str, Any]:
     config_path = ROOT / "engine_config.json"
     if not config_path.is_file():
         config_path = ROOT / "engine_config.example.json"
@@ -54,22 +76,18 @@ def load_engine_config():
     ):
         value = str(env.get(key, cfg.get(key, default))).strip().lower()
         cfg[key] = value if value in allowed else default
-    raw_local_gpu = str(env.get("FEATURE_LOCAL_GPU", cfg.get("FEATURE_LOCAL_GPU", ""))).strip().lower()
-    if raw_local_gpu in ("1", "true", "yes", "on"):
-        cfg["FEATURE_LOCAL_GPU"] = True
-    elif raw_local_gpu in ("0", "false", "no", "off"):
-        cfg["FEATURE_LOCAL_GPU"] = False
-    else:
-        cfg["FEATURE_LOCAL_GPU"] = cfg["STUDIO_EDITION"] == "pro"
-    for kind, port in (("VIDEO", 8188), ("IMAGE", 8189)):
-        key = f"LOCAL_COMFY_{kind}_URL"
-        default = f"http://127.0.0.1:{port}" if cfg["FEATURE_LOCAL_GPU"] else ""
+    cfg["FEATURE_LOCAL_GPU"] = local_gpu_enabled(env if "FEATURE_LOCAL_GPU" in env else cfg)
+    for kind, default_url in LOCAL_COMFY_DEFAULTS.items():
+        key = f"LOCAL_COMFY_{kind.upper()}_URL"
+        default = default_url if cfg["FEATURE_LOCAL_GPU"] else ""
         raw = str(env.get(key) or cfg.get(key) or "").strip()
+        cfg[key + "_EXPLICIT"] = bool(raw)
         if raw.lower() in ("off", "none", "disabled"):
             cfg[key] = ""
         else:
             cfg[key] = (raw or default).rstrip("/")
-    def setting(key, default=""):
+
+    def setting(key: str, default: str = "") -> str:
         value = env.get(key, cfg.get(key, default))
         return str(value if value is not None else "").strip()
 
@@ -77,7 +95,7 @@ def load_engine_config():
         cfg["AUTODL_ERROR_HOLD_MAX_MINUTES"] = max(0, int(setting("AUTODL_ERROR_HOLD_MAX_MINUTES", "60")))
     except ValueError:
         cfg["AUTODL_ERROR_HOLD_MAX_MINUTES"] = 60
-    binary = setting("TELA_BIN") or shutil.which("tela") or ""
+    binary = _tela_binary(setting("TELA_BIN")) if cfg["FEATURE_LOCAL_GPU"] else ""
     url = setting("LOCAL_TELA_URL")
     flag = setting("LOCAL_TELA_ENABLED").lower()
     enabled = (cfg["FEATURE_LOCAL_GPU"] and flag not in ("0", "false", "no", "off")
@@ -85,7 +103,7 @@ def load_engine_config():
                and bool(flag in ("1", "true", "yes", "on") or binary or url))
     cfg.update(LOCAL_TELA_ENABLED=enabled, TELA_BIN=binary if enabled else "",
                LOCAL_TELA_URL=(url or "http://127.0.0.1:8765").rstrip("/") if enabled else "",
-               TELA_MODELS=setting("TELA_MODELS") if enabled else "", TELA_EXEC_MODE=setting("TELA_EXEC_MODE", "serve").lower(),
+               TELA_MODELS=_tela_models(setting("TELA_MODELS")) if enabled else "", TELA_EXEC_MODE=setting("TELA_EXEC_MODE", "serve").lower(),
                TELA_VRAM_BUDGET=setting("TELA_VRAM_BUDGET", "auto"), TELA_PIX_FMT=setting("TELA_PIX_FMT", "yuv420p"),
                TELA_PRELOAD_CODECS=setting("TELA_PRELOAD_CODECS", "auto").lower())
     if cfg["TELA_PRELOAD_CODECS"] not in ("auto", "on", "off"):

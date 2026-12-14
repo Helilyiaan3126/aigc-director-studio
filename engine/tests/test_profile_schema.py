@@ -23,6 +23,7 @@ if str(SRC_DIR) not in sys.path:
 
 import cloud_preflight
 import compiler
+import local_hardware
 import review_store
 import server
 
@@ -154,6 +155,11 @@ class ProfileSchemaTests(unittest.TestCase):
             return exc.code, dict(exc.headers.items()), parsed
 
     def test_builtin_profiles_schema_completeness_and_backward_compat(self) -> None:
+        hardware = local_hardware.evaluate_local_hardware(dict(gpuVendor="nvidia", vramTotalMb=16384, ramTotalGb=32))
+        self.enterContext(mock.patch.object(local_hardware, "get_local_hardware", return_value=hardware))
+        self.enterContext(mock.patch.object(local_hardware, "get_local_tela_status", return_value=dict(
+            enabled=True, binaryReady=True, modelsReady=True, missingModels=[])))
+        self.enterContext(mock.patch.dict("os.environ", FEATURE_LOCAL_GPU="true", LOCAL_TELA_URL="http://127.0.0.1:8765"))
         active = [f"{family}_{tier}p" for family in ("cloud_u32", "tela_w4a8_pika", "tela_fl2va_w4a8")
                   for tier in (480, 768, 1080)] + ["relayvsr_2k", "h3_image_t2i", "h3_image_edit"]
         for edition in ("friend", "pro"):
@@ -162,6 +168,7 @@ class ProfileSchemaTests(unittest.TestCase):
             self.assertEqual([p["id"] for p in enabled_profiles], active)
             self.assertEqual([p["order"] for p in enabled_profiles], list(range(10, 121, 10)))
             for p in enabled_profiles:
+                self.assertNotIn("localReady", p)
                 self.assertEqual(p["default_target"], "cloud:auto")
                 if p["id"] in active[:9]:
                     high = p["id"].endswith("1080p")
@@ -874,7 +881,7 @@ class ProfileSchemaTests(unittest.TestCase):
             self.assertEqual(run_res["batch_id"], batch_id)
             mock_enqueue.assert_called_once_with(run_res["job_id"])
 
-    @mock.patch.dict("os.environ", STUDIO_EDITION="friend", LOCAL_TELA_ENABLED="true")
+    @mock.patch.dict("os.environ", STUDIO_EDITION="friend", LOCAL_TELA_ENABLED="false")
     def test_u32_default_routing_overrides_square_upscale_and_preflight(self) -> None:
         first = str(self._make_dummy_png("u32_first.png"))
 

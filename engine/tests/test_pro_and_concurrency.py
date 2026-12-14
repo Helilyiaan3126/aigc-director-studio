@@ -106,11 +106,15 @@ class ProTests(unittest.TestCase):
             os.environ["STUDIO_EDITION"] = "invalid"
             friend_cfg = engine_settings.load_engine_config()
             self.assertEqual(friend_cfg["STUDIO_EDITION"], "friend")
-            with self.assertRaises(ValueError):
-                compute_targets.resolve_shot_target({"compute_target": "local:video"}, {}, dict(friend_cfg, LOCAL_COMFY_VIDEO_URL="http://127.0.0.1:8188"))
+            self.assertTrue(friend_cfg["FEATURE_LOCAL_GPU"])
+            self.assertEqual(compute_targets.resolve_shot_target({"compute_target": "local:video"}, {}, friend_cfg), "local:video")
         with self.assertRaises(ValueError):
             compute_targets.resolve_shot_target({"compute_target": "local:image"}, {}, cfg)
-        self.assertEqual(compute_targets.resolve_shot_target({}, {}, cfg), "local:video")
+        with patch.object(compute_targets, "_comfy_get_json", return_value=(503, None)):
+            with self.assertRaisesRegex(ValueError, "未配置云端 Token"):
+                compute_targets.resolve_shot_target({}, {}, cfg)
+        with patch.object(compute_targets, "_comfy_get_json", return_value=(200, {})):
+            self.assertEqual(compute_targets.resolve_shot_target({}, {}, cfg), "local:video")
         for pid, friend, pro in [("local_demo", False, True), ("legacy", True, False), ("archive", False, False)]:
             workflows.create_workflow(dict(id=pid, enabled=friend, pro_enabled=pro, graph=self.graph), self.profiles)
         with patch.dict(os.environ, {"H3_SHOW_ALL_PROFILES": "0"}):

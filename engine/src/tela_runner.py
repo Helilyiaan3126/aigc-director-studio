@@ -1,6 +1,5 @@
 """Local Tela HTTP daemon and one-shot command-line execution."""
 import atexit
-import ctypes
 import http.client
 import json
 import os
@@ -11,9 +10,11 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from typing import Any
 import uuid
 from urllib.parse import quote, urlsplit
 
+import local_hardware
 import remote_http_runner as remote
 from autodl_power import _comfy_get_json
 from comfy_progress import Progress
@@ -65,44 +66,15 @@ def _options(spec, keys):
     return args
 
 
-def _total_ram_gb():
-    if os.name == "nt":
-        class _MemStat(ctypes.Structure):
-            _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
-                        ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
-                        ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
-                        ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
-                        ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
-        st = _MemStat(dwLength=ctypes.sizeof(_MemStat))
-        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
-            return st.ullTotalPhys / (1024 ** 3)
-    elif hasattr(os, "sysconf"):
-        try:
-            return (os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")) / (1024 ** 3)
-        except (ValueError, OSError):
-            pass
-    return 64.0
+def _total_vram_mb() -> int:
+    return local_hardware.get_local_hardware()["vramTotalMb"]
 
 
-_GPU_VRAM_MB = None
+def _total_ram_gb() -> float:
+    return local_hardware.get_local_hardware()["ramTotalGb"]
 
 
-def _total_vram_mb():
-    global _GPU_VRAM_MB
-    if _GPU_VRAM_MB is not None:
-        return _GPU_VRAM_MB
-    try:
-        out = subprocess.check_output(
-            ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
-            text=True, timeout=3, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        _GPU_VRAM_MB = int(out.strip().splitlines()[0].strip())
-    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
-        _GPU_VRAM_MB = 0
-    return _GPU_VRAM_MB
-
-
-def _resolve_vram_budget(spec):
+def _resolve_vram_budget(spec: dict[str, Any]) -> str:
     raw = str(spec.get("vram_budget") or "auto").strip().lower()
     if raw and raw != "auto":
         return raw
@@ -110,6 +82,8 @@ def _resolve_vram_budget(spec):
         total = _total_vram_mb()
         if 13000 <= total <= 17500:
             return "12gb"
+        if 9800 <= total < 13000:
+            return "8gb"
     return "auto"
 
 
