@@ -1,4 +1,5 @@
-import type { JobProgress, ProfileSchema } from "./types.ts";
+import { computeStatusSchema, profileAvailabilitySchema } from "./compute.ts";
+import type { ComputeStatus, JobProgress, ProfileSchema } from "./types.ts";
 
 export class EngineClientError extends Error {
     status: number;
@@ -74,7 +75,7 @@ export function extractProgress(job: EngineJobRecord): JobProgress | undefined {
 
 export type EngineClient = {
     getBaseUrl: () => Promise<string>;
-    checkHealth: () => Promise<{ healthy: boolean; error?: string; data?: unknown }>;
+    checkHealth: () => Promise<{ healthy: boolean; error?: string; data?: unknown; compute?: ComputeStatus }>;
     getProfiles: (refresh?: boolean) => Promise<ProfileSchema[]>;
     dispatchWithoutGate: (
         shotSpec: Record<string, unknown>,
@@ -129,6 +130,7 @@ async function fetchJson<T>(
 function normalizeProfile(raw: Partial<Omit<ProfileSchema, "backend">> & { backend?: string }): ProfileSchema {
     const fps = typeof raw.fps === "number" ? raw.fps : 24;
     return {
+        ...profileAvailabilitySchema.parse(raw),
         supports_keyframe_guides: raw.supports_keyframe_guides,
         enabled: raw.enabled,
         pro_enabled: raw.pro_enabled,
@@ -202,8 +204,8 @@ export function createEngineClient(resolveEngineUrl: () => string | Promise<stri
                 if (!res.ok) {
                     return { healthy: false, error: `HTTP ${res.status}` };
                 }
-                const data = await res.json();
-                return { healthy: true, data };
+                const data: unknown = await res.json();
+                return { healthy: true, data, compute: computeStatusSchema.parse(data) };
             } catch (err) {
                 return {
                     healthy: false,

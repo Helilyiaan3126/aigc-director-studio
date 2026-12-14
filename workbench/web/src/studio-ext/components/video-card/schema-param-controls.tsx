@@ -1,5 +1,5 @@
 import { useId, useMemo } from "react";
-import { useStudioStore } from "@/studio-ext/stores/use-studio-store";
+import { useComputeStatus, useStudioStore } from "@/studio-ext/stores/use-studio-store";
 import { targetOptions, targetStatus } from "@/studio-ext/workflows-helpers";
 import { Lock } from "lucide-react";
 import { Input, InputNumber, Select, Switch, Tooltip } from "antd";
@@ -28,9 +28,8 @@ export function SchemaParamControls({
 }: SchemaParamControlsProps) {
     const targetLabel = useId();
     const edition = useStudioStore(s => s.edition);
-    const targets = useStudioStore(s => s.computeTargets);
-    const showTargets = edition === "pro" || targets.some(t => t.configured && t.kind === "local")
-        || targets.filter(t => t.configured && t.kind === "cloud").length > 1;
+    const { features, localHardware, localTela, computeTargets: targets } = useComputeStatus();
+    const showTargets = edition === "pro" || features?.localGpu !== false || targets.length > 0;
     const refreshTargets = useStudioStore(s => s.refreshTargets);
     const theme = canvasThemes[useThemeStore((s) => s.theme)];
     const effectiveConfig = useEffectiveConfig();
@@ -80,9 +79,13 @@ export function SchemaParamControls({
                                 <Select aria-labelledby={targetLabel} size={compact ? "small" : "middle"} onOpenChange={open => { if (open) void refreshTargets().catch(() => {}); }}
                                     value={computeTargetForSchema(String(params.compute_target ?? "auto"), schema)}
                                     onChange={value => setParam("compute_target", value)}
-                                    options={targetOptions(schema.kind, targets, isTelaProfile(schema) ? "tela" : undefined).map(o => {
+                                    popupMatchSelectWidth={false}
+                                    options={targetOptions(schema.kind, targets, isTelaProfile(schema) ? "tela" : undefined, {
+                                        features, localHardware, localTela, schema,
+                                    }).map(o => {
+                                        if (o.disabled || o.value.endsWith("auto")) return o;
                                         const status = targetStatus(targets.find(t => t.id === o.value));
-                                        return { ...o, label: o.value.endsWith("auto") ? o.label : <span><span className={status === "在线" ? "text-emerald-500" : status === "忙碌" ? "text-amber-500" : "text-stone-400"}>●</span> {o.label} · {status}</span> };
+                                        return { ...o, label: <span><span className={status === "在线" ? "text-emerald-500" : status === "忙碌" ? "text-amber-500" : "text-stone-400"}>●</span> {o.label} · {status}</span> };
                                     })}/>
                             </div>
                         )}

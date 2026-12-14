@@ -16,6 +16,7 @@ import compiler
 import compute_targets
 import engine_settings
 import executors
+import local_hardware
 import review_store
 import server
 import tela_runner
@@ -76,8 +77,15 @@ class TelaTests(unittest.TestCase):
         threading.Thread(target=lambda: self.daemon.serve_forever(.01), daemon=True).start()
         self.addCleanup(lambda: (self.daemon.shutdown(), self.daemon.server_close()))
         self.url = f"http://127.0.0.1:{self.daemon.server_port}"
-        self.enter(patch.dict(os.environ, STUDIO_EDITION="pro", LOCAL_TELA_ENABLED="true",
-                              LOCAL_TELA_URL=self.url, TELA_EXEC_MODE="serve", TELA_BIN="",
+        models = self.root / "models"
+        models.mkdir()
+        for path in local_hardware.REQUIRED_MODELS:
+            (models / Path(path).name).touch()
+        hardware = local_hardware.evaluate_local_hardware(dict(gpuVendor="nvidia", vramTotalMb=24576, ramTotalGb=64))
+        self.enter(patch.object(local_hardware, "get_local_hardware", return_value=hardware))
+        self.enter(patch.object(local_hardware, "_output", return_value='{"ok": true}'))
+        self.enter(patch.dict(os.environ, STUDIO_EDITION="pro", FEATURE_LOCAL_GPU="true", LOCAL_TELA_ENABLED="true",
+                              LOCAL_TELA_URL=self.url, TELA_EXEC_MODE="serve", TELA_BIN=sys.executable, TELA_MODELS=str(models),
                               LOCAL_COMFY_IMAGE_URL="off", LOCAL_COMFY_VIDEO_URL="off", AUTODL_TOKEN=""))
         # Keep developer cloud endpoints out of these loopback-only tests.
         config_root = self.root / "config"
@@ -367,7 +375,7 @@ ThreadingHTTPServer(('127.0.0.1', int(addr.split(':')[-1])), Handler).serve_fore
         for target in ("local:video", "local:image"):
             with self.assertRaisesRegex(ValueError, "不匹配"):
                 compute_targets.resolve_shot_target({"target": target}, profile, cfg)
-        self.assertEqual(compute_targets.resolve_shot_target({}, profile, cfg), "local:tela")
+        self.assertEqual(compute_targets.resolve_target_chain({}, profile, cfg), ["local:tela", "cloud:auto"])
         cfg["LOCAL_TELA_ENABLED"] = False
         self.assertEqual(compute_targets.resolve_shot_target({}, profile, cfg), "cloud:auto")
         with patch.dict(os.environ, STUDIO_EDITION="friend", REMOTE_COMFY_PRIMARY_URL=self.url):
@@ -444,7 +452,8 @@ ThreadingHTTPServer(('127.0.0.1', int(addr.split(':')[-1])), Handler).serve_fore
         clock = [0.0]
         manager = AutodlPowerManager(client_factory=lambda *_: cloud, probe_ready_fn=lambda *_: True,
                                      probe_queue_busy_fn=lambda *_: False, monotonic_fn=lambda: clock[0])
-        cfg = dict(engine_settings.load_engine_config(), AUTODL_TOKEN="test", AUTODL_PRIMARY_INSTANCE_UUID="p",
+        cfg = dict(engine_settings.load_engine_config(), LOCAL_TELA_ENABLED=False,
+                   AUTODL_TOKEN="test", AUTODL_PRIMARY_INSTANCE_UUID="p",
                    AUTODL_EXTRA_INSTANCES_JSON=[dict(slot="quality", uuid="q", manualOnly=True)],
                    AUTODL_IDLE_SHUTDOWN_MINUTES=1)
         ref = self.root / "ref.png"

@@ -1,4 +1,4 @@
-import type { ProfileSchema, ProfileSlotSchema, VideoCard } from "./types";
+import type { BridgeHealth, ComputeStatus, ProfileSchema, ProfileSlotSchema, VideoCard } from "./types";
 
 export const ENGINE_IMAGE_PREFIX = "engine:";
 export const CODEX_IMAGE_PROFILE_ID = "codex_builtin_image";
@@ -33,15 +33,54 @@ export function getEngineVideoProfiles(profiles: ProfileSchema[]) {
 export const DEFAULT_TURBO_VIDEO_PROFILE_ID = "tela_w4a8_pika_480p";
 export const FALLBACK_VIDEO_PROFILE_ID = "cloud_u32_768p";
 
-export function pickDefaultVideoProfile(profiles: ProfileSchema[]) {
-    const video = getEngineVideoProfiles(profiles);
-    return video.find(p => p.id === DEFAULT_TURBO_VIDEO_PROFILE_ID)
-        ?? video.find(p => p.id === FALLBACK_VIDEO_PROFILE_ID)
-        ?? video[0];
-}
-
 export function isTelaProfile(schema?: Pick<ProfileSchema, "backend" | "default_target"> | null) {
     return schema?.backend === "tela" || schema?.default_target === "local:tela";
+}
+
+type VideoCompute = ComputeStatus & Pick<BridgeHealth, "computeTargets">;
+
+export function videoProfileAvailability(profile: ProfileSchema, compute: VideoCompute = {}) {
+    const { features, localHardware, localTela, computeTargets } = compute;
+    const tela = isTelaProfile(profile);
+    const local = computeTargets?.find(t => t.id === (tela ? "local:tela" : "local:video"));
+    const legacyLocal = profile.default_target?.startsWith("local:") ?? profile.backend === "local";
+    const resolution = profile.id.match(/(?:^|_)(480p|768p|1080p)(?:_|$)/)?.[1];
+    const resolutionUnsupported = resolution && localHardware?.supportedResolutions?.some(r => r === resolution) === false;
+    const unsupported = profile.localSupported === false || local?.supported === false
+        || (tela && (localHardware?.localRunnable === false || resolutionUnsupported));
+    const modelsMissing = profile.localModelsMissing || (tela && (localTela?.modelsReady === false || local?.modelsReady === false));
+    const binaryMissing = tela && (localTela?.binaryReady === false || local?.binaryReady === false);
+    const localDetected = tela
+        ? localHardware?.localRunnable && localTela?.binaryReady && localTela.modelsReady
+        : local?.reachable || local?.online;
+    const canLocal = features?.localGpu !== false && !unsupported && !modelsMissing && !binaryMissing
+        && (profile.localReady ?? (localDetected || (!features && legacyLocal)));
+    const canCloud = features?.cloudConfigured !== false
+        && (profile.cloudReady ?? (features?.cloudConfigured === true || (!legacyLocal && profile.localReady !== true)));
+    const disabled = profile.runnable === false || (!canLocal && !canCloud);
+    if (disabled) {
+        const badge = tela && unsupported ? "本机配置不足"
+            : modelsMissing ? "待装本地模型"
+            : binaryMissing ? "待装本机引擎"
+            : !canCloud ? "需云端 Token" : "暂不可用";
+        const reason = profile.localReason || local?.disabledReason || (tela && localHardware?.reason) || badge;
+        return { disabled, canLocal, canCloud, badge, reason };
+    }
+    const offload = profile.localOffloadLevel ?? local?.offloadLevel ?? localHardware?.offloadLevel;
+    const badge = canLocal && canCloud ? "本机+云端"
+        : canCloud ? "仅云端"
+        : !tela ? "本机"
+        : offload === "light" ? "本机 · 轻Offload"
+        : offload === "moderate" ? "本机 · 中度Offload" : "本机 · Tela";
+    return { disabled, canLocal, canCloud, badge, reason: canLocal ? "" : profile.localReason };
+}
+
+export function pickDefaultVideoProfile(profiles: ProfileSchema[], compute?: VideoCompute) {
+    const video = profiles.filter(p => p.kind === "video");
+    const runnable = video.filter(p => !videoProfileAvailability(p, compute).disabled);
+    return runnable.find(p => p.id === DEFAULT_TURBO_VIDEO_PROFILE_ID && p.localReady !== false && (p.localReady || !p.cloudReady))
+        ?? runnable.find(p => p.id === FALLBACK_VIDEO_PROFILE_ID && p.cloudReady !== false)
+        ?? runnable[0] ?? video[0];
 }
 
 export function computeTargetForSchema(target: string, schema: ProfileSchema) {
@@ -153,6 +192,25 @@ export function resolveVideoHandoffProfileId(
         return existingProfileId;
     }
     return fallbackProfileId;
+}
+
+export function videoHandoffProfiles(profiles: ProfileSchema[], compute: VideoCompute) {
+    const runnable = profiles.filter(p => p.kind === "video" && !videoProfileAvailability(p, compute).disabled);
+    const firstFrame = runnable.filter(p => p.slots.some(slot => slot.key === "first_frame"));
+    const preferred = (family: string) => firstFrame.find(p => p.id === family + "768p")
+        ?? firstFrame.find(p => p.id.startsWith(family));
+    const tela = preferred("tela_fl2va_w4a8_");
+    return {
+        u32: preferred("cloud_u32_"),
+        tela,
+        forCard(profileId: string, slot: "first_frame" | "last_frame") {
+            const compatible = runnable.filter(p => p.slots.some(s => s.key === slot));
+            const fallback = compatible.find(p => p === tela) ?? compatible.find(p => p.id === "fl2va_8step") ?? compatible[0];
+            if (!fallback) return undefined;
+            const id = resolveVideoHandoffProfileId(profileId, slot, profiles, fallback.id);
+            return compatible.find(p => p.id === id);
+        },
+    };
 }
 
 export function defaultParamsForSchema(schema?: ProfileSchema | null): Record<string, unknown> {

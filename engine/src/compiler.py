@@ -18,7 +18,8 @@ from functools import wraps
 from pathlib import Path
 from typing import Any
 
-from compute_targets import cloud_slots, tela_available
+import local_hardware
+from compute_targets import cloud_slots, local_gpu_enabled, tela_available
 from engine_settings import ROOT as ENGINE_ROOT, load_engine_config
 
 PROFILES_DIR = ENGINE_ROOT / "profiles"
@@ -722,11 +723,13 @@ def _append_upscale(graph, template_path, width, height, prefix):
     relay["14"]["inputs"]["filename_prefix"] = prefix + "_2k"
 
 
-def default_video_profile_id(profiles, cfg=None):
+def default_video_profile_id(profiles: dict[str, dict[str, Any]], cfg: dict[str, Any] | None = None) -> str:
     cfg = load_engine_config() if cfg is None else cfg
     turbo = "tela_w4a8_pika_480p"
-    if (cfg.get("STUDIO_EDITION") == "pro" and cfg.get("LOCAL_TELA_ENABLED")
-            and turbo in profiles and profiles[turbo].get("pro_enabled") is not False):
+    visibility = "pro_enabled" if cfg.get("STUDIO_EDITION") == "pro" else "enabled"
+    if (turbo in profiles and profiles[turbo].get(visibility) is not False
+            and local_gpu_enabled(cfg) and tela_available(cfg)
+            and "480p" in local_hardware.get_local_hardware()["supportedResolutions"]):
         return turbo
     cloud = "cloud_u32_768p"
     if cloud in profiles:

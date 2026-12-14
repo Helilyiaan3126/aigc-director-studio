@@ -2,9 +2,9 @@ import { useEffect, useMemo, useRef } from "react";
 import { RefreshCw, Settings } from "lucide-react";
 import { App, Button, Select, Tag, Tooltip } from "antd";
 
-import { getEngineVideoProfiles, getEngineWorkflowStatus, isTelaProfile, isEngineImageModel } from "@/studio-ext/schema-helpers";
+import { getEngineVideoProfiles, getEngineWorkflowStatus, isEngineImageModel, videoProfileAvailability } from "@/studio-ext/schema-helpers";
 import { useEngineProfilesStore } from "@/studio-ext/stores/use-engine-profiles-store";
-import { useStudioStore } from "@/studio-ext/stores/use-studio-store";
+import { useComputeStatus, useStudioStore } from "@/studio-ext/stores/use-studio-store";
 import type { ProfileSchema } from "@/studio-ext/types";
 import { modelOptionLabel, selectableModelsByCapability, useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
 
@@ -37,6 +37,7 @@ type VideoCardModelPickerProps = {
 export function VideoCardModelPicker({ value, onChange, compact = false, className, disabled = false }: VideoCardModelPickerProps) {
     const { message } = App.useApp();
     const engineUrl = useStudioStore((s) => s.engineUrl);
+    const compute = useComputeStatus();
     const allProfiles = useEngineProfilesStore((s) => s.profiles);
     const profiles = useMemo(() => getEngineVideoProfiles(allProfiles), [allProfiles]);
     const loading = useEngineProfilesStore((s) => s.loading);
@@ -69,21 +70,21 @@ export function VideoCardModelPicker({ value, onChange, compact = false, classNa
 
     const options = useMemo(() => {
         const engineOpts = profiles.map((p) => {
-            
-            const tela = isTelaProfile(p);
-            const isRemote = !p.default_target?.startsWith("local:") && (tela || p.backend !== "local");
-            const badge = isRemote ? (tela ? "云端 · 极速" : "云端显卡") : (tela ? "本机 · Tela" : "本机");
+            const { badge, canLocal, disabled, reason } = videoProfileAvailability(p, compute);
             return {
                 value: p.id,
+                disabled,
                 label: (
-                    <div className="flex items-center justify-between gap-2">
-                        <span className="truncate">{p.label || p.id}</span>
-                        <Tag className="!m-0 shrink-0 !text-[10px]" color={isRemote ? "blue" : "green"}>
-                            {badge}
-                        </Tag>
-                    </div>
+                    <Tooltip title={reason}>
+                        <div className="flex items-center justify-between gap-2">
+                            <span className="truncate">{p.label || p.id}</span>
+                            <Tag className="!m-0 shrink-0 !text-[10px]" color={disabled ? "default" : canLocal ? "green" : "blue"}>
+                                {badge}
+                            </Tag>
+                        </div>
+                    </Tooltip>
                 ),
-                searchText: `${p.id} ${p.label} ${p.summary}`,
+                searchText: `${p.id} ${p.label} ${p.summary} ${badge}`,
             };
         });
 
@@ -101,7 +102,7 @@ export function VideoCardModelPicker({ value, onChange, compact = false, classNa
         }));
 
         const status = getEngineWorkflowStatus(profiles, engineHealthy);
-        const groups: Array<{ label: string; options: Array<(typeof engineOpts)[number] & { disabled?: boolean }> }> = [];
+        const groups: Array<{ label: string; options: Array<{ value: string; label: React.ReactNode; searchText: string; disabled?: boolean }> }> = [];
         if (status.hasProfiles) {
             groups.push({ label: status.groupLabel, options: engineOpts });
         }
@@ -141,7 +142,7 @@ export function VideoCardModelPicker({ value, onChange, compact = false, classNa
             });
         }
         return groups;
-    }, [cloudModels, effectiveConfig, engineHealthy, engineUrl, normalizedSelectValue, profiles]);
+    }, [cloudModels, compute, effectiveConfig, engineHealthy, engineUrl, normalizedSelectValue, profiles]);
 
     const isCloud = isCloudModelId(normalizedSelectValue, profiles);
     const cloudName = normalizedSelectValue ? extractCloudModelName(normalizedSelectValue) : "";

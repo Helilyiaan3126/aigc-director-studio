@@ -420,9 +420,10 @@ export function createBridgeServer(options: BridgeServerOptions) {
                 resolveEngineUrl(),
                 engineClient.checkHealth(),
             ]);
+            const cloudConfigured = health.compute?.features?.cloudConfigured !== false;
             const [remoteComfy, cloudPower] = await Promise.all([
-                resolveRemoteComfyHealth(probeRemote, health.data),
-                resolveCloudPowerHealth(probeRemote, health.healthy, engineUrl, health.data),
+                cloudConfigured ? resolveRemoteComfyHealth(probeRemote, health.data) : undefined,
+                cloudConfigured ? resolveCloudPowerHealth(probeRemote, health.healthy, engineUrl, health.data) : null,
             ]);
             const payload: BridgeHealth = {
                 ok: true,
@@ -432,6 +433,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
                 activeProject: cfg.active_project ?? null,
                 engineUrl,
                 edition: configuredEdition() ?? engineEdition(health.data),
+                ...health.compute,
                 ...(health.data && typeof health.data === "object" && "targets" in health.data && Array.isArray(health.data.targets)
                     ? { computeTargets: health.data.targets } : {}),
                 engineHealthy: health.healthy,
@@ -935,9 +937,10 @@ export function createBridgeServer(options: BridgeServerOptions) {
                     if (typeof body.profileId !== "string" || !body.profileId.trim()) {
                         try {
                             const videos = (await engineClient.getProfiles()).filter(p => p.kind === "video");
-                            defaultProfileId = videos.find(p => p.id === "tela_w4a8_pika_480p")?.id
-                                ?? videos.find(p => p.id === "cloud_u32_768p")?.id
-                                ?? videos[0]?.id ?? defaultProfileId;
+                            const runnable = videos.filter(p => p.runnable !== false && !(p.localReady === false && p.cloudReady === false));
+                            defaultProfileId = runnable.find(p => p.id === "tela_w4a8_pika_480p" && p.localReady !== false && (p.localReady || !p.cloudReady))?.id
+                                ?? runnable.find(p => p.id === "cloud_u32_768p" && p.cloudReady !== false)?.id
+                                ?? runnable[0]?.id ?? videos[0]?.id ?? defaultProfileId;
                         } catch {
                             // 离线时仍可创建视频卡。
                         }

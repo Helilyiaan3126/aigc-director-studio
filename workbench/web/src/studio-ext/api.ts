@@ -4,7 +4,7 @@ import type {
     AnnotationAnchor,
     AnnotationStatus,
     AssetTreeNode,
-    StudioEdition, ComputeTargetInfo, WorkflowDetailResponse, WorkflowRecord, WorkflowPreflightResult, WorkflowPreflightAllResponse,
+    StudioEdition, ComputeTargetsResponse, WorkflowDetailResponse, WorkflowRecord, WorkflowPreflightResult, WorkflowPreflightAllResponse,
     BridgeHealth,
     BranchSandboxInfo,
     BranchListResponse,
@@ -143,7 +143,7 @@ export const studioApi = {
     createBranchShortcut: (slug: string) => branchRequest<SandboxResponse & { desktopShortcut: string }>(branchPath(slug) + "/shortcut", { method: "POST" }),
     removeBranchSandbox: (slug: string, opts?: { deleteBranch?: boolean }) =>
         branchRequest<{ ok: boolean; slug: string }>(branchPath(slug) + (opts?.deleteBranch ? "?deleteBranch=1" : ""), { method: "DELETE" }),
-    getComputeTargets: (opts?: { probe?: boolean }) => requestJson<{ edition: StudioEdition; concurrencyMode: string; preferredSlot: string; targets: ComputeTargetInfo[] }>("/api/engine/targets" + (opts?.probe ? "?probe=1" : "")),
+    getComputeTargets: (opts?: { probe?: boolean }) => requestJson<ComputeTargetsResponse>("/api/engine/targets" + (opts?.probe ? "?probe=1" : "")),
     listWorkflows: () => requestJson<{ ok: boolean; edition: StudioEdition; workflows: WorkflowRecord[] }>(workflows),
     getWorkflow: (id: string) => requestJson<WorkflowDetailResponse>(workflowPath(id)),
     createWorkflow: (payload: WorkflowUpdate & { id: string; clone_from?: string }) => requestJson<WorkflowDetailResponse>(workflows, jsonBody("POST", payload)),

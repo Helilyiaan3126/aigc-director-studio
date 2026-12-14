@@ -8,7 +8,76 @@ it("defaults release branches to friend and offers only unmounted local branches
     assert.equal(defaultEditionForBranch("release-candidate"), "pro");
     assert.deepEqual(unmountedBranches(["dev", "main"], [{ branch: "dev" }]), ["main"]);
 });
-import { releaseGroup, targetOptions, targetStatus } from "../../src/studio-ext/workflows-helpers.ts";
+import { localGpuOverview, releaseGroup, targetOptions, targetStatus } from "../../src/studio-ext/workflows-helpers.ts";
+import type { LocalHardwareReport, LocalTelaStatus } from "../../src/studio-ext/types.ts";
+
+const localHardware: LocalHardwareReport = {
+    probed: true, platform: "win32", gpuVendor: "NVIDIA", gpuName: "Test GPU", vramTotalMb: 8192, vramFreeMb: null,
+    computeCap: 8.6, ramTotalGb: 32, ramAvailGb: 24, tier: "tier_480p_offload", localRunnable: true,
+    offloadLevel: "moderate", recommendedVramBudget: "8gb", maxResolution: "480p", supportedResolutions: ["480p"],
+    summary: "8 GB · 480p", reason: "",
+};
+const localTela: LocalTelaStatus = {
+    binaryReady: true, binaryPath: "tela", modelsDir: "models", modelsReady: true, missingModels: [], presentModels: ["model"],
+};
+const localOnly = { features: { localGpu: true, cloudConfigured: false }, localHardware, localTela };
+
+it("keeps weak hardware visible, explains missing setup and shows ready hardware in the overview", () => {
+    const weak = { ...localOnly, localHardware: { ...localHardware, localRunnable: false, reason: "显存不足" } };
+    assert.equal(localGpuOverview(weak).title, "配置不足（已灰置）");
+    assert.equal(localGpuOverview(weak).description, "显存不足");
+    const target = targetOptions("video", [{ id: "local:tela", configured: false }], "tela", weak).find(o => o.value === "local:tela");
+    assert.equal(target?.disabled, true);
+    assert.match(target?.label ?? "", /配置不足 · 已灰置/);
+    for (const key of ["binaryReady", "modelsReady"]) {
+        const missing = { ...localOnly, localTela: { ...localTela, [key]: false } };
+        const overview = localGpuOverview(missing);
+        assert.equal(overview.title, "待装本机引擎/模型");
+        assert.equal(overview.setup, "node scripts/studio.mjs setup-local");
+        const option = targetOptions("video", [], "tela", missing).find(o => o.value === "local:tela");
+        assert.equal(option?.disabled, true);
+        assert.match(option?.label ?? "", key === "binaryReady" ? /待装本机引擎/ : /待装模型/);
+    }
+    assert.equal(localGpuOverview(localOnly).title, "本机可跑 · Tela W4A8");
+    assert.equal(localGpuOverview(localOnly).description, localHardware.summary);
+});
+
+it("disables every cloud slot without a token and enforces the selected Tela resolution", () => {
+    const targets = [{ id: "local:tela", configured: true }, { id: "cloud:extra", configured: true }];
+    for (const resolution of ["480p", "768p", "1080p"]) {
+        const options = targetOptions("video", targets, "tela", {
+            ...localOnly, schema: { id: "tela_fl2va_w4a8_" + resolution },
+        });
+        const local = options.find(o => o.value === "local:tela");
+        assert.ok(local);
+        assert.equal(Boolean(local.disabled), resolution !== "480p");
+        if (local.disabled) assert.match(local.label, /本机不支持此分辨率/);
+        const cloud = options.filter(o => o.value.startsWith("cloud:"));
+        assert.deepEqual(cloud.map(o => o.value), ["cloud:auto", "cloud:primary", "cloud:backup", "cloud:extra"]);
+        for (const option of cloud) {
+            assert.equal(option.disabled, true);
+            assert.match(option.label, /未配置 Token · 无资费/);
+        }
+    }
+    const unsupported = targetOptions("video", [{ id: "local:tela", supported: false }], "tela", localOnly);
+    assert.equal(unsupported.find(o => o.value === "local:tela")?.disabled, true);
+});
+
+it("allows ready local and cloud targets together, and disables stopped ComfyUI lanes", () => {
+    const dual = { ...localOnly, features: { localGpu: true, cloudConfigured: true } };
+    const options = targetOptions("video", [
+        { id: "local:tela", configured: true }, { id: "cloud:primary", configured: true },
+    ], "tela", dual);
+    assert.deepEqual(options.filter(o => !o.disabled).map(o => o.value), ["auto", "local:tela", "cloud:auto", "cloud:primary"]);
+    for (const kind of ["video", "image"]) {
+        const id = "local:" + kind;
+        const off = targetOptions(kind, [{ id, configured: true, reachable: false }], "remote_http", dual);
+        assert.equal(off.find(o => o.value === id)?.disabled, true);
+        assert.match(off.find(o => o.value === id)?.label ?? "", /本机未运行/);
+        const on = targetOptions(kind, [{ id, online: true }], "remote_http", localOnly);
+        assert.ok(on.some(o => o.value === id && !o.disabled));
+    }
+});
 
 it("offers the matching local GPU alongside every cloud destination", () => {
     const tela = { value: "local:tela", label: "本机 Tela（极速直跑）" };

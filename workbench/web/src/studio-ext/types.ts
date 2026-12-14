@@ -1,3 +1,7 @@
+import type { ComputeStatus, ProfileAvailability, TargetAvailability } from "../../../bridge/src/types";
+
+export type { ComputeStatus, LocalHardwareReport, LocalTelaStatus } from "../../../bridge/src/types";
+
 export type StudioConfig = {
     studio_root: string;
     active_project: string | null;
@@ -101,13 +105,29 @@ export interface BranchListResponse {
     launcherDir: string;
     sandboxes: BranchSandboxInfo[];
 }
-export type ComputeTargetInfo = { configured?: boolean; id: string; label?: string; kind?: "local" | "cloud"; maskedHost?: string; online?: boolean | null; busy?: boolean; reachable?: boolean | null; status?: string };
+export type ComputeTargetInfo = TargetAvailability & {
+    id: string;
+    configured?: boolean;
+    label?: string;
+    kind?: "local" | "cloud";
+    maskedHost?: string;
+    online?: boolean | null;
+    busy?: boolean;
+    reachable?: boolean | null;
+    status?: string;
+};
+export type ComputeTargetsResponse = ComputeStatus & {
+    edition: StudioEdition;
+    concurrencyMode: string;
+    preferredSlot: string;
+    targets: ComputeTargetInfo[];
+};
 export type CloudPowerSlotStatus = Omit<CloudPowerStatus, "slots"> & { slot: string; label?: string };
 export type WorkflowRecord = Partial<ProfileSchema> & { id: string; node_types?: string[]; model_refs?: unknown[] };
 export type WorkflowDetailResponse = { ok: boolean; workflow: WorkflowRecord; manifest: Record<string, unknown>; graph: Record<string, unknown> };
 export type WorkflowPreflightResult = { ok: boolean; reachable: boolean; target: string; source: string; maskedHost: string; nodeCount?: number; missing_nodes: unknown[]; missing_models: unknown[]; invalid_enums: unknown[]; missing_required_inputs: unknown[] };
 export type WorkflowPreflightAllResponse = Omit<WorkflowPreflightResult, "missing_nodes" | "missing_models" | "invalid_enums" | "missing_required_inputs"> & { results: (WorkflowPreflightResult & { id?: string; profile_id?: string })[] };
-export type ProfileSchema = {
+export type ProfileSchema = ProfileAvailability & {
     enabled?: boolean;
     pro_enabled?: boolean;
     default_target?: string;
@@ -252,7 +272,7 @@ export type CloudPowerStatus = {
     checkedAt?: string;
 };
 
-export type BridgeHealth = {
+export type BridgeHealth = ComputeStatus & {
     edition?: StudioEdition;
     computeTargets?: ComputeTargetInfo[];
     ok: boolean;

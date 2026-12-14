@@ -24,6 +24,7 @@ from compiler import (
 )
 from executors import active_lanes, active_slots, enqueue_job, ensure_worker
 from compute_targets import cloud_slots, list_compute_targets, tela_available
+from local_hardware import annotate_profile_availability
 import workflow_manager as workflows
 from cloud_preflight import run_preflight
 from review_store import (
@@ -47,6 +48,18 @@ def _visible_workflows(rows, cfg):
             or (available and pro)
             or (row.get("pro_enabled" if pro else "enabled")
                 and (available or row.get("default_target", "").startswith("cloud:")))]
+
+
+def _annotated_profiles(rows: list[dict[str, Any]], cfg: dict[str, Any]) -> list[dict[str, Any]]:
+    discovery = list_compute_targets(cfg)
+    features = discovery["features"]
+    comfy = {row["mediaScope"]: row["comfyReady"] for row in discovery["targets"]
+             if row["kind"] == "local" and "comfyReady" in row}
+    return [annotate_profile_availability(
+        row, hardware=discovery["localHardware"], tela=discovery["localTela"],
+        local_enabled=features["localGpu"], cloud_ready=features["cloudConfigured"],
+        comfy_ready=comfy.get("image" if row.get("kind") == "image" else "video", False),
+    ) for row in rows]
 
 
 def _busy_cloud_slots(cfg):
@@ -126,6 +139,8 @@ class H3Handler(BaseHTTPRequestHandler):
                 "edition": cfg.get("STUDIO_EDITION", "friend"),
                 "execution_mode": "hybrid" if discovery["features"]["localGpu"] else "remote_http",
                 "features": discovery["features"],
+                "localHardware": discovery["localHardware"],
+                "localTela": discovery["localTela"],
                 "targets": discovery["targets"],
                 "remote_http": endpoint_status(cfg),
                 "autodl": cloud_status,
@@ -146,8 +161,9 @@ class H3Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/profiles":
+            cfg = load_engine_config()
             profiles = list_profiles(include_disabled=True if query.get("scope") == ["all"] else None)
-            self._send_json({"profiles": _visible_workflows(profiles, load_engine_config())})
+            self._send_json({"profiles": _annotated_profiles(_visible_workflows(profiles, cfg), cfg)})
             return
 
         if path == "/api/batches":
@@ -213,7 +229,9 @@ class H3Handler(BaseHTTPRequestHandler):
             if body is not None and not isinstance(body, dict):
                 raise ValueError("请求体必须为对象")
             if method == "GET" and not tail:
-                result = {"ok": True, "edition": cfg.get("STUDIO_EDITION", "friend"), "workflows": _visible_workflows(workflows.list_workflows(), cfg)}
+                rows = _visible_workflows(workflows.list_workflows(), cfg)
+                result = {"ok": True, "edition": cfg.get("STUDIO_EDITION", "friend"),
+                          "workflows": _annotated_profiles(rows, cfg)}
             elif method == "GET" and len(tail) == 1:
                 workflow = workflows.get_workflow(tail[0])
                 if not _visible_workflows([workflow["workflow"]], cfg):
@@ -264,6 +282,8 @@ class H3Handler(BaseHTTPRequestHandler):
             else:
                 self._send_json({"error": "未知工作流路由"}, 404)
                 return True
+            if "workflow" in result:
+                result["workflow"] = _annotated_profiles([result["workflow"]], cfg)[0]
             self._send_json(result, 201 if method == "POST" and not tail else 200)
         except FileNotFoundError:
             self._send_json({"error": "工作流不存在"}, 404)
@@ -302,7 +322,8 @@ class H3Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/profiles/reload":
-            self._send_json({"ok": True, "profiles": list_profiles()})
+            cfg = load_engine_config()
+            self._send_json({"ok": True, "profiles": _annotated_profiles(_visible_workflows(list_profiles(), cfg), cfg)})
             return
 
         if path == "/api/cloud/wake":

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Button, Input, Modal, Popconfirm, Segmented, Select, Switch, Tag } from "antd";
 import { Link } from "react-router-dom";
 import { studioApi } from "../api";
-import { useStudioStore } from "../stores/use-studio-store";
+import { useComputeStatus, useStudioStore } from "../stores/use-studio-store";
 import { useEngineProfilesStore } from "../stores/use-engine-profiles-store";
 import type { WorkflowDetailResponse, WorkflowPreflightResult, WorkflowRecord } from "../types";
 import { labels, releaseGroup, targetOptions } from "../workflows-helpers";
@@ -26,11 +26,13 @@ function Manager() {
     const [kind, setKind] = useState("全部"),
         [edition, setEdition] = useState("全部"),
         [query, setQuery] = useState("");
-    const targets = useStudioStore(s => s.computeTargets);
-    const probeOptions = targetOptions(undefined, targets).filter(o => o.value !== "auto" && o.value !== "cloud:auto");
+    const compute = useComputeStatus();
+    const targets = compute.computeTargets;
+    const probeOptions = targetOptions(undefined, targets, undefined, compute).filter(o => o.value !== "auto" && o.value !== "cloud:auto");
     const [probeTarget, setTarget] = useState("local:video"),
         [results, setResults] = useState<Record<string, WorkflowPreflightResult>>({});
-    const target = probeOptions.some(o => o.value === probeTarget) ? probeTarget : "cloud:primary";
+    const target = probeOptions.some(o => o.value === probeTarget && !o.disabled) ? probeTarget
+        : probeOptions.find(o => !o.disabled)?.value ?? "";
     const [detail, setDetail] = useState<WorkflowDetailResponse>(),
         [report, setReport] = useState<WorkflowPreflightResult[]>();
     const [creating, setCreating] = useState(false),
@@ -87,7 +89,8 @@ function Manager() {
                 <div className="flex flex-wrap gap-2">
                     <Select
                         aria-label="批量预检显卡"
-                        value={target}
+                        value={target || undefined}
+                        placeholder="暂无可用显卡"
                         options={probeOptions}
                         onChange={(v) => {
                             setTarget(v);
@@ -98,7 +101,7 @@ function Manager() {
                         刷新
                     </Button>
                     <Button
-                        disabled={busy}
+                        disabled={busy || !target}
                         onClick={() =>
                             run(async () => {
                                 const batch = await studioApi.preflightAllWorkflows({ target, include_disabled: true });
@@ -170,7 +173,7 @@ function Manager() {
                                 </Button>
                                 <Button onClick={() => create(w.id)}>克隆</Button>
                                 <Button
-                                    disabled={busy}
+                                    disabled={busy || !target}
                                     onClick={() =>
                                         run(async () => {
                                             const r = await studioApi.preflightWorkflow(w.id, { target });
