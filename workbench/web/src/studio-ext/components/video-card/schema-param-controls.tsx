@@ -167,7 +167,7 @@ function ParamField({
                     min={param.min}
                     max={param.max}
                     step={param.step ?? 1}
-                    value={typeof value === "number" ? value : Number(value ?? param.default ?? 0)}
+                    value={value == null ? null : Number(value)}
                     onChange={(v) => onChange(v ?? param.default)}
                 />
             ) : param.type === "boolean" ? (

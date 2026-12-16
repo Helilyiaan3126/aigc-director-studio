@@ -160,17 +160,17 @@ class ProfileSchemaTests(unittest.TestCase):
         self.enterContext(mock.patch.object(local_hardware, "get_local_tela_status", return_value=dict(
             enabled=True, binaryReady=True, modelsReady=True, missingModels=[])))
         self.enterContext(mock.patch.dict("os.environ", FEATURE_LOCAL_GPU="true", LOCAL_TELA_URL="http://127.0.0.1:8765"))
-        active = [f"{family}_{tier}p" for family in ("cloud_u32", "tela_w4a8_pika", "tela_fl2va_w4a8")
-                  for tier in (480, 768, 1080)] + ["relayvsr_2k", "h3_image_t2i", "h3_image_edit"]
+        active = ["tela_hybrid_w4a8_480p", "tela_hybrid_int8_768p", "tela_hybrid_int8_1080p",
+                  "tela_upscale_relayvsr_2x", "tela_extend_w4a8", "tela_dub_w4a8", "h3_image_t2i", "h3_image_edit"]
         for edition in ("friend", "pro"):
             with mock.patch.dict("os.environ", STUDIO_EDITION=edition, FEATURE_LOCAL_GPU="false"):
                 enabled_profiles = compiler.list_profiles(self._orig_profiles_dir)
             self.assertEqual([p["id"] for p in enabled_profiles], active)
-            self.assertEqual([p["order"] for p in enabled_profiles], list(range(10, 121, 10)))
+            self.assertEqual([p["order"] for p in enabled_profiles], [10, 20, 30, 40, 50, 60, 110, 120])
             for p in enabled_profiles:
                 self.assertNotIn("localReady", p)
                 self.assertEqual(p["default_target"], "cloud:auto")
-                if p["id"] in active[:9]:
+                if p["id"] in active[:3]:
                     high = p["id"].endswith("1080p")
                     self.assertEqual(p["target_chain"], ["cloud:quality", "cloud:auto"] if high else ["cloud:auto"])
                     self.assertEqual(p["vram_tier"], "high" if high else "standard")
@@ -183,7 +183,7 @@ class ProfileSchemaTests(unittest.TestCase):
             shot = compiler.compile_shot(dict(project_id="p", shot_id="s", output_dir=str(self.tmp_out),
                                               prompt_zh="柔光", refs=[str(self._make_dummy_png("turbo.png"))]),
                                          profiles_dir=self._orig_profiles_dir)
-            self.assertEqual(shot["profile"], "tela_w4a8_pika_480p")
+            self.assertEqual(shot["profile"], "tela_hybrid_w4a8_480p")
         profiles = compiler.list_profiles(self._orig_profiles_dir, include_disabled=True)
         by_id = {p["id"]: p for p in profiles}
 
@@ -207,9 +207,11 @@ class ProfileSchemaTests(unittest.TestCase):
             "moss_image_anime_t2i",
             "fl2va_anime2d_768p",
         }
+        expected_ids.update(active)
         expected_ids.update(f"tela_w4a8_pika_{tier}p" for tier in (480, 768, 1080))
         expected_ids.update(f"tela_fl2va_w4a8_{tier}p" for tier in (480, 768, 1080))
         expected_ids.update({"hybrid_cobijada_768p", "tela_t2v_int8", "tela_fl2va_int8", "tela_ref2va_int8"})
+        expected_ids.update(["tela_upscale_relayvsr_2x", "tela_extend_w4a8", "tela_dub_w4a8"])
         self.assertEqual(expected_ids, set(by_id))
 
         backward_keys = {
@@ -233,7 +235,7 @@ class ProfileSchemaTests(unittest.TestCase):
                     self.assertRegex(v, r"^\d+x\d+$", f"{pid} preset {k}={v}")
                 required = {slot["key"] for slot in p["slots"] if slot["required"]}
                 refs_payload = {key: image for key in required - {"input_video"}}
-                if p["mode"] == "ref2va" and not refs_payload:
+                if p["mode"] in ("ref2va", "hybrid") and not refs_payload:
                     refs_payload = {"image1": image}
                 shot = compiler.compile_shot({
                     "project_id": "test", "shot_id": pid, "profile": pid,
@@ -662,7 +664,7 @@ class ProfileSchemaTests(unittest.TestCase):
         self.assertEqual(shot["prompt_exec"], "柔光")
         self.assertEqual(shot["graph"]["32"]["inputs"]["width"], 1040)
         with self.assertRaisesRegex(compiler.CompileError, "32 的倍数"):
-            compiler.resolve_dimensions(compiler.load_profiles()["cloud_u32_768p"], width=1040, height=784)
+            compiler.resolve_dimensions(compiler.load_profiles(include_disabled=True)["cloud_u32_768p"], width=1040, height=784)
         first = str(self._make_dummy_png("first.png"))
         relay = dict(spec, profile="krea2_relay_i2i", refs={"image1": first},
                      style_lora="krea2_retroanime.safetensors", lora_strength=0.55)
@@ -885,10 +887,10 @@ class ProfileSchemaTests(unittest.TestCase):
     def test_u32_default_routing_overrides_square_upscale_and_preflight(self) -> None:
         first = str(self._make_dummy_png("u32_first.png"))
 
-        # 1. Default profile omitted -> resolves to cloud_u32_768p with ref_image_size="1.6"
+        # Archived U32 remains explicitly compilable.
         default_shot = compiler.compile_shot({
             "project_id": "proj_u32",
-            "shot_id": "s_default",
+            "shot_id": "s_default", "profile": "cloud_u32_768p",
             "refs": {"image1": first},
             "prompt_zh": "主角推门走进老屋。",
             "output_dir": str(self.tmp_out),
@@ -962,7 +964,7 @@ class ProfileSchemaTests(unittest.TestCase):
             "SaveVideo": {"input": {"required": {"video": ["VIDEO"], "filename_prefix": ["STRING"], "format": ["DYNAMIC_COMBO"]}}},
             "LoadImage": {"input": {"required": {"image": [["other.png"], {}]}}},
         }
-        schema_768 = next(p for p in compiler.list_profiles(self._orig_profiles_dir) if p["id"] == "cloud_u32_768p")
+        schema_768 = next(p for p in compiler.list_profiles(self._orig_profiles_dir, include_disabled=True) if p["id"] == "cloud_u32_768p")
         ok_res = cloud_preflight.validate_graph_against_object_info(
             default_shot["graph"], fake_obj_info, profile_schema=schema_768
         )

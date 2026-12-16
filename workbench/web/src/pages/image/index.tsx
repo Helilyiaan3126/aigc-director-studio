@@ -751,17 +751,11 @@ function ResultImageCard({
     useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
     const recentCards = [...cards].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 5);
     const profiles = useEngineProfilesStore(s => s.profiles);
-    const { u32, tela, forCard } = videoHandoffProfiles(profiles, useComputeStatus());
+    const { tela, forCard } = videoHandoffProfiles(profiles, useComputeStatus());
     const videoMenuItems: MenuProps["items"] = [
         {
-            key: "new-u32",
-            label: `新建首帧+多参视频卡（${u32?.label || "U32 暂不可用"}）`,
-            disabled: !u32,
-            onClick: () => u32 && onSendToVideo({ mode: "new", schema: u32 }),
-        },
-        {
             key: "new-tela",
-            label: `新建极速首尾帧视频卡（${tela?.label || "Tela FL2VA 暂不可用"}）`,
+            label: `新建首尾帧＋多参视频卡（${tela?.label || "Tela Hybrid 暂不可用"}）`,
             disabled: !tela,
             onClick: () => tela && onSendToVideo({ mode: "new", schema: tela }),
         },

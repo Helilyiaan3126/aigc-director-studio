@@ -22,7 +22,7 @@ from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
 
 CHUNK = 1024 * 1024
@@ -30,10 +30,117 @@ CHECKPOINT_FALLBACKS = {
     "minimax-h3-ref2va-int4.safetensors": "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
     "minimax-h3-fl2va-int4.safetensors": "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
 }
-GROUPS = ("diffusion_models", "text_encoders", "vae", "loras")
+GROUPS = ("diffusion_models", "text_encoders", "vae", "loras", "upscale_models")
 EXT = set(".png .jpg .jpeg .webp .bmp .mp4 .mov .mkv .webm .wav .mp3 .flac".split())
-FIELDS = set("prompt prompt_neg refs first_frame last_frame width height frames seed cfg sampler steps audio ref_cache vram_budget crf pix_fmt options media_type".split())
+FIELDS = set("prompt prompt_neg refs first_frame last_frame width height frames seed cfg sampler steps audio ref_cache vram_budget crf pix_fmt options media_type input_media extend dub upscaler metadata".split())
 HOP = set("connection keep-alive proxy-authenticate proxy-authorization te trailer transfer-encoding upgrade proxy-connection".split())
+
+
+def video_quant(quant, models=None, preference=None):
+    return ["vae-video-dec=fp16" if q.partition("=")[0].strip().lower().replace("_", "-") == "vae-video-dec" else q for q in quant]
+
+
+def resolve_upscaler_arg(upscaler, models):
+    if upscaler == "relayvsr" and models:
+        vae_dir = Path(models).expanduser() / "vae"
+        root_vae = vae_dir / "relayvsr_flash_vae_x2_fp32.safetensors"
+        if not root_vae.is_file() and vae_dir.is_dir():
+            nested = next(vae_dir.rglob("relayvsr_flash_vae_x2_fp32.safetensors"), None)
+            if nested and nested.is_file():
+                return f"relayvsr:vae={nested}"
+    return upscaler
+
+
+def resolve_extend_arg(extend_value):
+    if not extend_value:
+        return extend_value
+    raw = str(extend_value)
+    tail = raw.replace("\\", "/").rsplit("/", 1)[-1]
+    return raw if ":" in tail else raw + ":39"
+
+
+def video_job(base, payload, path, report, timeout=7200, interval=1):
+    """Shared client. The cloud gateway must remain deployable as a single file."""
+    endpoint = base.rstrip("/") + "/v1/videos"
+    deadline = time.monotonic() + timeout
+
+    def remaining():
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("Tela video job timed out")
+        return left
+
+    # /v1/videos resolves its model before parsing engine options; quant/lora/vram_budget are serve-startup only.
+    payload = dict(payload)
+    payload.pop("vram_budget", None)
+    options = payload.get("options", [])
+    for option in options:
+        if option.startswith("checkpoint="):
+            payload["model"] = option.split("=", 1)[1]
+    payload["options"] = [v for v in options if not v.startswith(("checkpoint=", "quant=", "lora=", "vram-budget="))]
+    request = Request(endpoint, json.dumps(payload).encode(), {"Content-Type": "application/json"})
+    try:
+        with urlopen(request, timeout=remaining()) as response:
+            job = json.load(response)
+    except HTTPError as exc:
+        detail = exc.read().decode("utf-8", "replace")[-2000:]
+        exc.close()
+        raise RuntimeError(f"Tela /v1/videos HTTP {exc.code}: {detail}") from exc
+    url = endpoint + "/" + quote(job["id"], safe="")
+
+    def consume(state, event=""):
+        status = event if event in ("completed", "failed") else state.get("status")
+        if status == "failed":
+            raise RuntimeError(str(state.get("error") or "Tela video failed"))
+        if isinstance(state.get("progress"), (int, float)):
+            report(state.get("stage") or status or "rendering", state["progress"])
+        return status == "completed"
+
+    try:
+        done = consume(job)
+        if not done:
+            try:
+                with urlopen(Request(url + "/events", headers={"Accept": "text/event-stream"}),
+                             timeout=min(30, remaining())) as stream:
+                    event, data = "", []
+                    for line in stream:
+                        remaining()
+                        line = line.decode().rstrip("\r\n")
+                        if line.startswith("event:"):
+                            event = line[6:].strip()
+                        elif line.startswith("data:"):
+                            data.append(line[5:].strip())
+                        elif not line:
+                            if data or event in ("completed", "failed"):
+                                job = json.loads("\n".join(data) or "{}")
+                                if not isinstance(job, dict):
+                                    break
+                                done = consume(job, event)
+                                if done:
+                                    break
+                            event, data = "", []
+            except HTTPError as exc:
+                exc.close()
+            except (OSError, http.client.HTTPException, ValueError):
+                pass  # Missing, malformed or interrupted stream. Poll the existing job.
+        while not done:
+            with urlopen(url, timeout=remaining()) as response:
+                job = json.load(response)
+            done = consume(job)
+            if not done:
+                time.sleep(min(interval, remaining()))
+        with urlopen(url + "/content", timeout=remaining()) as response, path.open("wb") as output:
+            expected = response.headers.get("Content-Length")
+            while chunk := response.read(CHUNK):
+                remaining()
+                output.write(chunk)
+            if not output.tell() or (expected and output.tell() != int(expected)):
+                raise http.client.IncompleteRead(b"")
+        return job
+    finally:
+        with contextlib.suppress(OSError, http.client.HTTPException):
+            with urlopen(Request(url, method="DELETE"), timeout=5):
+                pass
 
 
 def arguments(argv=None):
@@ -132,8 +239,19 @@ class Gateway:
             self.cleanup()
 
     def submit(self, request):
-        if not isinstance(request, dict) or not isinstance(request.get("prompt"), str) or not request["prompt"].strip():
+        if not isinstance(request, dict):
+            raise ValueError("invalid request")
+        if not request.get("input_media") and (not isinstance(request.get("prompt"), str)
+                                                or not request["prompt"].strip()):
             raise ValueError("prompt required")
+        if request.get("upscaler") not in (None, "relayvsr", "seedvr2-7b"):
+            raise ValueError("invalid upscaler")
+        if request.get("metadata", "sidecar") not in ("sidecar", "embed", "none"):
+            raise ValueError("invalid metadata")
+        if request.get("input_media") and not request.get("upscaler"):
+            raise ValueError("upscaler required")
+        if sum(bool(request.get(k)) for k in ("input_media", "extend", "dub")) > 1:
+            raise ValueError("expected a single input video")
         payload = {k: v for k, v in request.items() if k in FIELDS and v is not None}
         media = payload.pop("media_type", "video")
         assets = set()
@@ -149,9 +267,12 @@ class Gateway:
             return str(path)
 
         with self.state:
-            for key in ("first_frame", "last_frame", "audio"):
+            for key in ("first_frame", "last_frame", "audio", "input_media", "extend", "dub"):
                 if payload.get(key) and (key != "audio" or payload[key] not in ("generate", "forced", "none")):
                     payload[key] = resolve(payload[key])
+                    if key in ("input_media", "extend", "dub") and Path(payload[key]).suffix.lower() not in (
+                            ".mp4", ".mov", ".mkv", ".webm"):
+                        raise ValueError("invalid input video")
             refs = []
             if not isinstance(payload.get("refs", []), list):
                 raise ValueError("invalid refs")
@@ -164,7 +285,7 @@ class Gateway:
             opts = payload.get("options", [])
             if not isinstance(opts, list) or any(not isinstance(x, str) or "=" not in x for x in opts):
                 raise ValueError("expected key=value options")
-            allowed = set("checkpoint quant lora preload-codecs shift knots spark spark-topk spark-warmup step-cache step-cache-thresh ref-tokens".split())
+            allowed = set("checkpoint quant lora preload-codecs shift knots spark spark-topk spark-warmup step-cache step-cache-thresh ref-tokens pins keyframe-until".split())
             for option in opts:
                 key, _, value = option.partition("=")
                 if key.replace("_", "-") not in allowed:
@@ -184,7 +305,8 @@ class Gateway:
     def snapshot(self, jid):
         with self.state:
             j = self.jobs[jid]
-            return dict(ok=True, job_id=jid, stage=j["status"], message=j["error"] or j["status"],
+            return dict(ok=True, job_id=jid, stage=j.get("stage", j["status"]) if j["status"] == "rendering" else j["status"],
+                        progress=j.get("progress"), message=j["error"] or j["status"],
                         elapsed_sec=j.get("finished", time.time()) - j["created"],
                         queue_position=self.pending.index(jid)+1 if jid in self.pending else 0,
                         **{k: j[k] for k in ("status", "metrics", "error", "output_filename", "output_size",
@@ -206,6 +328,8 @@ class Gateway:
     def resolve_options(self, options):
         checkpoint = next((opt.removeprefix("checkpoint=") for opt in reversed(options)
                            if opt.startswith("checkpoint=")), None)
+        if checkpoint and "hybrid" in checkpoint and checkpoint.endswith("-local.safetensors") and not self.has_checkpoint(checkpoint):
+            raise RuntimeError(f"缺少 Hybrid 权重 {checkpoint}，请运行 merge_tela_hybrid.py 融合 FL2VA 和 Ref2VA")
         fallback = CHECKPOINT_FALLBACKS.get(checkpoint)
 
         adapted = bool(fallback and not self.has_checkpoint(checkpoint) and self.has_checkpoint(fallback))
@@ -213,7 +337,9 @@ class Gateway:
             substitutions = {"checkpoint=" + checkpoint: "checkpoint=" + fallback,
                              "quant=dit=w4a8": "quant=dit=int8"}
             options = [substitutions.get(opt, opt) for opt in options]
-        quant = [opt.removeprefix("quant=") for opt in options if opt.startswith("quant=")]
+        quant = video_quant([v[6:] for v in options if v.startswith("quant=")], self.models)
+        quant_iter = iter(quant)
+        options = ["quant=" + next(quant_iter) if v.startswith("quant=") else v for v in options]
         return options, dict(resolved_checkpoint=fallback if adapted else checkpoint,
                              resolved_quant=quant, variant_adapted=adapted)
 
@@ -222,10 +348,12 @@ class Gateway:
         preload = "off"
         for option in options:
             k, _, v = option.partition("=")
-            if k in ("checkpoint", "quant", "lora"):
-                flags.extend(("--"+k, v))
-            elif k.replace("_", "-") == "preload-codecs":
+            if k.replace("_", "-") in ("pins", "keyframe-until"):
+                continue
+            if k.replace("_", "-") == "preload-codecs":
                 preload = v
+            else:
+                flags.extend(("--" + k.replace("_", "-"), v))
         flags.extend(("--preload-codecs", preload))
         if self.proc and (flags != self.signature or self.proc.poll() is not None):
             self.stop_process()
@@ -233,7 +361,7 @@ class Gateway:
         if health is None and not self.proc:
             addr = urlsplit(self.cfg.tela_url).netloc
             env = dict(os.environ, TELA_OVERWRITE="1")
-            self.proc = subprocess.Popen([self.cfg.tela_bin, "serve", "--models", str(self.models),
+            self.proc = subprocess.Popen([self.cfg.tela_bin, "serve", "--allow-local-paths", "--models", str(self.models),
                                           *flags, "--listen", addr], env=env)
             self.signature = flags
         deadline = time.monotonic()+self.cfg.drain_timeout
@@ -241,6 +369,37 @@ class Gateway:
             if self.closed.wait(.2) or time.monotonic() >= deadline or (self.proc and self.proc.poll() is not None):
                 raise RuntimeError("Tela startup failed")
             health = optional(self.cfg.tela_url, "/health")
+
+    def render_cli(self, payload, path):
+        self.stop_process()
+        optional(self.cfg.tela_url, "/free", {})
+        args = [self.cfg.tela_bin, "render", "--models", str(self.models), "--preview", "off",
+                "--metadata", payload.get("metadata", "sidecar"), "-o", str(path)]
+        if not payload.get("input_media"):
+            for opt in payload["options"]:
+                key, value = opt.split("=", 1)
+                args.extend(("--" + key, value))
+            for key in ("width", "height", "seed", "frames", "sampler", "cfg", "steps", "audio", "crf", "pix_fmt", "vram_budget",
+                        "first_frame", "last_frame"):
+                if payload.get(key) is not None:
+                    args.extend(("--" + key.replace("_", "-"), str(payload[key])))
+            for ref in payload["refs"]:
+                args.extend(("--ref", ref))
+            for key in ("prompt", "prompt_neg"):
+                if payload.get(key):
+                    text = path.parent / (key + ".txt")
+                    text.write_text(payload[key], encoding="utf8")
+                    args.extend(("--" + key.replace("_", "-"), "@" + str(text)))
+        for key in ("input_media", "upscaler", "extend", "dub"):
+            value = payload.get(key)
+            if value:
+                if key == "upscaler":
+                    value = resolve_upscaler_arg(value, self.models)
+                elif key == "extend":
+                    value = resolve_extend_arg(value)
+                args.extend(("-i" if key == "input_media" else "--" + key, value))
+        subprocess.run(args, check=True, timeout=7200, env=dict(os.environ, TELA_OVERWRITE="1", TELA_OFFLINE="1"))
+        return {}
 
     def work(self):
         while True:
@@ -271,13 +430,24 @@ class Gateway:
                     with self.state:
                         payload["options"] = options
                         j.update(provenance)
-                    self.ensure(options)
                     self.active_backend = "tela"
                     path = Path(payload["out"])
                     path.parent.mkdir()
                     with self.state:
                         j["status"] = "rendering"
-                    result = api(self.cfg.tela_url, "/render", payload, 7200)
+                    def report(stage, percent):
+                        with self.state:
+                            j.update(stage=stage, progress=percent)
+
+                    special = any(payload.get(k) for k in ("input_media", "extend", "dub", "upscaler"))
+                    if path.suffix == ".png" or payload.get("metadata") == "embed" or special:
+                        result = self.render_cli(payload, path)
+                    else:
+                        self.ensure(options)
+                        body = {k: v for k, v in payload.items() if k not in ("out", "metadata")}
+                        part = path.with_suffix(".part")
+                        result = video_job(self.cfg.tela_url, body, part, report)
+                        part.replace(path)
                     size = path.stat().st_size
                     if not size:
                         raise ValueError("empty output")

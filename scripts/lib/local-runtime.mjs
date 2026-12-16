@@ -9,24 +9,33 @@ import {discoverPython,findTool} from './runtime-env.mjs';
 import {download,networkHint,request} from './network.mjs';
 
 const GiB=1024**3;
-// sfumato-ai/tela v0.4.10, SHA256SUMS.txt
+// sfumato-ai/tela v0.5.22, SHA256SUMS.txt
+function releases(osName,ext,entry,cu134,cu128){
+  const archive=(cuda,sha256)=>({
+    url:'https://github.com/sfumato-ai/tela/releases/download/v0.5.22/tela-'+osName+'-x86_64-'+cuda+ext,
+    entry,sha256,
+  });
+  return {cu134:archive('cu134',cu134),cu128:archive('cu128',cu128)};
+}
 export const TELA_BINARIES={
-  'win32-x64':{
-    url:'https://github.com/sfumato-ai/tela/releases/download/v0.4.10/tela-windows-x86_64.zip',
-    sha256:'de1eb59404b3ee59b313daed445dc540ac6d5b653d71f902f881b511cbafffe7',
-    entry:'bin/tela.exe',
-  },
-  'linux-x64':{
-    url:'https://github.com/sfumato-ai/tela/releases/download/v0.4.10/tela-linux-x86_64.tar.gz',
-    sha256:'5f376da79a7da933414d2941827d11227e3ec7de366342522011a6bdfbaed671',
-    entry:'bin/tela',
-  },
+  'win32-x64':releases('windows','.zip','bin/tela.exe','7de7cda1ccf16f6b56bc30c4e139a428a7bb791be1f83a6e863446692374efbc','d1a76a8dd03153e77204ad98838e58db03e4f537abde2073e8d00485f54ab1d5'),
+  'linux-x64':releases('linux','.tar.gz','bin/tela','fbcdf164e011e9f9678e4fa904cd99042be86e6e94039c58c97a2872a6727886','b3bcdfdaec08f4148c8a8e7e1228def7788dd4d0a893421bc4e14ba1d374ecc9'),
 };
+
+export function telaCuda(env=studioEnv,spawn=spawnSync){
+  if(env.TELA_CUDA){
+    if(!['cu134','cu128'].includes(env.TELA_CUDA)) throw Error('TELA_CUDA 仅支持 cu134 或 cu128');
+    return env.TELA_CUDA;
+  }
+  const result=spawn('nvidia-smi',['--query-gpu=driver_version','--format=csv,noheader,nounits'],
+    {env,encoding:'utf8',windowsHide:true,timeout:5000});
+  return result.status===0 && Number(result.stdout?.trim().split(/[.\s]/)[0])>=580?'cu134':'cu128';
+}
 
 const model=(file,bytes,repo,source=file)=>({file,bytes,repo,source});
 export const TELA_MODELS=[
   model('text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors',27141342152,'Comfy-Org/MiniMax-H3'),
-  model('vae/minimax_h3_video_vae_int8_convrot.safetensors',2811065184,'Comfy-Org/MiniMax-H3'),
+  model('vae/minimax_h3_video_vae_fp16.safetensors',5207808496,'Comfy-Org/MiniMax-H3'),
   model('vae/minimax_h3_audio_vae_fp32.safetensors',605254808,'Comfy-Org/MiniMax-H3'),
   model('diffusion_models/minimax-h3-ref2va-int4.safetensors',11773628456,'sfumato-ai/MiniMax-H3-INT4','dit/minimax-h3-ref2va-int4.safetensors'),
   model('diffusion_models/minimax-h3-fl2va-int4.safetensors',11776375210,'sfumato-ai/MiniMax-H3-INT4','dit/minimax-h3-fl2va-int4.safetensors'),
@@ -59,13 +68,13 @@ export function evaluateLocalHardware({platform=process.platform,arch=process.ar
   } else if(vramTotalMb<13500 || ramTotalGb<29){
     tier='tier_768p_offload';count=2;offloadLevel='moderate';budget='8gb';
   } else if(vramTotalMb<22000){
-    tier='tier_16gb_sweetspot';count=3;offloadLevel='light';budget='12gb';
+    tier='tier_16gb_sweetspot';count=3;offloadLevel='light';budget='auto';
   } else {
     tier='tier_24gb_full';count=3;offloadLevel='none';budget='auto';
   }
   const supportedResolutions=RESOLUTIONS.slice(0,count);
   const maxResolution=supportedResolutions.at(-1)||'none';
-  const recommendedVramBudget=platform==='win32'?budget:'auto';
+  const recommendedVramBudget=platform==='win32' && vramTotalMb<13500?budget:'auto';
   const summary=[gpuName||'未检测到 NVIDIA GPU','显存 '+vramTotalMb+' MiB ('+(vramTotalMb/1024).toFixed(1)+' GB)',
     '内存 '+ramTotalGb+' GB',count?maxResolution:'配置不足'].join(' · ');
   return {probed:true,platform,gpuVendor:vendor,gpuName,vramTotalMb,vramFreeMb,computeCap:cap,ramTotalGb,
@@ -114,7 +123,7 @@ export function discoverModelsDir({repo=studioRepo,env=studioEnv,home=os.homedir
 }
 
 function findTelaBinary(repo,env){
-  const entry=TELA_BINARIES[process.platform+'-'+process.arch]?.entry;
+  const entry=TELA_BINARIES[process.platform+'-'+process.arch]?.cu128.entry;
   const paths=[env.TELA_BIN?.trim(),entry && path.join(repo,'.studio-tools/tela',entry),
     entry && path.join(os.homedir(),'.tela',entry)].filter(Boolean);
   return findTool('tela',{PATH:''},paths) || findTool('tela',env) || null;
@@ -155,11 +164,11 @@ export function probeLocalRuntime({repo=studioRepo,env=studioEnv}={}){
 }
 
 export async function installTelaBinary({repo=studioRepo,env=studioEnv,log=console.log,fetcher,
-  release=TELA_BINARIES[process.platform+'-'+process.arch]}={}){
+  release=TELA_BINARIES[process.platform+'-'+process.arch]?.[telaCuda(env)]}={}){
   if(!release) throw Error('当前平台没有可用的 Tela 安装包');
   const base=path.join(repo,'.studio-tools'),dest=path.join(base,'tela');
   const part=path.join(base,path.basename(release.url)+'.part');
-  log('[进行中] 下载 Tela v0.4.10 并校验 SHA-256');
+  log('[进行中] 下载 Tela v0.5.22 并校验 SHA-256');
   try {await download(release.url,part,{env,log,fetcher});}
   catch(e){throw Error(networkHint(e,'GitHub')+' 运行 node scripts/studio.mjs setup-local 续传 Tela。');}
   const hash=createHash('sha256');
@@ -176,6 +185,7 @@ export async function installTelaBinary({repo=studioRepo,env=studioEnv,log=conso
     const payload=roots.find(dir=>fileSize(path.join(dir,release.entry)));
     if(!payload) throw Error('Tela 安装包缺少 '+release.entry);
     if(!release.url.endsWith('.zip')) fs.chmodSync(path.join(payload,release.entry),0o755);
+    fs.writeFileSync(path.join(payload,'.release-sha256'),release.sha256);
     if(fs.existsSync(dest)) fs.cpSync(payload,dest,{recursive:true});
     else fs.renameSync(payload,dest);
     fs.unlinkSync(part);
@@ -212,16 +222,24 @@ export async function downloadTelaModels({modelsDir,env=studioEnv,hfEndpoint,mod
     missing.push(item);
     missingBytes+=item.bytes-(offset<item.bytes?offset:0);
   }
-  if(!missing.length) return {modelsReady:true};
+  let mergeBytes=0;
+  if(models===TELA_MODELS){
+    const absent=name=>!fs.existsSync(path.join(modelsDir,'diffusion_models',name+'.safetensors'));
+    if(absent('minimax-h3-hybrid-fl2va-ref2va-b25-49-int4-local')) mergeBytes+=11776375210;
+    if(absent('minimax_h3_hybrid_fl2va_ref2va_b25-49-int8-local') &&
+       ['fl2va','ref2va'].every(mode=>!absent('minimax_h3_'+mode+'_pruned_int8_convrot'))) mergeBytes+=20970379616;
+  }
+  if(!missing.length && !mergeBytes) return {modelsReady:true};
 
   const gib=bytes=>(bytes/GiB).toFixed(1)+' GiB';
   let volume=path.resolve(modelsDir);
   while(!fs.existsSync(volume) && path.dirname(volume)!==volume) volume=path.dirname(volume);
   const {bavail,bsize}=fs.statfsSync(volume);
-  const free=bavail*bsize,required=missingBytes+4*GiB;
+  const free=bavail*bsize,required=missingBytes+mergeBytes+4*GiB;
   if(free<required) return {deferred:true,reason:'模型目录空间不足，可用 '+gib(free)+'，还需下载 '+gib(missingBytes)+
-    '，含 4 GiB 余量共需 '+gib(required)+'。请腾出空间或用 --models-dir <盘符路径> 换盘。'};
+    '，融合需 '+gib(mergeBytes)+'，含 4 GiB 余量共需 '+gib(required)+'。请腾出空间或用 --models-dir <盘符路径> 换盘。'};
 
+  if(!missing.length) return {modelsReady:true};
   const endpoint=await modelEndpoint(hfEndpoint||env.HF_ENDPOINT?.trim(),missing[0],fetcher);
   if(!endpoint) return {deferred:true,reason:'Hugging Face 及镜像均不可达，请检查网络或指定 --hf-endpoint URL / --proxy URL。'};
   for(const item of missing){
@@ -257,8 +275,13 @@ export async function setupLocalRuntime({repo=studioRepo,env=studioEnv,modelsDir
   if(!hardware.localRunnable) return skip(hardware.reason||hardware.summary);
 
   let binaryPath=(tela.binaryReady && tela.binaryPath) || findTelaBinary(repo,env);
-  if(!binaryPath){
-    try {binaryPath=await installTelaBinary({repo,env,log,fetcher});}
+  const builds=TELA_BINARIES[process.platform+'-'+process.arch];
+  const managed=path.join(repo,'.studio-tools/tela');
+  const isManaged=builds && binaryPath && path.resolve(binaryPath)===path.resolve(managed,builds.cu128.entry);
+  const release=builds && (!binaryPath || isManaged) ? builds[telaCuda(env)] : null;
+  const stamp=path.join(managed,'.release-sha256');
+  if(!binaryPath || (isManaged && (!fs.existsSync(stamp) || fs.readFileSync(stamp,'utf8')!==release.sha256))){
+    try {binaryPath=await installTelaBinary({repo,env,log,fetcher,release});}
     catch(e){
       const reason=e.message||String(e);
       log('[提示] '+reason);
@@ -279,6 +302,17 @@ export async function setupLocalRuntime({repo=studioRepo,env=studioEnv,modelsDir
   catch(e){
     if(!['ENOSPC','EDQUOT','EACCES','EPERM','ENOENT','ENOTDIR'].includes(e.code)) throw e;
     result={deferred:true,reason:'无法写入模型目录（'+e.code+'），请检查磁盘空间和权限或用 --models-dir <盘符路径> 换盘。'};
+  }
+  if(!result.deferred){
+    const py=discoverPython(repo,env);
+    if(!py.ok) throw new Error('融合 Tela Hybrid 权重需要 Python');
+    const directory=path.join(dir,'diffusion_models');
+    const script=path.join(repo,'scripts/autodl/merge_tela_hybrid.py');
+    const haveInt8=['fl2va','ref2va'].every(mode=>fs.existsSync(path.join(directory,
+      'minimax_h3_'+mode+'_pruned_int8_convrot.safetensors')));
+    const merged=spawnSync(py.cmd[0],[...py.cmd.slice(1),script,directory,...(haveInt8?[]:['--variant','int4'])],
+      {cwd:repo,env,windowsHide:true,stdio:'inherit'});
+    if(merged.status!==0) throw new Error('Tela Hybrid 权重融合失败');
   }
   if(result.deferred) log('[提示] '+result.reason+' 已保留安装进度，运行 node scripts/studio.mjs setup-local 续传。');
   else log('[已就绪] Tela W4A8 的 '+TELA_MODELS.length+' 个模型');

@@ -1,0 +1,95 @@
+{
+  "id": "tela_dub_w4a8",
+  "label": "无损视频配音 (Tela)",
+  "mode": "dub",
+  "kind": "video",
+  "backend": "tela",
+  "default_target": "cloud:auto",
+  "enabled": true,
+  "pro_enabled": true,
+  "max_refs": 0,
+  "presets": {
+    "16:9": [
+      864,
+      480
+    ],
+    "9:16": [
+      480,
+      864
+    ],
+    "1:1": [
+      640,
+      640
+    ]
+  },
+  "tela": {
+    "checkpoint": "minimax-h3-hybrid-fl2va-ref2va-b25-49-int4-local.safetensors",
+    "quant": [
+      "dit=w4a8",
+      "attn-dense=fp8",
+      "attn-sparse=fp8",
+      "vae-video-enc=fp16",
+      "vae-video-dec=fp16",
+      "text=int8"
+    ],
+    "loras": [
+      "pika_h3_flex_ref2va_v1_bf16.safetensors:1.0:branch"
+    ],
+    "sampler": "lcm",
+    "steps": 6,
+    "knots": "1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0",
+    "cfg": 1.0,
+    "shift": "12/3",
+    "spark": "on",
+    "spark_warmup": 0.17,
+    "spark_topk": 0.2,
+    "step_cache": "off",
+    "crf": 14,
+    "pix_fmt": "yuv420p",
+    "vram_budget": "auto",
+    "preload_codecs": "auto"
+  },
+  "order": 60,
+  "summary": "保留视频码流，根据提示词生成音效或对白。",
+  "steps": 6,
+  "sampler": "lcm",
+  "fps": 24,
+  "default_duration_sec": null,
+  "uses_speed_slider": false,
+  "supports_keyframe_guides": false,
+  "default_upscale_2k": false,
+  "tags": [
+    "tela",
+    "w4a8",
+    "pika",
+    "turbo"
+  ],
+  "slots": [
+    {
+      "key": "input_video",
+      "label": "输入视频",
+      "mediaType": "video",
+      "required": true,
+      "maxCount": 1
+    }
+  ],
+  "params": [
+    {
+      "key": "seed",
+      "label": "随机种子",
+      "type": "number",
+      "min": 0,
+      "max": 2147483647,
+      "step": 1,
+      "default": 2026112201
+    }
+  ],
+  "hints": {
+    "forbiddenPhrases": [],
+    "promptLanguage": "any"
+  },
+  "target_chain": [
+    "cloud:auto"
+  ],
+  "vram_tier": "standard"
+}

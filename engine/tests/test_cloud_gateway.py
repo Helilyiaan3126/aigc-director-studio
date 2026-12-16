@@ -26,13 +26,20 @@ class MockBackend(BaseHTTPRequestHandler):
         pass
 
     def send(self, value):
-        data = json.dumps(value).encode()
+        data = value if isinstance(value, bytes) else json.dumps(value).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
 
+    def do_DELETE(self):
+        self.send({})
+
     def do_GET(self):
+        if self.path == "/v1/videos/vid_test/events":
+            return self.send(b'event: progress\ndata: {"progress":47,"stage":"sampling"}\n\nevent: completed\ndata: {"wall_ms":42}\n\n')
+        if self.path == "/v1/videos/vid_test/content":
+            return self.send(b"rendered")
         if self.path == "/ws":
             self.wfile.write(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\nfirst")
             self.wfile.write(self.rfile.read(4))
@@ -57,11 +64,10 @@ class MockBackend(BaseHTTPRequestHandler):
             return
         args = json.loads(data)
         self.server.events.append((self.server.name+self.path, args))
-        if self.path == "/render":
+        if self.path == "/v1/videos":
             self.server.entered.set()
             self.server.release.wait(5)
-            Path(args["out"]).write_bytes(b"rendered")
-            self.send(dict(wall_ms=42))
+            self.send(dict(id="vid_test",status="queued"))
         else:
             self.send({})
 
@@ -202,14 +208,39 @@ class GatewayTests(unittest.TestCase):
                 value = [bad+":512"] if key == "refs" else bad
                 self.assertEqual(self.call("/tela/jobs", {"prompt":"s",key:value})[0],400)
         self.assertEqual(self.call("/tela/jobs", {"prompt":" "})[0],400)
-        path = self.job(refs=[aid+":512"],first_frame=aid,last_frame=aid,audio=aid,media_type="image")
+        path = self.job(refs=[aid+":512"],first_frame=aid,last_frame=aid,audio=aid,media_type="video")
         data = self.wait_done(path)
         self.assertEqual(data["metrics"]["wall_ms"],42)
+        self.assertEqual(data["progress"], 47)
         code, result, headers = self.call(path+"/output")
-        self.assertEqual((code,result,headers["Content-Type"],headers["Content-Length"]), (200,b"rendered","image/png","8"))
+        self.assertEqual((code,result,headers["Content-Type"],headers["Content-Length"]), (200,b"rendered","video/mp4","8"))
         render = self.events[-1][1]
         self.assertEqual(render["refs"], [str(self.g.uploads/aid)+":512"])
         self.assertEqual(self.call("/tela/jobs/missing/output")[0],404)
+
+    def test_cli_assets_and_decoder(self):
+        aid = self.upload("source.mp4")[1]["asset_id"]
+        for field in ("extend", "dub", "input_media"):
+            args = {field: aid}
+            if field == "input_media":
+                args["upscaler"] = "relayvsr"
+            def fake(command, **kwargs):
+                self.assertEqual(kwargs["env"]["TELA_OFFLINE"], "1")
+                flag = "-i" if field == "input_media" else "--" + field
+                expected = str(self.g.uploads / aid) + (":39" if field == "extend" else "")
+                self.assertEqual(command[command.index(flag)+1], expected)
+                Path(command[command.index("-o")+1]).write_bytes(b"clip")
+            with patch.object(gw.subprocess, "run", side_effect=fake):
+                self.wait_done(self.job(**args))
+            args[field] = "../outside.mp4"
+            self.assertEqual(self.call("/tela/jobs", dict(prompt="scene", **args))[0], 400)
+        weight = self.g.models / "vae/minimax_h3_video_vae_fp16.safetensors"
+        weight.parent.mkdir(parents=True, exist_ok=True)
+        weight.touch()
+        with patch.dict(os.environ, TELA_VIDEO_VAE_DEC="auto"):
+            opts, info = self.g.resolve_options(["quant=vae-video-dec=int8"])
+            self.assertEqual(opts, ["quant=vae-video-dec=fp16"])
+            self.assertEqual(info["resolved_quant"], ["vae-video-dec=fp16"])
 
     def test_handoff(self):
         self.comfy.queue = [[0,"existing"]]
@@ -225,7 +256,7 @@ class GatewayTests(unittest.TestCase):
             self.tela.release.set()
             self.assertEqual(prompt.result()[0],200)
         self.assertEqual(self.events, [("comfy/free",dict(unload_models=True, free_memory=True)),
-                        ("tela/render", self.events[1][1]), ("tela/free",{}), ("comfy/prompt",{"prompt":{}})])
+                        ("tela/v1/videos", self.events[1][1]), ("tela/free",{}), ("comfy/prompt",{"prompt":{}})])
         self.assertEqual(self.g.active_backend,"comfy")
         self.assertTrue(self.call("/tela/free",{})[1]["freed"])
 
@@ -290,7 +321,7 @@ class GatewayTests(unittest.TestCase):
             "loras/pika_h3_flex_ref2va_v1_bf16.safetensors",
             "loras/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors",
             "text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
-            "vae/minimax_h3_video_vae_int8_convrot.safetensors",
+            "vae/minimax_h3_video_vae_fp16.safetensors",
             "vae/minimax_h3_audio_vae_fp32.safetensors",
         ):
             p = self.g.models / rel
@@ -330,6 +361,23 @@ class GatewayTests(unittest.TestCase):
             primary = next(t for t in targets if t["id"] == "cloud:primary")
             self.assertTrue(primary["telaAvailable"])
             self.assertTrue(primary["telaReady"])
+            hybrid = "minimax-h3-hybrid-fl2va-ref2va-b25-49-int4-local.safetensors"
+            with self.assertRaisesRegex(RuntimeError, "merge_tela_hybrid"):
+                self.g.resolve_options(["checkpoint=" + hybrid])
+            (self.g.models / "diffusion_models" / hybrid).touch()
+            with patch.object(executors, "update_job"):
+                mixed = compiler.compile_shot(dict(
+                    project_id="p1", shot_id="mixed", compute_target="cloud:primary",
+                    prompt_zh="混合参考", output_dir=str(out_dir), pins="f24", keyframe_until=0.6,
+                    refs=dict(first_frame=str(ref_img), last_frame=str(ref_img), image1=str(ref_img))))
+                executors._execute("mixed", mixed, cfg, None)
+                body = [ev[1] for ev in self.events if ev[0] == "tela/v1/videos"][-1]
+                self.assertEqual(body["model"], hybrid)
+                for asset in (body["first_frame"], body["last_frame"], *body["refs"]):
+                    self.assertEqual(Path(asset).read_bytes(), ref_img.read_bytes())
+                self.assertEqual(len(body["refs"]), 1)
+                self.assertIn("pins=f24", body["options"])
+                self.assertIn("keyframe-until=0.6", body["options"])
             # 3. Compile + execute Ref2VA and FL2VA through real executors -> tela_runner -> cloud_gateway_6006
             with patch.object(executors, "update_job"):
                 ref_shot = compiler.compile_shot({
@@ -347,7 +395,7 @@ class GatewayTests(unittest.TestCase):
                 self.assertFalse(rec1["is_local"])
                 self.assertEqual(Path(rec1["video_path"]).read_bytes(), b"rendered")
                 self.assertEqual(rec1["tela_metrics"]["wall_ms"], 42)
-                last_render = [ev[1] for ev in self.events if ev[0] == "tela/render"][-1]
+                last_render = [ev[1] for ev in self.events if ev[0] == "tela/v1/videos"][-1]
                 self.assertTrue(last_render["refs"][0].endswith(":0.92mp"))
                 self.assertNotIn("first_frame", last_render)
 
@@ -362,7 +410,7 @@ class GatewayTests(unittest.TestCase):
                 })
                 rec2 = executors._execute("j2", fl_shot, cfg, None)
                 self.assertEqual(Path(rec2["video_path"]).read_bytes(), b"rendered")
-                last_fl = [ev[1] for ev in self.events if ev[0] == "tela/render"][-1]
+                last_fl = [ev[1] for ev in self.events if ev[0] == "tela/v1/videos"][-1]
                 self.assertTrue(Path(last_fl["first_frame"]).is_file())
                 self.assertTrue(Path(last_fl["last_frame"]).is_file())
                 for shot, receipt, render in ((ref_shot, rec1, last_render), (fl_shot, rec2, last_fl)):
@@ -377,9 +425,12 @@ class GatewayTests(unittest.TestCase):
                                      (expected, quant, True))
                     import tela_runner
                     options = tela_runner.build_render_payload(spec, is_remote=True)["options"]
-                    replacements = {"checkpoint=" + spec["checkpoint"]: "checkpoint=" + expected,
-                                    "quant=dit=w4a8": "quant=dit=int8"}
-                    self.assertEqual(render["options"], [replacements.get(opt, opt) for opt in options])
+                    self.assertEqual(render["model"], expected)
+                    self.assertNotIn("vram_budget", render)
+                    self.assertEqual(render["options"], [opt for opt in options
+                                                        if not opt.startswith(("checkpoint=", "quant=", "lora=", "vram-budget="))])
+                    replay = json.loads(Path(receipt["video_path"]).with_suffix(".json").read_text("utf8"))
+                    self.assertIn("checkpoint=" + expected, replay["options"])
                     (self.g.models / "diffusion_models" / spec["checkpoint"]).write_bytes(b"int4")
                     resolved, info = self.g.resolve_options(options)
                     self.assertEqual(resolved, options)

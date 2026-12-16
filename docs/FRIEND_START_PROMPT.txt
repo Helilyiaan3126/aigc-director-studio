@@ -13,7 +13,7 @@
    - 克隆仓库到本地（确保在 main 最新版本）后，先运行 node scripts/studio.mjs doctor（若连 Node.js 都没装，请先按指南装好 Git、Node.js >=22.18 LTS 与 Python >=3.10，Windows 留意避开微软商店占位假 Python）。
    - 一旦 Node.js 就位，一律优先跑 node scripts/studio.mjs <子命令> 绕开 Windows PowerShell 脚本拦截。
    - 注意 doctor 里输出的「本机 GPU 与内存分级」：
-     - 本机配置达到最低线（NVIDIA sm_86+、>=10 GB 显存、>=24 GB 内存，含轻/中度 Offload）时，下一步 setup 会自动尝试安装本机 Tela v0.4.10 与 7 个公共 W4A8 模型（约 54 GiB，要求磁盘至少留出 ~58 GiB 空闲；如某盘空间不足或需要换盘，请先提示我并用 --models-dir "<空间充足的目录>"）。
+     - 本机配置达到最低线（NVIDIA sm_86+、>=10 GB 显存、>=24 GB 内存，含轻/中度 Offload）时，下一步 setup 会自动尝试安装本机 Tela v0.5.22 与 7 个公共 W4A8 模型（约 56.3 GiB，要求磁盘至少留出 ~72 GiB 空闲；如某盘空间不足或需要换盘，请先提示我并用 --models-dir "<空间充足的目录>"）。
      - 若检测到本机配置不足（unsupported），请不要强行下载大模型，setup 会自动跳过大模型下载，并在工作台将本机通道灰置提示原因。
      - 没有安装 Codex CLI 属于正常可选项，绝不要报错阻断。
 

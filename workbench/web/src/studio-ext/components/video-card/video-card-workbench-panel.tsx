@@ -351,12 +351,12 @@ export function VideoCardWorkbenchPanel({ projectId, card }: VideoCardWorkbenchP
     const executeDispatch = async (rerollFromCandidate?: Candidate) => {
         if (dispatching) return;
         const currentPrompt = rerollFromCandidate ? rerollFromCandidate.frozenRun.promptPrimary : draft.promptPrimary;
-        if (!currentPrompt.trim()) {
+        const targetProfileId = rerollFromCandidate ? rerollFromCandidate.frozenRun.profileId : draft.profileId;
+        if (!currentPrompt.trim() && !profiles.some(p => p.id === targetProfileId && p.mode === "upscale")) {
             message.warning("请先填写「生成正文」");
             return;
         }
 
-        const targetProfileId = rerollFromCandidate ? rerollFromCandidate.frozenRun.profileId : draft.profileId;
         const targetIsCloud = isCloudModelId(targetProfileId, profiles);
 
         if (targetIsCloud) {

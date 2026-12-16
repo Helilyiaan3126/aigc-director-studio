@@ -7,9 +7,9 @@
 ## 0. 运行红线（执行前必读）
 
 1. **免 Token 本机优先、严防误扣费**：`FEATURE_LOCAL_GPU` 在 `.env.example` 与引擎默认均为 `true`；同时云端凭据、实例 UUID 与 6006 URL 全部留空。只要用户未主动提供自己的云端凭据，**严禁从任何地方写入或推断维护者的 AutoDL Token/网址**，确保云端通道始终锁定在零资费状态。
-2. **本机 Tela 按硬件准入，不强塞弱卡**：安装和探测由仓库统一模块 `engine/src/local_hardware.py` 与 `scripts/lib/local-runtime.mjs` 执行。弱配置电脑（非 NVIDIA 独显、`< sm_86`、显存 `< 10 GB` / 9800 MiB、或系统内存 `< 24 GB` / 22 GB）自动判定为 `unsupported`，跳过 ~54 GiB 大模型下载并在工作台界面整块灰置。
+2. **本机 Tela 按硬件准入，不强塞弱卡**：安装和探测由仓库统一模块 `engine/src/local_hardware.py` 与 `scripts/lib/local-runtime.mjs` 执行。弱配置电脑（非 NVIDIA 独显、`< sm_86`、显存 `< 10 GB` / 9800 MiB、或系统内存 `< 24 GB` / 22 GB）自动判定为 `unsupported`，跳过 ~56.3 GiB 大模型下载并在工作台界面整块灰置。
 3. **程序与创作数据物理隔离**：
-   - 程序仓：本仓库目录，可随时安全更新；本机自动安装的 `Tela v0.4.10` 二进制保存在 `.studio-tools/tela/`（Git 忽略）。
+   - 程序仓：本仓库目录，可随时安全更新；本机自动安装的 `Tela v0.5.22` 二进制保存在 `.studio-tools/tela/`（Git 忽略）。
    - 用户创作目录：`STUDIO_ROOT`（默认 `~/AIGC-Studio`），**任何更新操作严禁覆盖或清空此目录**。
 4. **凭据只写 `.env.local`**：所有路径与用户可选传入的凭据仅能写入 `.env.local`（已 `.gitignore`），严禁提交 Git 或在终端/日志回显完整密钥。
 5. **Windows 中文编码**：所有启动入口已内置 `PYTHONUTF8=1` 与 `PYTHONIOENCODING=utf-8`；直接调 Python 时也须先设好这两个环境变量，并优先通过 `node scripts/studio.mjs ...` 绕开 PowerShell 执行策略限制。
@@ -48,8 +48,8 @@ node scripts/studio.mjs doctor
 |---|---|---|---|---|
 | `unsupported` | 非 Windows/Linux x64、非 NVIDIA GPU、computeCap `< 8.6`、显存 `< 9800 MiB` 或内存 `< 22 GB` | `none`（全部灰置） | `unsupported` | 跳过本地下载 |
 | `tier_480p_offload` | RTX 30xx+，`9800..11499 MiB` + `>=22 GB` RAM，或 `11500..13499 MiB` + `22..28.9 GB` RAM | `480p` | `moderate`（中度） | `8gb` |
-| `tier_768p_offload` | `11500..13499 MiB` + `>=29 GB` RAM，或 `>=13500 MiB` + `22..28.9 GB` RAM | `480p`, `768p` | `moderate`（中度） | `8gb` |
-| `tier_16gb_sweetspot` | `13500..21999 MiB`（约 16GB）+ `>=29 GB` RAM | `480p`, `768p`, `1080p`（1080P 宜短镜） | `light`（轻度） | `12gb` |
+| `tier_768p_offload` | `11500..13499 MiB` + `>=29 GB` RAM，或 `>=13500 MiB` + `22..28.9 GB` RAM | `480p`, `768p` | `moderate`（中度） | 低于 13500 MiB 用 8gb，其余 auto |
+| `tier_16gb_sweetspot` | `13500..21999 MiB`（约 16GB）+ `>=29 GB` RAM | `480p`, `768p`, `1080p`（1080P 宜短镜） | `light`（轻度） | `auto` |
 | `tier_24gb_full` | `>=22000 MiB`（24GB+）+ `>=29 GB` RAM | `480p`, `768p`, `1080p` | `none`（常驻） | `auto` |
 
 ### 执行初始化（含本机 Tela 自动装配 + 示范工程）
@@ -62,7 +62,9 @@ node scripts/studio.mjs setup
 
 `setup` 会按序自动完成：`engine` venv -> `bridge` 依赖 -> `web` 依赖 -> **`local`（本机 Tela 探测与安装）** -> **`demo`（`zhiqing-demo` 断点续传）**：
 - 若硬件判定为 `unsupported`：`local` 记为 `skipped` 并输出中文硬件说明，不占用任何模型磁盘。
-- 若硬件达标：`setup` 自动下载 `sfumato-ai/tela` **`v0.4.10`** 并做 **SHA-256 严格校验**，存入 `.studio-tools/tela/` 与 `.env.local` 的 `TELA_BIN`；自动探测已有 `~/.tela/models`、`~/ComfyUI/models` 或 `.studio-tools/tela-models` 中已下载的模型避免重复拉取；前置校验可用空间（`缺失权重总字节 + 4 GiB 余量`，完整 7 个权重共 58,020,031,114 字节 ≈ 54.04 GiB）；依次从 `hf-mirror.com` / `huggingface.co` 断点续传并校验精确字节大小。
+- Tela v0.5.22 根据 NVIDIA 驱动自动选择安装包，580 及以上使用 cu134，其他版本或探测失败时使用 cu128。可用 TELA_CUDA=cu134 或 cu128 指定。已有 FP16 视频 VAE 时自动使用，TELA_VIDEO_VAE_DEC=int8 可关闭此行为。首次安装不下载额外的 VAE 或超分模型。
+- 若硬件达标：`setup` 自动下载 `sfumato-ai/tela` **`v0.5.22`** 并做 **SHA-256 严格校验**，存入 `.studio-tools/tela/` 与 `.env.local` 的 `TELA_BIN`；自动探测已有 `~/.tela/models`、`~/ComfyUI/models` 或 `.studio-tools/tela-models` 中已下载的模型避免重复拉取；前置校验可用空间（`缺失权重总字节 + 融合产物 + 4 GiB 余量`，完整 7 个权重共 60,416,774,426 字节 ≈ 56.27 GiB，480P 融合产物另占约 11 GiB）；依次从 `hf-mirror.com` / `huggingface.co` 断点续传并校验精确字节大小。
+- 本机安装后从 INT4 FL2VA 和 Ref2VA 离线融合默认 480P 底模。已有两份 INT8 源权重时会同时生成 768P / 1080P 共用底模，另占约 19.5 GiB。手动融合可运行 `python scripts/autodl/merge_tela_hybrid.py "<模型目录>/diffusion_models"`，单档可加 `--variant int4` 或 `--variant int8`。AutoDL 装机和补丁需将该脚本与 Shell 脚本放在同一目录，生成文件保存在数据盘。
 - **常见参数组合**：
   - 换到空间大的硬盘放模型：`node scripts/studio.mjs setup --models-dir "D:\TelaModels"`
   - 先拉好界面与示范工程，模型稍后再下：`node scripts/studio.mjs setup --skip-local-models`（或 `--skip-local`）
@@ -124,7 +126,7 @@ node scripts/studio.mjs stop             # 安全停止全部服务
 
 验收应核对以下要点：
 1. `engine`、`bridge`、`web` 均在线；`status` 清晰显示 `FEATURE_LOCAL_GPU=true`、`localHardware.tier` 与 `TELA_BIN` / `TELA_MODELS`（7/7 已就绪，或弱配置提示原因，或给出 `setup-local` 续传指令）；
-2. 未填云端凭据时，`status` / `doctor` 明确提示「未配置（无 Token 不产生云端资费）」，前端首页并列显示本机显卡卡片与「未配置（无 Token 不扣费）」云端卡片，`GET /api/targets` 返回 `features.cloudConfigured: false` 且 `GET /api/profiles` 返回全部 12 套开放工作流的 `localReady` / `localSupported` / `localReason` / `runnable`；
+2. 未填云端凭据时，`status` / `doctor` 明确提示「未配置（无 Token 不产生云端资费）」，前端首页并列显示本机显卡卡片与「未配置（无 Token 不扣费）」云端卡片，`GET /api/targets` 返回 `features.cloudConfigured: false` 且 `GET /api/profiles` 返回全部 8 套开放工作流的 `localReady` / `localSupported` / `localReason` / `runnable`；
 3. 如使用自建或现有 ComfyUI（默认 `:8188` 视频 / `:8189` 生图），引擎会在未配云端时自动放行连通的 `8188/8189`，未运行则提示改选本机 Tela 工作流或配置云端 Token（可用 `LOCAL_COMFY_VIDEO_URL=off` 关闭某端探测）。
 
 ### 无损更新

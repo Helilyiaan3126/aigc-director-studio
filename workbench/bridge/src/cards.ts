@@ -133,7 +133,7 @@ export async function createCard(
     projectDir: string,
     projectId: string,
     payload: Partial<VideoCard> = {},
-    defaultProfileId = "cloud_u32_768p",
+    defaultProfileId = "tela_hybrid_w4a8_480p",
 ): Promise<{ card: VideoCard }> {
     let id: string;
     if (typeof payload.id === "string" && payload.id.trim()) {
@@ -422,11 +422,15 @@ function buildShotSpec(
     };
 
     if (inputVideo) spec.input_video = inputVideo;
+    if (params.upscaler !== undefined) spec.upscaler = params.upscaler;
+    if (params.metadata !== undefined) spec.metadata = params.metadata;
     if (params.duration_sec !== undefined) spec.duration_sec = params.duration_sec;
     if (params.frames !== undefined) spec.frames = params.frames;
     if (params.width !== undefined) spec.width = params.width;
     if (params.height !== undefined) spec.height = params.height;
     if (params.ref_size !== undefined) spec.ref_size = params.ref_size;
+    if (params.pins) spec.pins = params.pins;
+    if (params.keyframe_until != null) spec.keyframe_until = params.keyframe_until;
     if (params.ref_image_size !== undefined) spec.ref_image_size = params.ref_image_size;
     if (params.upscale_2k !== undefined) spec.upscale_2k = params.upscale_2k;
     if (params.motion_repair_strength !== undefined) spec.motion_repair_strength = params.motion_repair_strength;

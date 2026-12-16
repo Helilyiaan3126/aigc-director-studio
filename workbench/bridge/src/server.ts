@@ -933,13 +933,13 @@ export function createBridgeServer(options: BridgeServerOptions) {
                 }
                 if (method === "POST" && sub.length === 1) {
                     const body = await readJsonBody<Partial<VideoCard>>(req);
-                    let defaultProfileId = "cloud_u32_768p";
+                    let defaultProfileId = "tela_hybrid_w4a8_480p";
                     if (typeof body.profileId !== "string" || !body.profileId.trim()) {
                         try {
                             const videos = (await engineClient.getProfiles()).filter(p => p.kind === "video");
                             const runnable = videos.filter(p => p.runnable !== false && !(p.localReady === false && p.cloudReady === false));
-                            defaultProfileId = runnable.find(p => p.id === "tela_w4a8_pika_480p" && p.localReady !== false && (p.localReady || !p.cloudReady))?.id
-                                ?? runnable.find(p => p.id === "cloud_u32_768p" && p.cloudReady !== false)?.id
+                            defaultProfileId = runnable.find(p => p.id === "tela_hybrid_w4a8_480p")?.id
+                                ?? runnable.find(p => p.id === "tela_hybrid_int8_768p" && p.cloudReady !== false)?.id
                                 ?? runnable[0]?.id ?? videos[0]?.id ?? defaultProfileId;
                         } catch {
                             // 离线时仍可创建视频卡。

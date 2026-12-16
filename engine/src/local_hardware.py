@@ -20,7 +20,7 @@ from engine_settings import configure_console, load_engine_config, local_gpu_ena
 
 BASE_MODELS = (
     "text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
-    "vae/minimax_h3_video_vae_int8_convrot.safetensors",
+    "vae/minimax_h3_video_vae_fp16.safetensors",
     "vae/minimax_h3_audio_vae_fp32.safetensors",
 )
 REF2VA_MODELS = (
@@ -32,6 +32,10 @@ FL2VA_MODELS = (
     "loras/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors",
 )
 REQUIRED_MODELS = BASE_MODELS + REF2VA_MODELS + FL2VA_MODELS
+HYBRID_MODELS = (
+    "diffusion_models/minimax-h3-hybrid-fl2va-ref2va-b25-49-int4-local.safetensors",
+    "diffusion_models/minimax_h3_hybrid_fl2va_ref2va_b25-49-int8-local.safetensors",
+)
 RESOLUTIONS = ("480p", "768p", "1080p")
 _CACHE_SECONDS = 10
 
@@ -68,6 +72,7 @@ class LocalTelaStatus(TypedDict):
     modelsReady: bool
     missingModels: list[str]
     presentModels: list[str]
+    missingHybrid: list[str]
 
 
 def evaluate_local_hardware(probe: Mapping[str, Any]) -> LocalHardwareReport:
@@ -88,7 +93,7 @@ def evaluate_local_hardware(probe: Mapping[str, Any]) -> LocalHardwareReport:
     elif vram < 13500 or ram < 29:
         tier, count, offload, budget = "tier_768p_offload", 2, "moderate", "8gb"
     elif vram < 22000:
-        tier, count, offload, budget = "tier_16gb_sweetspot", 3, "light", "12gb"
+        tier, count, offload, budget = "tier_16gb_sweetspot", 3, "light", "auto"
     else:
         tier, count, offload, budget = "tier_24gb_full", 3, "none", "auto"
     max_res = RESOLUTIONS[count - 1] if count else "none"
@@ -101,7 +106,7 @@ def evaluate_local_hardware(probe: Mapping[str, Any]) -> LocalHardwareReport:
         ramTotalGb=ram, ramAvailGb=probe.get("ramAvailGb"),
         tier=tier, localRunnable=count > 0, maxResolution=max_res,
         supportedResolutions=list(RESOLUTIONS[:count]), offloadLevel=offload,
-        recommendedVramBudget=budget if system == "win32" else "auto",
+        recommendedVramBudget=budget if system == "win32" and vram < 13500 else "auto",
         summary=summary, reason=reason,
     )
 
@@ -203,9 +208,9 @@ def has_tela_bin(cfg: Mapping[str, Any]) -> bool:
 
 def _missing_models(directory: str) -> list[str]:
     if not directory:
-        return list(REQUIRED_MODELS)
+        return list(REQUIRED_MODELS + HYBRID_MODELS)
     root = Path(directory)
-    missing = [path for path in REQUIRED_MODELS if not (root / path).is_file()]
+    missing = [path for path in REQUIRED_MODELS + HYBRID_MODELS if not (root / path).is_file()]
     if missing and root.is_dir():
         names = {Path(path).name for path in missing}
         for parent, _, files in os.walk(root):
@@ -238,10 +243,12 @@ def get_local_tela_status(cfg: Mapping[str, Any], *, refresh: bool = False) -> L
     binary = str(cfg["TELA_BIN"]) if enabled and has_tela_bin(cfg) else ""
     directory = str(cfg.get("TELA_MODELS") or "")
     doctor, missing = _installation(binary, directory, int(time.monotonic() // _CACHE_SECONDS))
+    missing_hybrid = [path for path in missing if path in HYBRID_MODELS]
+    missing = [path for path in missing if path not in HYBRID_MODELS]
     present = [path for path in REQUIRED_MODELS if path not in missing]
     return LocalTelaStatus(enabled=enabled, binaryReady=bool(binary), binaryPath=binary, doctorOk=doctor,
                            modelsDir=directory, modelsReady=not missing, missingModels=missing,
-                           presentModels=present)
+                           presentModels=present, missingHybrid=missing_hybrid)
 
 
 def tier_for_profile(profile: Mapping[str, Any]) -> str:
@@ -260,6 +267,16 @@ def hardware_reason(hardware: LocalHardwareReport, profile: Mapping[str, Any]) -
     return ""
 
 
+def profile_missing_models(tela, profile):
+    missing = list(tela["missingModels"])
+    name = profile.get("id") or profile.get("profile") or ""
+    if name.startswith("tela_hybrid_") or name in ("tela_extend_w4a8", "tela_dub_w4a8"):
+        model = HYBRID_MODELS[1 if name.startswith("tela_hybrid_int8_") else 0]
+        if model in tela.get("missingHybrid", []):
+            missing.append(model)
+    return missing
+
+
 def tela_disabled_reason(hardware: LocalHardwareReport, tela: LocalTelaStatus,
                          profile: Mapping[str, Any], *, allow_weak: bool = False) -> str:
     reason = hardware_reason(hardware, profile)
@@ -269,8 +286,9 @@ def tela_disabled_reason(hardware: LocalHardwareReport, tela: LocalTelaStatus,
         return "本机 Tela 未启用，请检查 LOCAL_TELA_ENABLED 和 TELA_BIN。"
     if not tela["binaryReady"]:
         return "本机未找到 Tela，请安装或配置 TELA_BIN。"
-    if not tela["modelsReady"]:
-        return "本机 Tela 缺少模型，请检查 TELA_MODELS 中的 " + "、".join(tela["missingModels"])
+    missing = profile_missing_models(tela, profile)
+    if missing or not tela["modelsReady"]:
+        return "本机 Tela 缺少模型，请检查 TELA_MODELS 中的 " + "、".join(missing)
     return ""
 
 
@@ -290,7 +308,7 @@ def annotate_profile_availability(profile: Mapping[str, Any], *, hardware: Local
             reason = f"未检测到运行中的本机 ComfyUI ({port})。"
     return dict(profile, localSupported=supported, localReady=not reason,
                 localOffloadLevel=hardware["offloadLevel"], localReason=reason,
-                localModelsMissing=tela["missingModels"] if is_tela else [],
+                localModelsMissing=profile_missing_models(tela, profile) if is_tela else [],
                 cloudReady=cloud_ready, runnable=cloud_ready or not reason)
 
 

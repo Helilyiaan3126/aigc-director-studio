@@ -405,12 +405,12 @@ class H3Handler(BaseHTTPRequestHandler):
             spec = {
                 "project_id": body.get("project_id") or "upscale",
                 "shot_id": body.get("shot_id") or f"{Path(str(body.get('input_video', 'clip'))).stem}_2k",
-                "profile": "relayvsr_2k",
+                "profile": "relayvsr_2k" if body.get("backend") == "remote_http" else "tela_upscale_relayvsr_2x",
                 "compute_target": body.get("compute_target") or "auto",
                 "aspect": body.get("aspect") or "16:9",
                 "input_video": body.get("input_video"),
                 "output_dir": body.get("output_dir") or str(Path(str(body.get("input_video", "."))).parent),
-                "backend": body.get("backend") or "remote_http",
+                "backend": body.get("backend") or "tela",
             }
             try:
                 compiled = compile_batch(spec)
