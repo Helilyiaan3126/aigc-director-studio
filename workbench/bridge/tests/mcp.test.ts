@@ -6,6 +6,7 @@ import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { dispatchCard } from "../src/cards.ts";
 import { createBridgeServer } from "../src/server.ts";
 import type { WorkbenchContextDigest } from "../src/types.ts";
 
@@ -158,13 +159,34 @@ describe("AIGC Workbench Stdio MCP Server", () => {
             name: "workbench_update_video_card",
             arguments: {
                 cardId,
-                patch: { promptPrimary: "修改后的完整 H3 提示词" },
+                patch: { promptPrimary: "修改后的完整 H3 提示词", profileId: "cloud_u32_480p", slots: { video1: "assets/ref.mov" } },
             },
         });
         const cardJson = JSON.parse(
             ((cardRes.content as Array<{ type: string; text?: string }>)[0]?.text || "{}"),
-        ) as { card: { promptPrimary: string } };
+        ) as { card: { promptPrimary: string; slots: Record<string, string> } };
+        assert.equal(cardJson.card.slots.video1, "assets/ref.mov");
         assert.equal(cardJson.card.promptPrimary, "修改后的完整 H3 提示词");
+
+        const invalid = await client.callTool({
+            name: "workbench_update_video_card",
+            arguments: { cardId, patch: { slots: { video1: "assets/bad.avi" } } },
+        });
+        assert.equal(invalid.isError, true);
+
+        const dir = path.join(studioRoot, "projects", "mcp-proj", "assets");
+        await fs.mkdir(dir, { recursive: true });
+        await fs.writeFile(path.join(dir, "ref.mov"), "clip");
+        let submitted: Record<string, unknown> = {};
+        await dispatchCard(studioRoot, "mcp-proj", cardId, {
+            async dispatchWithoutGate(spec: Record<string, unknown>) {
+                submitted = spec;
+                return { batchId: "batch", jobId: "job", status: "running" };
+            },
+        } as Parameters<typeof dispatchCard>[3]);
+        const refs = submitted.refs as Record<string, string>;
+        assert.equal(await fs.readFile(refs.video1, "utf8"), "clip");
+        assert.equal(submitted.input_video, undefined);
 
         const resolveRes = await client.callTool({
             name: "workbench_resolve_annotation",

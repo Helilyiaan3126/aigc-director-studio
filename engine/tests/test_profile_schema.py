@@ -154,6 +154,59 @@ class ProfileSchemaTests(unittest.TestCase):
             parsed = json.loads(raw.decode("utf-8")) if raw else None
             return exc.code, dict(exc.headers.items()), parsed
 
+    def test_u32_video_slots_and_mixed_graphs(self) -> None:
+        self._copy_builtin_profiles_to_tmp()
+        image = str(self._make_dummy_png("guide.png"))
+        refs = {key: image for key in ["first_frame", "last_frame", *(f"image{i}" for i in range(1, 10))]}
+        videos = {}
+        for i, ext in enumerate(["MP4", "mov", "webm"], 1):
+            path = self.tmp_assets / f"clip{i}.{ext}"
+            path.write_bytes(bytes([i]))
+            videos[f"video{i}"] = str(path)
+        profiles = {p["id"]: p for p in compiler.list_profiles(include_disabled=True)}
+        for size in (480, 768, 1080):
+            pid = f"cloud_u32_{size}p"
+            slots = [s for s in profiles[pid]["slots"] if s["mediaType"] == "video"]
+            self.assertEqual([s["key"] for s in slots], list(videos))
+            self.assertTrue(all(not s["required"] and s["maxCount"] == 1 for s in slots))
+            spec = dict(project_id="test", shot_id="mixed", profile=pid, prompt_zh="柔光",
+                        output_dir=str(self.tmp_out), seed=42)
+            baseline = compiler.compile_shot(dict(spec, refs=refs))
+            # The 1080p RelayVSR output branch already uses GetVideoComponents.
+            self.assertFalse(any(n["class_type"] == "LoadVideo" for n in baseline["graph"].values()))
+            self.assertFalse(any(k.startswith("ref_videos.") for k in baseline["graph"]["20"]["inputs"]))
+            self.assertEqual(len(baseline["input_files"]), 11)
+            for bindings in [{"video1": videos["video1"]}, dict(reversed(list(videos.items())))]:
+                shot = compiler.compile_shot(dict(spec, refs={**refs, **bindings}))
+                graph = shot["graph"]
+                self.assertEqual(graph["20"]["class_type"], "ki_MiniMaxH3ReferenceToVideo")
+                for idx, key in enumerate(sorted(bindings)):
+                    frames, port = graph["20"]["inputs"].pop(f"ref_videos.ref_video_{idx}")
+                    self.assertEqual(port, 0)
+                    node = graph.pop(frames)
+                    self.assertEqual(node["class_type"], "GetVideoComponents")
+                    load, port = node["inputs"]["video"]
+                    self.assertEqual(port, 0)
+                    asset = next(f for f in shot["input_files"] if f["node_id"] == load)
+                    self.assertEqual(asset["source_path"], bindings[key])
+                    self.assertEqual(graph.pop(load), {"class_type": "LoadVideo", "inputs": {"file": asset["stage_name"]}})
+                self.assertEqual(graph, baseline["graph"])
+
+    def test_u32_video_only_and_invalid_bindings(self) -> None:
+        self._copy_builtin_profiles_to_tmp()
+        spec = dict(project_id="test", shot_id="video", profile="cloud_u32_480p",
+                    prompt_zh="柔光", output_dir=str(self.tmp_out))
+        path = self.tmp_assets / "clip.mkv"
+        path.write_bytes(b"clip")
+        video = str(path)
+        shot = compiler.compile_shot(dict(spec, refs={"video1": video}))
+        self.assertIn("ref_videos.ref_video_0", shot["graph"]["20"]["inputs"])
+        for refs in ({"video1": str(self._make_dummy_png("bad.png"))}, {"image1": video},
+                     {"video1": video + ".missing.mp4"}, {"video2": video},
+                     {f"video{i}": video for i in range(1, 5)}):
+            with self.subTest(refs=refs), self.assertRaises(compiler.CompileError):
+                compiler.compile_shot(dict(spec, refs=refs))
+
     def test_builtin_profiles_schema_completeness_and_backward_compat(self) -> None:
         hardware = local_hardware.evaluate_local_hardware(dict(gpuVendor="nvidia", vramTotalMb=16384, ramTotalGb=32))
         self.enterContext(mock.patch.object(local_hardware, "get_local_hardware", return_value=hardware))

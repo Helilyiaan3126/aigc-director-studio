@@ -30,6 +30,9 @@ const MEDIA_LABEL: Record<ProfileSlotSchema["mediaType"], string> = {
     audio: "音频",
 };
 
+const isVideoRef = (slot: ResolvedCardSlot) => slot.mediaType === "video" && /^video[1-3]$/.test(slot.key);
+const videoRefFile = /\.(mp4|mov|webm|mkv)$/i;
+
 const MEDIA_ACCEPT: Record<ProfileSlotSchema["mediaType"], string> = {
     image: "image/*",
     video: "video/*",
@@ -155,13 +158,17 @@ export function SchemaSlotGrid({
     const triggerUpload = (slot: ResolvedCardSlot) => {
         setUploadTargetSlot(slot);
         if (fileInputRef.current) {
-            fileInputRef.current.accept = MEDIA_ACCEPT[slot.mediaType];
+            fileInputRef.current.accept = isVideoRef(slot) ? ".mp4,.mov,.webm,.mkv" : MEDIA_ACCEPT[slot.mediaType];
             fileInputRef.current.click();
         }
     };
 
     const handleFileChange = async (file?: File) => {
         if (!file || !uploadTargetSlot || !projectId) return;
+        if (isVideoRef(uploadTargetSlot) && !videoRefFile.test(file.name)) {
+            message.error("参考视频仅支持 MP4、MOV、WebM、MKV");
+            return;
+        }
         const targetKey = uploadTargetSlot.key;
         const seq = nextSequence(targetKey);
         const originalPath = currentBindings.current.slots[targetKey];
@@ -198,6 +205,7 @@ export function SchemaSlotGrid({
         const q = searchText.trim().toLowerCase();
         return assets.filter((asset) => {
             if (asset.kind !== pickerSlot.mediaType) return false;
+            if (isVideoRef(pickerSlot) && !videoRefFile.test(asset.relPath)) return false;
             if (!q) return true;
             return asset.name.toLowerCase().includes(q) || asset.relPath.toLowerCase().includes(q);
         });
@@ -219,7 +227,8 @@ export function SchemaSlotGrid({
         ) : null;
     }
 
-    const { guideSlots, refSlots } = partitionCardSlots(resolvedSlots);
+    const videoRefs = resolvedSlots.filter(isVideoRef);
+    const { guideSlots, refSlots } = partitionCardSlots(resolvedSlots.filter(slot => !isVideoRef(slot)));
     const gridClassFor = (count: number) =>
         count === 1 ? "grid grid-cols-1 gap-2" : "grid grid-cols-1 gap-2 @[500px]:grid-cols-2";
 
@@ -283,6 +292,12 @@ export function SchemaSlotGrid({
                     <Tooltip title="参考图按顺序编号，用于固定角色外观与设定。"><button type="button" aria-label="参考图规则"><HelpCircle className="size-3" /></button></Tooltip>
                 </div>}
                 <div className={gridClassFor(refSlots.length)}>{refSlots.map(renderSlotCard)}</div>
+            </section>}
+
+            {videoRefs.length > 0 && <section className="space-y-1.5 border-t pt-2">
+                <div className="text-xs font-medium">参考视频（Video 1..3）</div>
+                <p className="text-xs text-muted-foreground">从 1 开始连续绑定，仅引用画面。建议 24 fps，2–15 秒。</p>
+                <div className={gridClassFor(videoRefs.length)}>{videoRefs.map(renderSlotCard)}</div>
             </section>}
 
             <input

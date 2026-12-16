@@ -89,6 +89,12 @@ async function readCardOrThrow(projectDir: string, cardId: string): Promise<Vide
 }
 
 async function saveCardAndPopulate(projectDir: string, card: VideoCard): Promise<VideoCard> {
+    for (const [key, rel] of Object.entries(card.slots)) {
+        if (!/^video\d+$/.test(key)) continue;
+        if (!/^video[1-3]$/.test(key) || !/\.(mp4|mov|webm|mkv)$/i.test(rel)) {
+            throw new HttpError(400, `参考视频槽位 ${key} 仅支持 video1..3 和 MP4/MOV/WebM/MKV`);
+        }
+    }
     const toSave: VideoCard = { ...card };
     delete toSave.missingSlotKeys;
     await atomicWriteJson(cardFilePath(projectDir, card.id), toSave);
@@ -402,7 +408,7 @@ function buildShotSpec(
     for (const ref of frozenRun.references) {
         const blobAbs = path.join(blobsDir, ref.frozenBlobFile);
         refs[ref.slotKey] = blobAbs;
-        if (!inputVideo && ref.mediaType === "video") {
+        if (!inputVideo && ref.mediaType === "video" && !/^video[1-3]$/.test(ref.slotKey)) {
             inputVideo = blobAbs;
         }
     }

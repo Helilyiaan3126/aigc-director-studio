@@ -618,6 +618,28 @@ def _apply_video_tuning_overrides(
                 unet_node["inputs"]["unet_name"] = clean_unet
 
 
+def _stage_video_input(raw: str, label: str, node_id: str, project_id: str, shot_id: str,
+                       graph: dict, input_files: list[dict], errors: list[str]) -> None:
+    path = Path(raw)
+    if not path.is_file():
+        errors.append(f"{label}不存在: {raw}")
+        return
+    if path.suffix.lower() not in VALID_VIDEO_EXTS:
+        errors.append(f"{label}格式不支持 ({path.suffix}): {raw}")
+        return
+    digest = _sha256_short(path)
+    stage_name = f"h3_stage/{_sanitize_token(project_id)}_{_sanitize_token(shot_id)}_{digest}{path.suffix.lower()}"
+    graph[node_id]["inputs"]["file"] = stage_name
+    input_files.append({
+        "slot": label,
+        "node_id": node_id,
+        "source_path": str(path.resolve()),
+        "stage_name": stage_name,
+        "sha256": digest,
+        "size_bytes": path.stat().st_size,
+    })
+
+
 def _stage_image_input(
     raw_path: str,
     slot_prefix: str,
@@ -908,12 +930,27 @@ def compile_shot(spec: dict[str, Any], profiles_dir: Path | None = None) -> dict
             supports_guides = bool(profile.get("supports_keyframe_guides")) or any(
                 s.get("key") in ("first_frame", "last_frame") for s in (profile.get("slots") or [])
             )
+            video_slots = {s["key"] for s in profile.get("slots") or [] if s.get("mediaType") == "video"}
+            videos = []
+            if video_slots:
+                videos = sorted((k, v) for k, v in norm_refs if k.startswith("video"))
+                norm_refs = [(k, v) for k, v in norm_refs if not k.startswith("video")]
+            for idx, (slot, raw) in enumerate(videos):
+                if slot not in video_slots or slot != f"video{idx + 1}" or idx >= 3:
+                    errors.append(f"{profile_id} 参考视频槽位无效: {slot}，请从 video1 开始连续绑定至多 3 路")
+                    continue
+                load_id, frames_id = f"{slot}_load", f"{slot}_frames"
+                graph[load_id] = {"class_type": "LoadVideo", "inputs": {}}
+                _stage_video_input(raw, slot, load_id, project_id, shot_id, graph, input_files, errors)
+                graph[frames_id] = {"class_type": "GetVideoComponents", "inputs": {"video": [load_id, 0]}}
+                graph["20"]["inputs"][f"ref_videos.ref_video_{idx}"] = [frames_id, 0]
             if supports_guides:
                 guide_first = next((p for k, p in norm_refs if k == "first_frame"), None)
                 guide_last = next((p for k, p in norm_refs if k == "last_frame"), None)
                 ref_items = [(k, p) for k, p in norm_refs if k not in ("first_frame", "last_frame")]
-                if not ref_items and not guide_first and not guide_last:
-                    errors.append("ref2va 模式至少需要 1 张参考图 (refs.image1) 或首尾帧图 (refs.first_frame)")
+                if not ref_items and not videos and not guide_first and not guide_last:
+                    message = "ref2va 模式至少需要 1 张参考图 (refs.image1) 或首尾帧图 (refs.first_frame)"
+                    errors.append(message + (" 或参考视频 (refs.video1)" if video_slots else ""))
             else:
                 guide_first = None
                 guide_last = None
@@ -1145,23 +1182,7 @@ def compile_shot(spec: dict[str, Any], profiles_dir: Path | None = None) -> dict
         if not raw_v:
             errors.append("relayvsr_2k 模式必须提供 input_video 路径")
         else:
-            vp = Path(raw_v)
-            if not vp.is_file():
-                errors.append(f"输入视频不存在: {raw_v}")
-            elif vp.suffix.lower() not in VALID_VIDEO_EXTS:
-                errors.append(f"输入视频格式不支持 ({vp.suffix}): {raw_v}")
-            else:
-                vhash = _sha256_short(vp)
-                stage_name = f"h3_stage/{_sanitize_token(project_id)}_{_sanitize_token(shot_id)}_{vhash}{vp.suffix.lower()}"
-                graph["1"]["inputs"]["file"] = stage_name
-                input_files.append({
-                    "slot": "输入视频",
-                    "node_id": "1",
-                    "source_path": str(vp.resolve()),
-                    "stage_name": stage_name,
-                    "sha256": vhash,
-                    "size_bytes": vp.stat().st_size,
-                })
+            _stage_video_input(raw_v, "输入视频", "1", project_id, shot_id, graph, input_files, errors)
         graph["12"]["inputs"]["width"] = width
         graph["12"]["inputs"]["height"] = height
         graph["7"]["inputs"]["noise_seed"] = seed

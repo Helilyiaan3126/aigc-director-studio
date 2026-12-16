@@ -29,7 +29,7 @@
       640
     ]
   },
-  "summary": "Cobijada 混合底座 + U32 单程全 480P (8+1=9步 t=9)，支持可选首尾帧锚定与 1–9 张参考图",
+  "summary": "Cobijada 混合底座 + U32 单程全 480P (8+1=9步 t=9)，支持首尾帧锚定、最多 9 张参考图和 3 路参考视频",
   "slots": [
     {
       "key": "first_frame",
@@ -53,7 +53,7 @@
       "mediaType": "image",
       "required": false,
       "maxCount": 1,
-      "description": "角色/场景/设定参考图（未绑首帧时至少绑定 1 张）"
+      "description": "角色/场景/设定参考图（也可仅绑定首尾帧或参考视频）"
     },
     {
       "key": "image2",
@@ -118,6 +118,30 @@
       "required": false,
       "maxCount": 1,
       "description": "可选辅助参考图"
+    },
+    {
+      "key": "video1",
+      "label": "参考视频 1 (<Video 1>)",
+      "mediaType": "video",
+      "required": false,
+      "maxCount": 1,
+      "description": "按编号连续绑定，推荐 24 fps、2–15 秒，仅引用画面（MP4/MOV/WebM/MKV）"
+    },
+    {
+      "key": "video2",
+      "label": "参考视频 2 (<Video 2>)",
+      "mediaType": "video",
+      "required": false,
+      "maxCount": 1,
+      "description": "按编号连续绑定，推荐 24 fps、2–15 秒，仅引用画面（MP4/MOV/WebM/MKV）"
+    },
+    {
+      "key": "video3",
+      "label": "参考视频 3 (<Video 3>)",
+      "mediaType": "video",
+      "required": false,
+      "maxCount": 1,
+      "description": "按编号连续绑定，推荐 24 fps、2–15 秒，仅引用画面（MP4/MOV/WebM/MKV）"
     }
   ],
   "params": [
