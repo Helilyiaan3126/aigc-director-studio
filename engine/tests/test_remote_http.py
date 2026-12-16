@@ -291,7 +291,7 @@ class RemoteTests(unittest.TestCase):
             self.assertEqual(health["remote_http"]["primary"], {"configured": False, "host": ""})
             self.assertNotIn("test-token", json.dumps(health))
             self.assertNotIn(self.cfg["REMOTE_COMFY_BACKUP_URL"], json.dumps(health))
-            record = call("/api/upscale", {"input_video": str(video), "output_dir": str(self.root), "auto_approve": True})
+            record = call("/api/upscale", {"backend": "remote_http", "input_video": str(video), "output_dir": str(self.root), "auto_approve": True})
             job = call("/api/jobs/" + record["job_id"])
             self.assertEqual(job["status"], "done", job["error"])
             self.assertEqual(call("/api/batches")["batches"][0]["status"], "approved")
@@ -317,7 +317,7 @@ class RemoteTests(unittest.TestCase):
 
     def test_profile_files_are_portable(self):
         files = sorted((ROOT / "profiles").glob("*"))
-        self.assertEqual(len(files), 47)
+        self.assertEqual(len(files), 53)
         for f in files:
             text = f.read_text(encoding="utf-8")
             self.assertNotRegex(text.lower(), r"(?:[a-z]:[/\\]|https?://|/root/|/home/|/content/|autodl[_]token)")

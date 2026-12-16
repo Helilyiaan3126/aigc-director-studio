@@ -57,7 +57,8 @@ def _record(manifest, graph):
     schema = compiler.build_profile_schema(manifest)
     if manifest.get("backend") == "tela":
         options = manifest["tela"]
-        models = [options["checkpoint"], *options.get("loras", [])]
+        models = (list(options["upscaler_models"].values()) if options.get("upscaler_models")
+                  else [options["checkpoint"], *options.get("loras", [])])
         return dict(schema, schema=schema, template=None, node_count=0, node_types=["TelaEngine"],
                     model_refs=models, is_core_friend=False)
     models = {v for node in graph.values() for k, v in node["inputs"].items()

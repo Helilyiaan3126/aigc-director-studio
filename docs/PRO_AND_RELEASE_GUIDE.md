@@ -5,7 +5,7 @@
 把你自己的完整研发环境（本机显卡 + 云端多卡 + 全量实验工作流 + 可视化工作流管理）和发给朋友用的精简稳定版放进**同一个 Git 仓库**，通过运行时配置与分支控制展示范围，在软件工程里叫两个互补机制的组合：
 
 1. **单仓多模式 / 特性开关（Single Codebase + Feature Flag）**：
-   - 从 `v1.1.0` 起，`main` 与所有发布分支统一默认启用 `FEATURE_LOCAL_GPU=true`（自动兼容本机 Tela v0.4.10 与可选本地 ComfyUI `:8188 / :8189`），同时 `.env.example` 与发布产物彻底保持云端 Token/UUID/网址留空，确保未经授权绝不会触发维护者的云端计费。
+   - 从 `v1.1.0` 起，`main` 与所有发布分支统一默认启用 `FEATURE_LOCAL_GPU=true`（自动兼容本机 Tela v0.5.22 与可选本地 ComfyUI `:8188 / :8189`），同时 `.env.example` 与发布产物彻底保持云端 Token/UUID/网址留空，确保未经授权绝不会触发维护者的云端计费。
    - `.env.local` 中的 `STUDIO_EDITION=pro`（**超测服**）额外解锁分支分身抽屉（Branch Launcher）、`/workflows` 可视化工作流管理与编辑、全量内部实验工作流（含仅 `pro_enabled` 的槽位）；`STUDIO_EDITION=friend`（**默认交付配置**）同样具备本机 Tela 硬件自动检测、分级灰置与可选云端双开能力，只呈现经过稳定验收的 9+3 工作流集合，对弱配置或缺少权重/Token 的工作流自动灰置并给出明确提示。
 2. **发版与分支统一原则**：
    - 长期演进与交付全部收敛于 `main` 与 GitHub Releases；临时研发或功能分支完成验收后及时合回 `main`，并通过 `node scripts/studio.mjs release-check` 严查 `.env.local` 未跟踪、`.env.example` 保持 `FEATURE_LOCAL_GPU=true` 且所有云端凭据字段为空、开放工作流无写死 `:8188/:8189` 路由漏网。

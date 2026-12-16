@@ -81,7 +81,7 @@
     "fps": 24,
     "promptLanguage": "any"
   },
-  "enabled": true,
-  "pro_enabled": true,
+  "enabled": false,
+  "pro_enabled": false,
   "default_target": "cloud:auto"
 }

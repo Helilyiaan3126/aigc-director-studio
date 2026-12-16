@@ -115,20 +115,17 @@ test('release-check accepts the nine video workflows and three helpers and rejec
   const comfy={backend:'remote_http',template:'workflow.api.json'};
   const tela={backend:'tela',tela:{checkpoint:'weights'},default_target:'cloud:auto',target_chain:['cloud:quality','cloud:primary']};
   put(profiles,comfy.template,'{}');
-  for(const resolution of ['480p','768p','1080p']){
-    save('cloud_u32_'+resolution,comfy);
-    save('tela_w4a8_pika_'+resolution,tela);
-    save('tela_fl2va_w4a8_'+resolution,tela);
-  }
-  for(const id of ['relayvsr_2k','h3_image_t2i','h3_image_edit']) save(id,{template:comfy.template});
+  for(const id of ['tela_hybrid_w4a8_480p','tela_hybrid_int8_768p','tela_hybrid_int8_1080p',
+    'tela_upscale_relayvsr_2x','tela_extend_w4a8','tela_dub_w4a8']) save(id,tela);
+  for(const id of ['h3_image_t2i','h3_image_edit']) save(id,{template:comfy.template});
   save('local_only',{...tela,enabled:false,default_target:'local:tela',target_chain:['local:tela']});
-  save('tela_w4a8_pika_480p',{...tela,enabled:true,target_chain:['local:tela','cloud:auto']});
-  save('tela_w4a8_pika_768p',{...tela,enabled:true,default_target:'local:tela',target_chain:['cloud:auto']});
+  save('tela_hybrid_w4a8_480p',{...tela,enabled:true,target_chain:['local:tela','cloud:auto']});
+  save('tela_hybrid_int8_768p',{...tela,enabled:true,default_target:'local:tela',target_chain:['cloud:auto']});
   const valid=cli(['release-check']);
   assert.equal(valid.status,0,valid.stdout+valid.stderr);
-  assert.match(valid.stdout,/好友发布版开放 · 12 套/);
+  assert.match(valid.stdout,/好友发布版开放 · 8 套/);
 
-  const id='tela_w4a8_pika_480p';
+  const id='tela_hybrid_w4a8_480p';
   for(const [overrides,diagnostic] of [
     [{default_target:'local:video'},/\[拦截\].*local:video/],
     [{target_chain:['cloud:primary','local:unknown']},/\[拦截\].*local:unknown/],

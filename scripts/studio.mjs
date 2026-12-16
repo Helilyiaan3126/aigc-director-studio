@@ -546,12 +546,13 @@ function releaseCheck() {
   }
 
   const profilesDir=p('engine','profiles');
-  const files=fs.readdirSync(profilesDir).filter(f=>f.endsWith('.profile.json')).sort();
+  const manifests=fs.readdirSync(profilesDir).filter(f=>f.endsWith('.profile.json')).sort()
+    .map(f=>[f,JSON.parse(fs.readFileSync(path.join(profilesDir,f),'utf8').replace(/^\uFEFF/,''))])
+    .sort(([,a],[,b])=>(a.order??999)-(b.order??999));
   const friendList=[];
   const proOnlyList=[];
   const disabledList=[];
-  for(const f of files) {
-    const data=JSON.parse(fs.readFileSync(path.join(profilesDir,f),'utf8').replace(/^\uFEFF/,''));
+  for(const [f,data] of manifests) {
     const id=data.id||f.replace(/\.profile\.json$/,'');
     if(data.enabled!==false) {
       if(![undefined,'remote_http','tela'].includes(data.backend)) {
@@ -566,9 +567,10 @@ function releaseCheck() {
       }
     }
     if(data.backend==='tela') {
-      if(typeof data.tela?.checkpoint!=='string' || !data.tela.checkpoint.trim()) {
+      const model=data.mode==='upscale' ? data.tela?.upscaler_models?.[data.tela?.upscaler] : data.tela?.checkpoint;
+      if(typeof model!=='string' || !model.trim()) {
         hasIssue=true;
-        console.log('[缺失] 工作流 '+id+' 缺少 tela.checkpoint');
+        console.log('[缺失] 工作流 '+id+' 缺少 '+(data.mode==='upscale'?'tela.upscaler_models':'tela.checkpoint'));
         continue;
       }
     } else if(typeof data.template!=='string' || !data.template.trim() || !fs.statSync(path.join(profilesDir,data.template),{throwIfNoEntry:false})?.isFile()) {

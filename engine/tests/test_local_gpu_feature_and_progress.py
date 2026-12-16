@@ -96,7 +96,7 @@ class LocalGpuFeatureTests(unittest.TestCase):
     def test_release_check_with_tela_profiles(self):
         self.make_cli()
         shutil.copytree(ROOT / "engine/profiles", self.root / "engine/profiles")
-        self.assertIn("tela_w4a8_pika_480p", self.cli("release-check"))
+        self.assertIn("tela_hybrid_w4a8_480p", self.cli("release-check"))
 
     def test_release_guards_friend_local_default(self):
         self.make_cli()

@@ -158,8 +158,7 @@ def _execute(job_id, shot, cfg, binding):
                     if lane == "local:tela":
                         _LAST_LOCAL_LANE = lane
                         _LAST_TELA_URL = url if cfg.get("TELA_EXEC_MODE", "serve") == "serve" else ""
-                        return tela_runner.execute(shot, cfg, progress_cb=lambda msg: report(
-                            {"stage": "rendering", "message": msg}))
+                        return tela_runner.execute(shot, cfg, progress_cb=report)
                     def persist(state):
                         update_job(job_id, {"remote": state})
 

@@ -187,8 +187,8 @@
     "maxFrames": 362,
     "promptLanguage": "zh"
   },
-  "enabled": true,
-  "pro_enabled": true,
+  "enabled": false,
+  "pro_enabled": false,
   "default_target": "cloud:auto",
   "target_chain": ["cloud:quality", "cloud:auto"],
   "vram_tier": "high",

@@ -45,28 +45,28 @@ it("uses distinct image model IDs and leaves video and upscale workflows in the 
     assert.deepEqual(getEngineVideoProfiles(profiles), [video, upscale]);
 });
 
-it("selects Turbo when installed and U32 in Friend", () => {
+it("selects Hybrid 480p and falls back to Hybrid 768p", () => {
     const image = makeProfile({ kind: "image" });
-    const turbo = makeProfile({ id: "tela_w4a8_pika_480p" });
-    const u32 = makeProfile({ id: "cloud_u32_768p" });
+    const turbo = makeProfile({ id: "tela_hybrid_w4a8_480p" });
+    const u32 = makeProfile({ id: "tela_hybrid_int8_768p" });
     assert.equal(pickDefaultVideoProfile([image, u32, turbo]), turbo);
     assert.equal(pickDefaultVideoProfile([makeProfile({}), u32]), u32);
     assert.equal(pickDefaultVideoProfile([image]), undefined);
 });
 
-it("prefers runnable local Turbo, then cloud-ready U32, then a runnable video only", () => {
-    const turbo = makeProfile({ id: "tela_w4a8_pika_480p", backend: "tela", localReady: true, cloudReady: true, runnable: true });
-    const u32 = makeProfile({ id: "cloud_u32_768p", backend: "cloud", localReady: false, cloudReady: true, runnable: true });
-    const other = makeProfile({ id: "tela_fl2va_w4a8_480p", backend: "tela", localReady: true, cloudReady: false });
+it("prefers runnable Hybrid 480p, then cloud-ready 768p, then a runnable video only", () => {
+    const turbo = makeProfile({ id: "tela_hybrid_w4a8_480p", backend: "tela", localReady: true, cloudReady: true, runnable: true });
+    const u32 = makeProfile({ id: "tela_hybrid_int8_768p", backend: "cloud", localReady: false, cloudReady: true, runnable: true });
+    const other = makeProfile({ id: "tela_hybrid_w4a8_480p", backend: "tela", localReady: true, cloudReady: false });
     assert.equal(pickDefaultVideoProfile([u32, turbo]), turbo);
-    assert.equal(pickDefaultVideoProfile([{ ...turbo, localReady: false }, u32]), u32);
+    assert.equal(pickDefaultVideoProfile([{ ...turbo, localReady: false }, u32])?.id, turbo.id);
     assert.equal(pickDefaultVideoProfile([{ ...turbo, runnable: false }, u32, other], { features: { cloudConfigured: false } }), other);
     assert.equal(pickDefaultVideoProfile([makeProfile({ kind: "upscale" }), { ...turbo, runnable: false }, other]), other);
 });
 
 it("uses local offload badges, cloud coexistence and unavailable reasons even with a cloud default target", () => {
     const turbo = makeProfile({
-        id: "tela_w4a8_pika_480p", backend: "tela", default_target: "cloud:auto", localReady: true, cloudReady: true,
+        id: "tela_hybrid_w4a8_480p", backend: "tela", default_target: "cloud:auto", localReady: true, cloudReady: true,
     });
     const localOnly = { features: { cloudConfigured: false, localGpu: true } };
     for (const [localOffloadLevel, badge] of [
@@ -97,21 +97,19 @@ it("uses local offload badges, cloud coexistence and unavailable reasons even wi
 it("keeps image handoff on runnable profiles that accept the selected frame slot", () => {
     const localOnly = { features: { localGpu: true, cloudConfigured: false } };
     const first = makeProfile({
-        id: "tela_fl2va_w4a8_480p", backend: "tela", localReady: true, cloudReady: false,
+        id: "tela_hybrid_w4a8_480p", backend: "tela", localReady: true, cloudReady: false,
         slots: [{ key: "first_frame", label: "首帧", mediaType: "image", required: true, maxCount: 1 }],
     });
-    const high = { ...first, id: "tela_fl2va_w4a8_768p", localReady: false, cloudReady: true };
+    const high = { ...first, id: "tela_hybrid_int8_768p", localReady: false, cloudReady: true };
     const cloud = makeProfile({ ...high, id: "cloud_u32_768p", backend: "cloud" });
     const choices = videoHandoffProfiles([high, cloud, first], localOnly);
-    assert.equal(choices.u32, undefined);
     assert.equal(choices.tela, first);
     assert.equal(choices.forCard(first.id, "first_frame"), first);
     assert.equal(choices.forCard(first.id, "last_frame"), undefined);
     assert.equal(choices.forCard(cloud.id, "first_frame"), undefined);
     assert.equal(videoHandoffProfiles([high, cloud], localOnly).tela, undefined);
     const dual = videoHandoffProfiles([first, high, cloud], { features: { localGpu: true, cloudConfigured: true } });
-    assert.equal(dual.u32, cloud);
-    assert.equal(dual.tela, high);
+    assert.equal(dual.tela, first);
 });
 
 it("reconciles settings and reference bindings when changing video profiles", () => {

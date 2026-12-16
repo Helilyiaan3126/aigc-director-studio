@@ -1,10 +1,12 @@
 """Local Tela HTTP daemon and one-shot command-line execution."""
 import atexit
+from fractions import Fraction
 import http.client
 import json
 import os
 import re
 import signal
+import sys
 import subprocess
 import tempfile
 import threading
@@ -13,6 +15,10 @@ from pathlib import Path
 from typing import Any
 import uuid
 from urllib.parse import quote, urlsplit
+
+# Reuse the standalone gateway's stdlib-only Tela protocol.
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts/autodl"))
+from cloud_gateway_6006 import resolve_extend_arg, resolve_upscaler_arg, video_job, video_quant
 
 import local_hardware
 import remote_http_runner as remote
@@ -80,9 +86,7 @@ def _resolve_vram_budget(spec: dict[str, Any]) -> str:
         return raw
     if os.name == "nt":
         total = _total_vram_mb()
-        if 13000 <= total <= 17500:
-            return "12gb"
-        if 9800 <= total < 13000:
+        if 9800 <= total < 13500:
             return "8gb"
     return "auto"
 
@@ -103,8 +107,21 @@ def _command(command, spec, cfg):
     args = [cfg["TELA_BIN"], command]
     if cfg.get("TELA_MODELS"):
         args.extend(("--models", cfg["TELA_MODELS"]))
+    if command == "render":
+        args.extend(("--metadata", spec.get("metadata", "sidecar")))
+        render_spec = dict(spec)
+        if render_spec.get("upscaler"):
+            render_spec["upscaler"] = resolve_upscaler_arg(render_spec["upscaler"], cfg.get("TELA_MODELS"))
+        if render_spec.get("extend"):
+            render_spec["extend"] = resolve_extend_arg(render_spec["extend"])
+        args.extend(_options(render_spec, ("upscaler", "extend", "dub")))
+        if spec.get("input_media"):
+            args.extend(("-i", spec["input_media"]))
+            if spec.get("upscaler"):
+                return args
     args.extend(_options(effective, START_OPTIONS))
     if command == "serve":
+        args.append("--allow-local-paths")
         args.extend(("--preload-codecs", _resolve_preload_codecs(effective)))
     for quant in effective["quant"]:
         args.extend(("--quant", quant))
@@ -112,6 +129,11 @@ def _command(command, spec, cfg):
     for lora in effective["loras"]:
         args.extend(("--lora", lora))
     return args
+
+
+def _ready(url):
+    health = _request(url, "/health", 2)
+    return health.get("ready", health.get("status") == "ok")
 
 
 class TelaServerManager:
@@ -148,7 +170,7 @@ class TelaServerManager:
         if self.process and (self.signature != signature or self.process.poll() is not None):
             self.stop_managed()
         try:
-            if _request(url, "/health", 2).get("ready"):
+            if _ready(url):
                 return None
             external = self.process is None
         except (OSError, ValueError, RuntimeError, http.client.HTTPException):
@@ -172,7 +194,7 @@ class TelaServerManager:
             if self.process and self.process.poll() is not None:
                 break
             try:
-                if _request(url, "/health", 2).get("ready"):
+                if _ready(url):
                     return round((time.monotonic() - start) * 1000) if started else None
             except (OSError, ValueError, RuntimeError, http.client.HTTPException):
                 pass
@@ -192,8 +214,9 @@ atexit.register(stop_managed)
 
 def run_cli(spec, cfg, out):
     args = _command("render", spec, cfg)
-    args.extend(_options(spec, ("width", "height", "frames", "seed", "audio", "first_frame", "last_frame")))
-    for ref in spec["refs"]:
+    if not spec.get("input_media"):
+        args.extend(_options(spec, ("width", "height", "frames", "seed", "audio", "first_frame", "last_frame", "pins", "keyframe_until")))
+    for ref in spec.get("refs", []):
         args.extend(("--ref", ref))
     with tempfile.TemporaryDirectory(dir=out.parent) as directory:
         for key in ("prompt", "prompt_neg"):
@@ -202,7 +225,7 @@ def run_cli(spec, cfg, out):
                 path.write_bytes(spec[key].encode("utf-8"))
                 args.extend(("--" + key.replace("_", "-"), "@" + str(path)))
         proc = subprocess.run(args + ["--preview", "off", "-o", str(out)], capture_output=True,
-                              env=dict(os.environ, TELA_OVERWRITE="1"), timeout=cfg.get("job_timeout", 7200))
+                              env=dict(os.environ, TELA_OVERWRITE="1", TELA_OFFLINE="1"), timeout=cfg.get("job_timeout", 7200))
     log = proc.stderr.decode("utf-8", "replace")
     if proc.returncode:
         raise RuntimeError(f"Tela render 失败 ({proc.returncode}): {log[-4000:]}")
@@ -214,7 +237,7 @@ def run_cli(spec, cfg, out):
     return metrics
 
 
-def build_render_payload(spec, *, out=None, refs=None, first_frame=..., last_frame=..., is_remote=False):
+def build_render_payload(spec, *, refs=None, first_frame=..., last_frame=..., is_remote=False):
     fields = ("prompt", "prompt_neg", "refs", "first_frame", "last_frame", "width", "height",
               "frames", "seed", "cfg", "sampler", "steps", "audio", "ref_cache", "vram_budget",
               "crf", "pix_fmt")
@@ -224,13 +247,13 @@ def build_render_payload(spec, *, out=None, refs=None, first_frame=..., last_fra
     payload["vram_budget"] = (spec.get("vram_budget") or "auto") if is_remote else _resolve_vram_budget(spec)
     # Tela accepts engine-level overrides through its options array.
     flags = _options(spec, ("checkpoint", "shift", "knots", "spark", "spark_topk",
-                            "spark_warmup", "step_cache", "step_cache_thresh", "ref_tokens"))
+                            "spark_warmup", "step_cache", "step_cache_thresh", "ref_tokens", "pins", "keyframe_until"))
     options = [f"{key[2:]}={value}" for key, value in zip(flags[::2], flags[1::2])]
-    options.extend("quant=" + value for value in spec["quant"])
+    options.extend("quant=" + value for value in video_quant(spec["quant"]))
     options.extend("lora=" + value for value in ["none", *spec["loras"]])
     payload["options"] = options
-    if out is not None and not is_remote:
-        payload["out"] = str(out)
+    if is_remote:
+        payload.update({k: spec[k] for k in ("metadata", "upscaler") if spec.get(k)})
     if refs is not None:
         payload["refs"] = refs
     for key, value in (("first_frame", first_frame), ("last_frame", last_frame)):
@@ -239,27 +262,70 @@ def build_render_payload(spec, *, out=None, refs=None, first_frame=..., last_fra
     return payload
 
 
+def _record_output_geometry(receipt, spec, path):
+    if spec.get("mode") not in ("upscale", "extend", "dub"):
+        return
+    # Input-driven modes preserve source properties. Preset dimensions are not the output.
+    receipt.update(resolution=None, fps=None, frames=None)
+    try:
+        raw = subprocess.check_output(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+             "stream=width,height,avg_frame_rate,nb_frames", "-of", "json", str(path)],
+            stderr=subprocess.DEVNULL, timeout=10)
+        video = json.loads(raw)["streams"][0]
+        receipt["resolution"] = f"{video['width']}x{video['height']}"
+        receipt["fps"] = float(Fraction(video["avg_frame_rate"]))
+        receipt["frames"] = int(video["nb_frames"])
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError, ZeroDivisionError):
+        pass
+
+
+def _save_replay(spec, output, directory, *, remote_job=False):
+    """Rebuild --from JSON with local media paths when serve only returns MP4."""
+    if spec.get("metadata", "sidecar") != "sidecar":
+        return
+    if spec.get("input_media"):
+        replay = dict(prompt="", refs=[spec["input_media"]], options=["upscaler=" + spec["upscaler"]])
+    else:
+        replay = build_render_payload(spec, is_remote=remote_job)
+        replay.pop("metadata", None)
+        for key in ("extend", "dub"):
+            if spec.get(key):
+                replay[key] = spec[key]
+    temp = Path(directory, "replay.json")
+    temp.write_text(json.dumps(replay, ensure_ascii=False, indent=2), encoding="utf8")
+    temp.replace(output.with_suffix(".json"))
+
+
 def execute(shot, cfg, progress_cb=None):
     if not tela_available(cfg):
         raise ValueError("本机 Tela 未启用或未配置")
-    spec = shot["tela_spec"]
+    spec = dict(shot["tela_spec"])
+    spec["quant"] = video_quant(spec["quant"])
     mode = cfg.get("TELA_EXEC_MODE", "serve")
     root = Path(shot["output_dir"])
     root.mkdir(parents=True, exist_ok=True)
     media = "image" if shot.get("media_type") == "image" else "video"
     out = root / (shot["shot_id"] + (".png" if media == "image" else ".mp4"))
-    if progress_cb:
-        progress_cb("Tela 正在执行")
+    if mode == "serve" and (media == "image" or spec.get("metadata") == "embed" or
+                            any(spec.get(k) for k in ("input_media", "extend", "dub", "upscaler"))):
+        mode = "cli"
+    progress = Progress(progress_cb)
+    progress.emit("rendering", 0, label="Tela 正在执行")
     with tempfile.TemporaryDirectory(dir=root, prefix=".t") as directory:
         staged = Path(directory, "out" + out.suffix)
         if mode == "cli":
-            metrics = run_cli(spec, cfg, staged)
+            with _MANAGER.lock:
+                _MANAGER.stop_managed()
+                metrics = run_cli(spec, cfg, staged)
         elif mode == "serve":
             url = cfg["LOCAL_TELA_URL"]
             with _MANAGER.lock:
                 cold = _MANAGER.ensure(url, spec, cfg)
-                payload = build_render_payload(spec, out=staged)
-                result = _request(url, "/render", cfg.get("job_timeout", 7200), post=True, data=payload)
+                payload = build_render_payload(spec)
+                result = video_job(url, payload, staged,
+                                   lambda stage, pct: progress.emit(stage, pct, label=stage),
+                                   cfg.get("job_timeout", 7200), cfg.get("poll_interval", 1))
                 metrics = {k: result[k] for k in METRICS if k in result}
                 if cold is not None:
                     metrics["serve_cold_start_ms"] = cold
@@ -268,6 +334,12 @@ def execute(shot, cfg, progress_cb=None):
         if not staged.is_file() or not staged.stat().st_size:
             raise RuntimeError("Tela 未生成输出文件")
         staged.replace(out)
+        if spec.get("metadata", "sidecar") == "sidecar":
+            native = next((p for p in (staged.with_suffix(".json"), Path(str(staged) + ".json")) if p.exists()), None)
+            if native:
+                native.replace(out.with_suffix(".json"))
+            else:
+                _save_replay(spec, out, directory)
         receipt = {k: shot[k] for k in ("shot_id", "project_id", "profile", "compile_hash", "frames",
                                         "fps", "seed", "input_files", "prompt_zh")}
         path = root / (shot["shot_id"] + "_receipt.json")
@@ -276,6 +348,7 @@ def execute(shot, cfg, progress_cb=None):
                        endpoint_slot="local:tela", is_local=True, finished_at=now_iso(), tela_metrics=metrics,
                        tela_spec_summary={k: v for k, v in spec.items() if k not in ("prompt", "prompt_neg")},
                        receipt_path=str(path))
+        _record_output_geometry(receipt, spec, out)
         receipt[media + "_path"] = str(out)
         receipt["all_" + media + "s"] = [str(out)]
         tmp = Path(directory, "r.json")
@@ -316,6 +389,8 @@ def submit_remote(shot, cfg, persist, progress_cb=None, *, target_slot, target_u
     try:
         frames = {key: upload_remote(cfg, target_url, spec[key]) if spec.get(key) else None
                   for key in ("first_frame", "last_frame")}
+        special = {key: upload_remote(cfg, target_url, spec[key])
+                   for key in ("input_media", "extend", "dub") if spec.get(key)}
         refs = []
         for raw in spec.get("refs", []):
             suffix = re.search(r":([^:\\/]*)$", raw)
@@ -331,6 +406,7 @@ def submit_remote(shot, cfg, persist, progress_cb=None, *, target_slot, target_u
         raise remote.BeforeSubmission("上传素材失败") from exc
 
     payload = build_render_payload(spec, refs=refs, is_remote=True, **frames)
+    payload.update(special)
     payload["media_type"] = shot.get("media_type", "video")
     body = json.dumps(payload, ensure_ascii=False).encode()
     binding = dict(backend="tela", endpoint_slot=target_slot, is_local=False, base_url=target_url,
@@ -385,9 +461,13 @@ def collect_remote(shot, cfg, binding, progress_cb=None):
         if status == "done":
             break
         stage = state.get("stage")
-        if stage not in stages:
-            stage = status
-        percent, label = stages.get(stage, (35, "渲染中"))
+        if isinstance(state.get("progress"), (float, int)):
+            stage = stage or status
+            percent, label = state["progress"], stage
+            progress = Progress(progress_cb, progress.started)  # Native progress starts at zero.
+        else:
+            stage = stage if stage in stages else status
+            percent, label = stages.get(stage, (35, "渲染中"))
         progress.emit(stage, percent, label=label, message=state.get("message"), queue_position=state.get("queue_position"))
         time.sleep(interval)
 
@@ -410,6 +490,12 @@ def collect_remote(shot, cfg, binding, progress_cb=None):
 
         read(route + "/output", download)
         part.replace(dest)
+        effective = dict(shot["tela_spec"])
+        if state.get("resolved_checkpoint"):
+            effective["checkpoint"] = state["resolved_checkpoint"]
+        if state.get("resolved_quant") is not None:
+            effective["quant"] = state["resolved_quant"]
+        _save_replay(effective, dest, directory, remote_job=True)
         path = root / (shot["shot_id"] + "_receipt.json")
         receipt = {key: shot[key] for key in ("shot_id", "project_id", "profile", "compile_hash", "frames",
                                               "fps", "seed", "input_files", "prompt_zh")}
@@ -419,6 +505,7 @@ def collect_remote(shot, cfg, binding, progress_cb=None):
                        actual_checkpoint=state.get("resolved_checkpoint"), actual_quant=state.get("resolved_quant"),
                        variant_adapted=state.get("variant_adapted"), tela_metrics=state.get("metrics"), receipt_path=str(path),
                        tela_spec_summary={k: v for k, v in shot["tela_spec"].items() if k not in ("prompt", "prompt_neg")})
+        _record_output_geometry(receipt, effective, dest)
         receipt[media + "_path"] = str(dest)
         receipt["all_" + media + "s"] = [str(dest)]
         part.write_text(json.dumps(receipt, ensure_ascii=False, indent=2), encoding="utf-8")

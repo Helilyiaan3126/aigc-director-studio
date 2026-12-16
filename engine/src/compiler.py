@@ -18,14 +18,13 @@ from functools import wraps
 from pathlib import Path
 from typing import Any
 
-import local_hardware
-from compute_targets import cloud_slots, local_gpu_enabled, tela_available
+from compute_targets import cloud_slots, tela_available
 from engine_settings import ROOT as ENGINE_ROOT, load_engine_config
 
 PROFILES_DIR = ENGINE_ROOT / "profiles"
 
 IMAGE_MODES = ("t2i", "i2i", "image_edit", "styleref")
-DEFAULT_MAX_REFS = {"ref2va": 9, "i2va": 1, "i2i": 1, "image_edit": 5, "styleref": 1}
+DEFAULT_MAX_REFS = {"hybrid": 9, "ref2va": 9, "i2va": 1, "i2i": 1, "image_edit": 5, "styleref": 1}
 VALID_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 VALID_VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm"}
 VALID_REF_IMAGE_SIZES = ("match", "max")
@@ -135,6 +134,10 @@ def _derive_slots(mode: str, max_refs: int) -> list[dict[str, Any]]:
                 "description": "可选辅助参考图",
             })
         return slots
+    if mode == "hybrid":
+        return [dict(key=key, label=label, mediaType="image", required=False, maxCount=1)
+                for key, label in [("first_frame", "首帧"), ("last_frame", "尾帧"),
+                                   *((f"image{i}", f"参考图 {i}") for i in range(1, 10))]]
     if mode == "ref2va":
         count = max(1, max_refs or 9)
         slots: list[dict[str, Any]] = [
@@ -222,7 +225,7 @@ def _derive_params(
         "step": 1,
         "default": 2026112201,
     })
-    if mode == "ref2va":
+    if mode in ("ref2va", "hybrid"):
         params.append({
             "key": "ref_image_size",
             "label": "参考图尺寸（max 会大幅增加耗时）",
@@ -338,7 +341,7 @@ def build_profile_schema(profile: dict[str, Any]) -> dict[str, Any]:
         "fps": fps,
         "uses_speed_slider": uses_speed_slider,
         "max_refs": max_refs,
-        "supports_keyframe_guides": bool(profile.get("supports_keyframe_guides", False)),
+        "supports_keyframe_guides": mode == "hybrid" or bool(profile.get("supports_keyframe_guides", False)),
         "default_duration_sec": default_duration_sec,
         "default_upscale_2k": default_upscale_2k,
         "presets": {k: f"{v[0]}x{v[1]}" for k, v in presets_norm.items()},
@@ -725,17 +728,12 @@ def _append_upscale(graph, template_path, width, height, prefix):
 
 def default_video_profile_id(profiles: dict[str, dict[str, Any]], cfg: dict[str, Any] | None = None) -> str:
     cfg = load_engine_config() if cfg is None else cfg
-    turbo = "tela_w4a8_pika_480p"
+    preferred = "tela_hybrid_w4a8_480p"
     visibility = "pro_enabled" if cfg.get("STUDIO_EDITION") == "pro" else "enabled"
-    if (turbo in profiles and profiles[turbo].get(visibility) is not False
-            and local_gpu_enabled(cfg) and tela_available(cfg)
-            and "480p" in local_hardware.get_local_hardware()["supportedResolutions"]):
-        return turbo
-    cloud = "cloud_u32_768p"
-    if cloud in profiles:
-        return cloud
+    if preferred in profiles and profiles[preferred].get(visibility) is not False:
+        return preferred
     return next((pid for pid, p in profiles.items() if _profile_kind(p) == "video"
-                 and p.get("backend") != "tela"), cloud)
+                 and p.get(visibility) is not False), preferred)
 
 
 def _compile_tela(profile, spec, refs, files, errors, warnings):
@@ -744,13 +742,33 @@ def _compile_tela(profile, spec, refs, files, errors, warnings):
                     spark_topk=None, spark_warmup=None, step_cache="off", step_cache_thresh=None,
                     ref_cache="off", ref_tokens="full", audio="generate", vram_budget=cfg["TELA_VRAM_BUDGET"],
                     preload_codecs=cfg.get("TELA_PRELOAD_CODECS", "auto"),
-                    crf=cfg["TELA_CRF"], pix_fmt=cfg["TELA_PIX_FMT"], prompt_neg="", loras=[])
+                    crf=cfg["TELA_CRF"], pix_fmt=cfg["TELA_PIX_FMT"], prompt_neg="", metadata="sidecar", loras=[])
     defaults.update(profile["tela"])
     result = {k: spec.get(k, v) for k, v in defaults.items()}
     for key in ("quant", "loras"):
         if not isinstance(result[key], list) or not all(isinstance(v, str) for v in result[key]):
             errors.append(f"Tela {key} 必须为字符串列表")
+    if result["metadata"] not in ("embed", "sidecar", "none"):
+        errors.append("Tela metadata 仅支持 embed、sidecar、none")
+    hybrid = profile["mode"] == "hybrid" or profile.get("supports_keyframe_guides")
+    if hybrid:
+        pins = spec.get("pins")
+        if pins:
+            result["pins"] = ",".join(map(str, pins)) if isinstance(pins, list) else str(pins)
+        if spec.get("keyframe_until") not in (None, ""):
+            try:
+                result["keyframe_until"] = float(spec["keyframe_until"])
+                if not 0 <= result["keyframe_until"] <= 1:
+                    raise ValueError
+            except (TypeError, ValueError):
+                errors.append("keyframe_until 必须在 0 到 1 之间")
     bindings = dict(refs)
+    if hybrid:
+        for i in range(1, 10):
+            key = f"image{i}"
+            if spec.get(key):
+                bindings[key] = str(spec[key])
+        bindings = dict(_normalize_refs(bindings))
     result.update(refs=[], first_frame=None, last_frame=None)
     for slot in ("first_frame", "last_frame"):
         if spec.get(slot):
@@ -764,10 +782,12 @@ def _compile_tela(profile, spec, refs, files, errors, warnings):
     )
     uses_max = False
     for slot, raw in bindings.items():
-        if profile["mode"] == "i2va":
+        if not hybrid and profile["mode"] == "i2va":
             slot = {"image1": "first_frame", "image2": "last_frame"}.get(slot, slot)
         anchor = slot in ("first_frame", "last_frame")
         allowed = (anchor and profile["mode"] == "i2va") or (not anchor and profile["mode"] == "ref2va")
+        if hybrid:
+            allowed = anchor or re.fullmatch(r"image[1-9]", slot)
         if not allowed:
             errors.append(f"Tela {profile['mode']} 不支持槽位 {slot}")
             continue
@@ -785,7 +805,6 @@ def _compile_tela(profile, spec, refs, files, errors, warnings):
             size = "" if raw_size is None else str(raw_size).strip()
             if size == "max":
                 uses_max = True
-                size = "2.0mp"
             elif size not in ("", "match"):
                 mp = re.fullmatch(r"([0-9]+(?:[.][0-9]+)?)(?:mp)?", size)
                 dims = re.fullmatch(r"([0-9]+)x([0-9]+)", size)
@@ -796,9 +815,11 @@ def _compile_tela(profile, spec, refs, files, errors, warnings):
             result["refs"].append(source + (f":{size}" if size and size != "match" else ""))
     if uses_max and len(result["refs"]) > 3:
         warnings.append("超过 3 张参考图且使用 max 会增加显存占用和编码耗时，建议使用 match")
-    if profile["mode"] == "i2va" and not result["first_frame"]:
+    if not hybrid and profile["mode"] == "i2va" and not result["first_frame"]:
         errors.append("Tela 首帧必须提供")
-    if profile["mode"] == "ref2va" and not 1 <= len(result["refs"]) <= 9:
+    if hybrid and not (result["first_frame"] or result["refs"]):
+        errors.append("Tela Hybrid 至少提供首帧或 1 张参考图")
+    if not hybrid and profile["mode"] == "ref2va" and not 1 <= len(result["refs"]) <= 9:
         errors.append("Tela Ref2VA 需要 1–9 张参考图")
     return result
 
@@ -877,7 +898,7 @@ def compile_shot(spec: dict[str, Any], profiles_dir: Path | None = None) -> dict
     frames = None
     actual_sec = None
 
-    if mode in ("ref2va", "i2va", "t2v"):
+    if mode in ("hybrid", "ref2va", "i2va", "t2v"):
         if not prompt_zh:
             errors.append("缺少必填字段: prompt_zh（完整中文拍摄提示词）")
         if profile.get("uses_speed_slider"):
@@ -1140,6 +1161,31 @@ def compile_shot(spec: dict[str, Any], profiles_dir: Path | None = None) -> dict
                 _apply_model_lora(graph, "2", spec, "lora_strength", errors, graph["2"]["inputs"]["lora_name"])
         _inject_seed(graph, seed)
 
+    elif backend == "tela" and mode in ("upscale", "dub", "extend"):
+        refs = spec.get("refs") or {}
+        raw = spec.get("input_video") or (refs.get("input_video") if isinstance(refs, dict) else None)
+        video = Path(str(raw or ""))
+        if not video.is_file() or video.suffix.lower() not in VALID_VIDEO_EXTS:
+            raise CompileError(["Tela 需要有效的 input_video 视频文件"])
+        if not isinstance(refs, dict) or set(refs) - {"input_video"} or refs.get("input_video", raw) != raw:
+            raise CompileError(["Tela 仅接受一个 input_video 槽位"])
+        source = str(video.resolve())
+        input_files.append(dict(slot="input_video", source_path=source, sha256=_sha256_short(video),
+                                size_bytes=video.stat().st_size))
+        tela_spec = _compile_tela(profile, spec, [], input_files, errors, warnings)
+        tela_spec.update(mode=mode, seed=seed, prompt=prompt_exec)
+        if mode == "upscale":
+            if tela_spec["upscaler"] not in ("relayvsr", "seedvr2-7b"):
+                errors.append("不支持的 Tela upscaler")
+            tela_spec.update(input_media=source, prompt="", sampler="none", steps=0, audio=None)
+        else:
+            if not prompt_exec:
+                errors.append("缺少必填字段: prompt_zh")
+            tela_spec[mode] = source
+            if mode == "extend":
+                frames, actual_sec = snap_frames(spec.get("duration_sec", profile["default_duration_sec"]),
+                                                 spec.get("frames"), fps)
+                tela_spec["frames"] = frames
     elif mode == "upscale":
         raw_v = str(spec.get("input_video") or "").strip()
         if not raw_v:

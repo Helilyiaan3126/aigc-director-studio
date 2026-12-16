@@ -305,7 +305,9 @@ def run_preflight(
         directory = active_cfg.get("TELA_MODELS")
         for row in tela_results:
             settings = profiles.get(row["target"], {}).get("tela", {})
-            names = [settings.get("checkpoint"), *settings.get("loras", [])]
+            names = [settings.get("checkpoint"), "minimax_h3_video_vae_fp16.safetensors", *settings.get("loras", [])]
+            if settings.get("upscaler_models"):
+                names = [settings["upscaler_models"][settings["upscaler"]]]
             paths = [re.sub(r":-?[0-9.]+(?::(?:fold|branch|ref))?$", "", n) for n in names if n]
             row["binaryReady"] = _has_tela_bin(active_cfg)
             row["missing_models"] = [p for p in paths if not directory or not (Path(directory) / p).is_file()
@@ -340,9 +342,7 @@ def run_preflight(
                 continue
             settings = (draft_manifest or profiles[row["target"]]).get("tela", {})
             models = health.get("models") or {}
-            video = ["minimax_h3_video_vae_int8_convrot.safetensors"]
-            if "vae-video-dec=int8" not in settings.get("quant", []):
-                video.append("minimax_h3_video_vae_fp16.safetensors")
+            video = ["minimax_h3_video_vae_fp16.safetensors"]
             required = [("vae", video), ("vae", ["minimax_h3_audio_vae_fp32.safetensors"]),
                         ("text_encoders", ["qwen3vl_32b_minimax_h3_int8_convrot.safetensors"])]
             checkpoint = settings.get("checkpoint")
@@ -350,8 +350,12 @@ def run_preflight(
                 required.append(("diffusion_models", [checkpoint]))
             for lora in settings.get("loras", []):
                 required.append(("loras", [re.sub(r":-?[0-9.]+(?::(?:fold|branch|ref))?$", "", lora)]))
+            if settings.get("upscaler_models"):
+                required = [("upscale_models", [settings["upscaler_models"][settings["upscaler"]]])]
             for field, choices in required:
                 present = models.get(field, [])
+                if field == "upscale_models":
+                    present = present + models.get("diffusion_models", [])
                 if not any(name == entry or Path(entry).name == Path(name).name for name in choices for entry in present):
                     row["missing_models"].append(dict(node_id="tela", class_type="TelaEngine", field=field,
                                                       value=" / ".join(choices)))

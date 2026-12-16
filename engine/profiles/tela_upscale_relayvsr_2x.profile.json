@@ -1,0 +1,77 @@
+{
+  "id": "tela_upscale_relayvsr_2x",
+  "label": "成片 2× 超分 (Tela)",
+  "mode": "upscale",
+  "kind": "video",
+  "backend": "tela",
+  "default_target": "cloud:auto",
+  "enabled": true,
+  "pro_enabled": true,
+  "max_refs": 0,
+  "presets": {
+    "16:9": [
+      864,
+      480
+    ],
+    "9:16": [
+      480,
+      864
+    ],
+    "1:1": [
+      640,
+      640
+    ]
+  },
+  "tela": {
+    "checkpoint": null,
+    "quant": [],
+    "loras": [],
+    "upscaler": "relayvsr",
+    "upscaler_models": {
+      "relayvsr": "relayvsr_x2_lightx2v_int8_convrot.safetensors",
+      "seedvr2-7b": "seedvr2_7b_int8_convrot.safetensors"
+    }
+  },
+  "order": 40,
+  "summary": "保留原音轨和帧率，使用本地 RelayVSR 或 SeedVR2 7B。",
+  "steps": 0,
+  "sampler": "none",
+  "fps": 24,
+  "default_duration_sec": null,
+  "uses_speed_slider": false,
+  "supports_keyframe_guides": false,
+  "default_upscale_2k": false,
+  "tags": [
+    "tela",
+    "upscale"
+  ],
+  "slots": [
+    {
+      "key": "input_video",
+      "label": "输入视频",
+      "mediaType": "video",
+      "required": true,
+      "maxCount": 1
+    }
+  ],
+  "params": [
+    {
+      "key": "upscaler",
+      "label": "超分模型",
+      "type": "select",
+      "options": [
+        "relayvsr",
+        "seedvr2-7b"
+      ],
+      "default": "relayvsr"
+    }
+  ],
+  "hints": {
+    "forbiddenPhrases": [],
+    "promptLanguage": "any"
+  },
+  "target_chain": [
+    "cloud:auto"
+  ],
+  "vram_tier": "standard"
+}

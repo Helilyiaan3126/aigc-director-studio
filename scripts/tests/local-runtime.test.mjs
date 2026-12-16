@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {parseEnv} from 'node:util';
 import {inspectPython,template} from '../shared.mjs';
-import {TELA_BINARIES,TELA_MODELS,discoverModelsDir,downloadTelaModels,evaluateLocalHardware,
+import {telaCuda,TELA_BINARIES,TELA_MODELS,discoverModelsDir,downloadTelaModels,evaluateLocalHardware,
   installTelaBinary,probeLocalHostHardware,resolveLocalGpuEnabled,setupLocalRuntime} from '../lib/local-runtime.mjs';
 
 const GiB=1024**3;
@@ -67,7 +67,7 @@ test('hardware fallback uses total GPU memory, computeCap and RAM for canonical 
   assert.equal(hw.gpuName,'NVIDIA Large');
   assert.equal(hw.vramFreeMb,50);
   assert.equal(hw.computeCap,8.9);
-  assert.equal(hw.recommendedVramBudget,'12gb');
+  assert.equal(hw.recommendedVramBudget,'auto');
   assert.equal(hw.localRunnable,true);
   const missing=probeLocalHostHardware({...capable,spawn:()=>({status:null,error:Error('ENOENT')})});
   assert.match(missing.reason,/nvidia-smi/);
@@ -91,10 +91,31 @@ test('weak hardware skips all downloads and persists the default without overrid
   assert.equal(fs.existsSync(path.join(repo,'.studio-tools')),false);
 });
 
-test('Tela v0.4.10 archives must pass the pinned SHA-256 before any extraction',async t=>{
+test('Tela CUDA driver boundaries, fallback and override',()=>{
+  for(const [driver,expected] of [['579.99','cu128'],['580.0','cu134'],['590','cu134'],['unknown','cu128']]){
+    assert.equal(telaCuda({},()=>({status:0,stdout:driver})),expected);
+  }
+  assert.equal(telaCuda({},()=>({status:null})),'cu128');
+  for(const cuda of ['cu128','cu134']){
+    assert.equal(telaCuda({TELA_CUDA:cuda},()=>assert.fail()),cuda);
+    for(const builds of Object.values(TELA_BINARIES)) assert.ok(builds[cuda].url.includes('-'+cuda+'.'));
+  }
+  assert.throws(()=>telaCuda({TELA_CUDA:'bad'}));
+});
+
+test('AutoDL uses the same Linux SHA-256 for each build and FP16 is required',()=>{
+  const script=fs.readFileSync(new URL('../autodl/bake_autodl_base_image.sh',import.meta.url),'utf8');
+  for(const [cuda,release] of Object.entries(TELA_BINARIES['linux-x64'])){
+    assert.ok(script.includes(cuda+') digest='+release.sha256));
+  }
+  assert.equal(new Set(Object.values(TELA_BINARIES).flatMap(Object.values).map(x=>x.sha256)).size,4);
+  assert.ok(TELA_MODELS.some(m=>m.file.endsWith('minimax_h3_video_vae_fp16.safetensors')));
+});
+
+test('Tela v0.5.22 archives must pass the pinned SHA-256 before any extraction',async t=>{
   const repo=sandbox(t);
-  for(const release of Object.values(TELA_BINARIES)){
-    assert.match(release.url,/sfumato-ai\/tela\/releases\/download\/v0\.4\.10\//);
+  for(const release of Object.values(TELA_BINARIES).flatMap(Object.values)){
+    assert.match(release.url,/sfumato-ai\/tela\/releases\/download\/v0\.5\.22\//);
     assert.match(release.sha256,/^[a-f0-9]{64}$/);
     await assert.rejects(installTelaBinary({repo,release,log:quiet,fetcher:async()=>new Response('bad archive')}),/SHA-256 校验失败/);
     assert.deepEqual(fs.readdirSync(path.join(repo,'.studio-tools')),[]);
@@ -104,7 +125,7 @@ test('Tela v0.4.10 archives must pass the pinned SHA-256 before any extraction',
 test('verified Windows ZIP and Linux tar.gz retain the bin entry and runtime libraries',async t=>{
   const py=inspectPython();
   assert.ok(py.ok);
-  for(const [platform,manifest] of Object.entries(TELA_BINARIES)){
+  for(const [platform,{cu128:manifest}] of Object.entries(TELA_BINARIES)){
     const repo=sandbox(t),bin=path.join(repo,'bin'),opts={cwd:repo,windowsHide:true};
     fs.mkdirSync(bin);
     fs.writeFileSync(path.join(repo,manifest.entry),'tela test binary');
@@ -124,7 +145,7 @@ test('verified Windows ZIP and Linux tar.gz retain the bin entry and runtime lib
 
 test('seven public model paths and sizes are distinct; discovery reuses existing files and honors --models-dir',t=>{
   assert.equal(new Set(TELA_MODELS.map(m=>m.file)).size,7);
-  assert.equal(TELA_MODELS.reduce((sum,m)=>sum+m.bytes,0),58020031114);
+  assert.equal(TELA_MODELS.reduce((sum,m)=>sum+m.bytes,0),60416774426);
   const repo=sandbox(t),home=path.join(repo,'home'),opts={repo,home,env:{},models:[tiny]};
   assert.equal(discoverModelsDir(opts),path.join(home,'.tela/models'));
   const comfy=path.join(home,'ComfyUI/models'),configured=path.join(repo,'configured');

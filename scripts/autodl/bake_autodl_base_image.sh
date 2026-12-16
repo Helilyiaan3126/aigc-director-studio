@@ -82,7 +82,6 @@ manifest() {
 tela diffusion_models/minimax-h3-ref2va-int4.safetensors 11773628456 - sfumato-ai/MiniMax-H3-INT4 dit/minimax-h3-ref2va-int4.safetensors
 tela diffusion_models/minimax-h3-fl2va-int4.safetensors 11776375210 - sfumato-ai/MiniMax-H3-INT4 dit/minimax-h3-fl2va-int4.safetensors
 tela loras/pika_h3_flex_ref2va_v1_bf16.safetensors 1956172304 /.autodl/18/b6/39/18b639dd4eefb21d416317698978f296 @PRIVATE_ASSETS_HF_REPO@ loras/pika_h3_flex_ref2va_v1_bf16.safetensors
-tela vae/minimax_h3_video_vae_int8_convrot.safetensors 2811065184 /.autodl/15/22/fc/1522fc49e094bb75c704ee519582252d Comfy-Org/MiniMax-H3 vae/minimax_h3_video_vae_int8_convrot.safetensors
 base diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors 20970379616 /.autodl/Comfy-Org/MiniMax-H3/diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors Comfy-Org/MiniMax-H3 diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors
 base diffusion_models/Cobijada_H3_Hybrid_Uncensored_pruned_hybrid_int8_convrot_pruned.safetensors 20970382008 /.autodl/86/77/8a/86778a03dfccf4f3d150e6ec99ae7050 Winnougan/Cobijada_Minimax-H3_Hybrid_Pruned_ComfyUI Cobijada_H3_Hybrid_Uncensored_pruned_hybrid_int8_convrot_pruned.safetensors
 base diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors 20970379616 /.autodl/Comfy-Org/MiniMax-H3/diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors Comfy-Org/MiniMax-H3 diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors
@@ -419,6 +418,9 @@ start_comfy() {
   exec 9>"$state/start.lock"
   flock -n 9 || die '另一次启动正在进行'
   assets sync
+  if ((tela)); then
+    "$py" "$state/merge_tela_hybrid.py" "$comfy/models/diffusion_models" --output-dir "$data/models/diffusion_models"
+  fi
   flags=(--use-pytorch-cross-attention)
   help=$("$py" "$comfy/main.py" --help 2>&1 || true)
   for arg in "$@"; do
@@ -564,6 +566,30 @@ if [[ -f $gateway_src && ! $gateway_src -ef $state/cloud_gateway_6006.py ]]; the
   install -m 755 "$gateway_src" "$state/cloud_gateway_6006.py"
 fi
 if ((tela)); then
+  merge_src="$(dirname "$0")/merge_tela_hybrid.py"
+  if [[ ! $merge_src -ef $state/merge_tela_hybrid.py ]]; then
+    install -m 755 "$merge_src" "$state/merge_tela_hybrid.py"
+  fi
+  cuda=${TELA_CUDA:-}
+  if [[ -z $cuda ]]; then
+    driver=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader,nounits 2>/dev/null || true)
+    cuda=cu128
+    if [[ $driver =~ ^([0-9]+)(\.|$) ]] && (( BASH_REMATCH[1] >= 580 )); then cuda=cu134; fi
+  fi
+  case "$cuda" in
+    cu134) digest=fbcdf164e011e9f9678e4fa904cd99042be86e6e94039c58c97a2872a6727886 ;;
+    cu128) digest=b3bcdfdaec08f4148c8a8e7e1228def7788dd4d0a893421bc4e14ba1d374ecc9 ;;
+    *) echo 'TELA_CUDA must be cu134 or cu128' >&2; exit 1 ;;
+  esac
+  (
+    archive=$(mktemp)
+    trap 'rm -f "$archive"' EXIT
+    curl -fL --retry 3 "https://github.com/sfumato-ai/tela/releases/download/v0.5.22/tela-linux-x86_64-$cuda.tar.gz" -o "$archive"
+    echo "$digest  $archive" | sha256sum -c -
+    tar -xzf "$archive" -C /usr/local
+    ldconfig /usr/local/lib
+    /usr/local/bin/tela --version
+  )
   mkdir -p /root/.tela
   ln -sfnT "$comfy/models" /root/.tela/models
 fi

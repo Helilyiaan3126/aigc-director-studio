@@ -34,10 +34,10 @@ class CapabilityTests(unittest.TestCase):
             (13499, 28.99, "tier_480p_offload", 1, "moderate", "8gb"),
             (11500, 29, "tier_768p_offload", 2, "moderate", "8gb"),
             (13499, 64, "tier_768p_offload", 2, "moderate", "8gb"),
-            (13500, 22, "tier_768p_offload", 2, "moderate", "8gb"),
-            (24576, 28.99, "tier_768p_offload", 2, "moderate", "8gb"),
-            (13500, 29, "tier_16gb_sweetspot", 3, "light", "12gb"),
-            (21999, 32, "tier_16gb_sweetspot", 3, "light", "12gb"),
+            (13500, 22, "tier_768p_offload", 2, "moderate", "auto"),
+            (24576, 28.99, "tier_768p_offload", 2, "moderate", "auto"),
+            (13500, 29, "tier_16gb_sweetspot", 3, "light", "auto"),
+            (21999, 32, "tier_16gb_sweetspot", 3, "light", "auto"),
             (22000, 29, "tier_24gb_full", 3, "none", "auto"),
             (24576, 64, "tier_24gb_full", 3, "none", "auto"),
         ]
@@ -109,7 +109,7 @@ class CapabilityTests(unittest.TestCase):
 
     def test_runner_budget_thresholds_and_manual_override(self) -> None:
         for total, budget in [(9799, "auto"), (9800, "8gb"), (12288, "8gb"), (12999, "8gb"),
-                              (13000, "12gb"), (17500, "12gb"), (17501, "auto"), (24576, "auto")]:
+                              (13000, "8gb"), (13499, "8gb"), (13500, "auto"), (17500, "auto"), (17501, "auto"), (24576, "auto")]:
             with self.subTest(total=total), patch.object(tela_runner.os, "name", "nt"), patch.object(
                     tela_runner, "_total_vram_mb", return_value=total):
                 self.assertEqual(tela_runner._resolve_vram_budget({}), budget)
@@ -210,7 +210,7 @@ class AvailabilityTests(unittest.TestCase):
 
     def setUp(self) -> None:
         self.models = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        for path in hw.REQUIRED_MODELS:
+        for path in hw.REQUIRED_MODELS + hw.HYBRID_MODELS:
             (self.models / Path(path).name).touch()
         self.cfg = dict(STUDIO_EDITION="friend", port=8199, LOCAL_TELA_ENABLED=True, TELA_BIN=sys.executable,
                         LOCAL_TELA_URL="http://127.0.0.1:8765", TELA_MODELS=str(self.models))
@@ -223,8 +223,8 @@ class AvailabilityTests(unittest.TestCase):
         self.enterContext(patch.object(compute_targets, "_LOCAL_PROBE_CACHE", {}))
         self.enterContext(patch.object(compute_targets, "_TELA_CACHE", {}))
         self.profiles = compiler.load_profiles()
-        self.low = self.profiles["tela_w4a8_pika_480p"]
-        self.high = self.profiles["tela_fl2va_w4a8_1080p"]
+        self.low = self.profiles["tela_hybrid_w4a8_480p"]
+        self.high = self.profiles["tela_hybrid_int8_1080p"]
 
     def test_default_profile_in_both_editions(self) -> None:
         for edition in ("friend", "pro"):
@@ -232,9 +232,9 @@ class AvailabilityTests(unittest.TestCase):
             self.hardware.return_value = report(10240)
             self.assertEqual(compiler.default_video_profile_id(self.profiles, cfg), self.low["id"])
             for flag in ({"FEATURE_LOCAL_GPU": False}, {"LOCAL_TELA_ENABLED": False}):
-                self.assertEqual(compiler.default_video_profile_id(self.profiles, {**cfg, **flag}), "cloud_u32_768p")
+                self.assertEqual(compiler.default_video_profile_id(self.profiles, {**cfg, **flag}), "tela_hybrid_w4a8_480p")
             self.hardware.return_value = report(8192)
-            self.assertEqual(compiler.default_video_profile_id(self.profiles, cfg), "cloud_u32_768p")
+            self.assertEqual(compiler.default_video_profile_id(self.profiles, cfg), "tela_hybrid_w4a8_480p")
 
     def test_hardware_gate_for_manifests_and_compiled_shots(self) -> None:
         route = compute_targets.resolve_target_chain
@@ -295,13 +295,16 @@ class AvailabilityTests(unittest.TestCase):
             self.assertTrue(all({"localReady", "localSupported", "localOffloadLevel", "localReason",
                                  "localModelsMissing", "cloudReady", "runnable"} <= row.keys() for row in rows.values()))
             if path == "profiles":
-                self.assertEqual(len(rows), 12)
+                self.assertEqual(len(rows), 8)
             low, high = rows[self.low["id"]], rows[self.high["id"]]
             self.assertTrue(low["localSupported"] and low["localReady"] and low["runnable"])
             self.assertEqual(low["localOffloadLevel"], "moderate")
             self.assertFalse(high["localSupported"] or high["localReady"] or high["cloudReady"] or high["runnable"])
             self.assertIn("480p", high["localReason"])
-            self.assertFalse(rows["cloud_u32_480p"]["runnable"])
+            if path == "profiles":
+                self.assertNotIn("cloud_u32_480p", rows)
+            else:
+                self.assertFalse(rows["cloud_u32_480p"]["enabled"])
         detail = get("workflows/" + self.low["id"])
         self.assertTrue(detail["workflow"]["localReady"])
         self.assertNotIn("localReady", detail["manifest"])
@@ -340,7 +343,7 @@ class AvailabilityTests(unittest.TestCase):
 
         with patch.object(compute_targets, "_comfy_get_json", side_effect=probe), patch.object(
                 compute_targets, "probe_comfy_queue_busy", return_value=False):
-            rows = server._annotated_profiles(compiler.list_profiles(), self.cfg)
+            rows = server._annotated_profiles(compiler.list_profiles(include_disabled=True), self.cfg)
         by_id = {row["id"]: row for row in rows}
         self.assertTrue(by_id["h3_image_edit"]["runnable"])
         self.assertFalse(by_id["cloud_u32_480p"]["runnable"])

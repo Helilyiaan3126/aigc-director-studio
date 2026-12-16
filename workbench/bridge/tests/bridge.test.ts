@@ -1247,7 +1247,7 @@ describe("Studio Bridge Vertical Slice (Issues 01–07)", () => {
         const profiles = fakeEngine.state.profiles;
         const original = [...profiles];
         try {
-            for (const id of ["cloud_u32_768p", "tela_w4a8_pika_480p"]) {
+            for (const id of ["tela_hybrid_int8_768p", "tela_hybrid_w4a8_480p"]) {
                 profiles.push({ ...original[0], id, backend: id.startsWith("tela") ? "tela" : "cloud" });
                 const refreshed = await apiJson<{ profiles: ProfileSchema[] }>(bridgeUrl, "/api/engine/profiles?refresh=1");
                 assert.equal(refreshed.data.profiles.find(p => p.id === id)?.backend, profiles.at(-1)?.backend);
@@ -1271,12 +1271,12 @@ describe("Studio Bridge Vertical Slice (Issues 01–07)", () => {
             state.supportsReloadEndpoint = reload;
         });
         const turbo: ProfileSchema = {
-            ...original[0], id: "tela_w4a8_pika_480p", backend: "tela",
+            ...original[0], id: "tela_hybrid_w4a8_480p", backend: "tela",
             localSupported: true, localReady: true, localOffloadLevel: "moderate",
             localModelsMissing: [], localReason: "", cloudReady: true, runnable: true,
         };
         const cloud: ProfileSchema = {
-            ...original[0], id: "cloud_u32_768p", backend: "cloud", localReady: false, cloudReady: true, runnable: true,
+            ...original[0], id: "tela_hybrid_int8_768p", backend: "cloud", localReady: false, cloudReady: true, runnable: true,
         };
         const weak: ProfileSchema = {
             ...turbo, localSupported: false, localReady: false, localReason: "本机显存不足",
@@ -1297,7 +1297,7 @@ describe("Studio Bridge Vertical Slice (Issues 01–07)", () => {
         assert.equal(await create([cloud, turbo]), turbo.id);
         assert.equal(await create([cloud, { ...turbo, cloudReady: false }]), turbo.id);
         assert.equal(await create([weak, cloud]), cloud.id);
-        assert.equal(await create([{ ...turbo, localReady: false, localModelsMissing: true }, cloud]), cloud.id);
+        assert.equal(await create([{ ...turbo, localReady: false, localModelsMissing: true }, cloud]), turbo.id);
         const other = { ...turbo, id: "tela_fl2va_w4a8_480p", cloudReady: false };
         assert.equal(await create([original[1], weak, { ...cloud, runnable: false }, other]), other.id);
     });

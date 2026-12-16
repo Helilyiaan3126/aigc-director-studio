@@ -30,8 +30,8 @@ export function getEngineVideoProfiles(profiles: ProfileSchema[]) {
     return profiles.filter((profile) => profile.kind !== "image");
 }
 
-export const DEFAULT_TURBO_VIDEO_PROFILE_ID = "tela_w4a8_pika_480p";
-export const FALLBACK_VIDEO_PROFILE_ID = "cloud_u32_768p";
+export const DEFAULT_TURBO_VIDEO_PROFILE_ID = "tela_hybrid_w4a8_480p";
+export const FALLBACK_VIDEO_PROFILE_ID = "tela_hybrid_int8_768p";
 
 export function isTelaProfile(schema?: Pick<ProfileSchema, "backend" | "default_target"> | null) {
     return schema?.backend === "tela" || schema?.default_target === "local:tela";
@@ -81,7 +81,7 @@ export function videoProfileAvailability(profile: ProfileSchema, compute: VideoC
 export function pickDefaultVideoProfile(profiles: ProfileSchema[], compute?: VideoCompute) {
     const video = profiles.filter(p => p.kind === "video");
     const runnable = video.filter(p => !videoProfileAvailability(p, compute).disabled);
-    return runnable.find(p => p.id === DEFAULT_TURBO_VIDEO_PROFILE_ID && p.localReady !== false && (p.localReady || !p.cloudReady))
+    return runnable.find(p => p.id === DEFAULT_TURBO_VIDEO_PROFILE_ID)
         ?? runnable.find(p => p.id === FALLBACK_VIDEO_PROFILE_ID && p.cloudReady !== false)
         ?? runnable[0] ?? video[0];
 }
@@ -200,11 +200,9 @@ export function resolveVideoHandoffProfileId(
 export function videoHandoffProfiles(profiles: ProfileSchema[], compute: VideoCompute) {
     const runnable = profiles.filter(p => p.kind === "video" && !videoProfileAvailability(p, compute).disabled);
     const firstFrame = runnable.filter(p => p.slots.some(slot => slot.key === "first_frame"));
-    const preferred = (family: string) => firstFrame.find(p => p.id === family + "768p")
-        ?? firstFrame.find(p => p.id.startsWith(family));
-    const tela = preferred("tela_fl2va_w4a8_");
+    const tela = firstFrame.find(p => p.id === DEFAULT_TURBO_VIDEO_PROFILE_ID)
+        ?? firstFrame.find(p => p.id.startsWith("tela_hybrid_"));
     return {
-        u32: preferred("cloud_u32_"),
         tela,
         forCard(profileId: string, slot: "first_frame" | "last_frame") {
             const compatible = runnable.filter(p => p.slots.some(s => s.key === slot));

@@ -61,7 +61,7 @@ while (($#)); do
     -h|--help)
       cat <<'EOF'
 Usage: patch_cloud_assets.sh [options]
-  --preset tela-w4a8         Install INT4 checkpoints, Pika LoRA and INT8 video VAE
+  --preset tela-w4a8         Install Hybrid checkpoints, Pika LoRA and FP16 video VAE
   --install-tela SPEC        Install a local/HTTPS binary or tar.gz
   --sync-gateway SPEC        Atomically update gateway from local path or HTTPS
   --verify-tela              Verify binary and profile assets via gateway
@@ -219,10 +219,13 @@ if preset == "u32":
     items.extend(PRESET_U32)
 elif preset == "tela-w4a8":
     items.extend([
+        *[("diffusion_models/" + name, 20970379616, "/.autodl/Comfy-Org/MiniMax-H3/diffusion_models/" + name,
+           "Comfy-Org/MiniMax-H3", "diffusion_models/" + name)
+          for name in ("minimax_h3_fl2va_pruned_int8_convrot.safetensors", "minimax_h3_ref2va_pruned_int8_convrot.safetensors")],
         ("diffusion_models/minimax-h3-ref2va-int4.safetensors", 11773628456, "-", "sfumato-ai/MiniMax-H3-INT4", "dit/minimax-h3-ref2va-int4.safetensors"),
         ("diffusion_models/minimax-h3-fl2va-int4.safetensors", 11776375210, "-", "sfumato-ai/MiniMax-H3-INT4", "dit/minimax-h3-fl2va-int4.safetensors"),
         ("loras/pika_h3_flex_ref2va_v1_bf16.safetensors", 1956172304, "/.autodl/18/b6/39/18b639dd4eefb21d416317698978f296", "@PRIVATE_ASSETS_HF_REPO@", "loras/pika_h3_flex_ref2va_v1_bf16.safetensors"),
-        ("vae/minimax_h3_video_vae_int8_convrot.safetensors", 2811065184, "/.autodl/15/22/fc/1522fc49e094bb75c704ee519582252d", "Comfy-Org/MiniMax-H3", "vae/minimax_h3_video_vae_int8_convrot.safetensors"),
+        ("vae/minimax_h3_video_vae_fp16.safetensors", 5207808496, "/.autodl/Comfy-Org/MiniMax-H3/vae/minimax_h3_video_vae_fp16.safetensors", "Comfy-Org/MiniMax-H3", "vae/minimax_h3_video_vae_fp16.safetensors"),
     ])
 elif preset:
     raise SystemExit(f"Unsupported preset: {preset}")
@@ -437,6 +440,13 @@ TAR_PY
 done
 
 if [[ $preset == tela-w4a8 ]]; then
+  merge_src="$(dirname "$0")/merge_tela_hybrid.py"
+  state=/root/.autodl-comfy
+  mkdir -p "$state"
+  if [[ -f $merge_src && ! $merge_src -ef $state/merge_tela_hybrid.py ]]; then
+    install -m 755 "$merge_src" "$state/merge_tela_hybrid.py"
+  fi
+  "$PY_BIN" "$state/merge_tela_hybrid.py" "$ACTIVE_COMFY/models/diffusion_models" --output-dir "${AUTODL_DATA_DIR:-/root/autodl-tmp}/models/diffusion_models"
   mkdir -p /root/.tela
   ln -sfnT "$ACTIVE_COMFY/models" /root/.tela/models
 fi
@@ -651,8 +661,10 @@ with urllib.request.urlopen(req, timeout=30) as resp:
 required = """loras/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors
 diffusion_models/minimax-h3-ref2va-int4.safetensors
 diffusion_models/minimax-h3-fl2va-int4.safetensors
+diffusion_models/minimax-h3-hybrid-fl2va-ref2va-b25-49-int4-local.safetensors
+diffusion_models/minimax_h3_hybrid_fl2va_ref2va_b25-49-int8-local.safetensors
 loras/pika_h3_flex_ref2va_v1_bf16.safetensors
-vae/minimax_h3_video_vae_int8_convrot.safetensors
+vae/minimax_h3_video_vae_fp16.safetensors
 text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors
 vae/minimax_h3_audio_vae_fp32.safetensors""".splitlines()
 missing = [p for p in required if p.split("/")[1] not in health["models"].get(p.split("/")[0], [])]

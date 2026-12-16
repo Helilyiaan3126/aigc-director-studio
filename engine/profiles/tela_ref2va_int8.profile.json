@@ -22,7 +22,7 @@
     "checkpoint": "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
     "quant": [
       "dit=int8",
-      "vae-video-dec=int8"
+      "vae-video-dec=fp16"
     ]
   }
 }

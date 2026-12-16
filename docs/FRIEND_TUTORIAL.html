@@ -483,7 +483,7 @@
   <section id="overview" class="hero">
     <span class="eyebrow">免 Token 本机优先 · 自动检测硬件分级 · 弱配置自动灰置跳过大模型</span>
     <h1>有合规 N 卡自动在本机跑片；没有 Token 也绝不误扣云端一分钱</h1>
-    <p class="lead">你不需要懂代码，也不用自己折腾环境变量或下载命令。安装时软件会自动检查你电脑的显卡与内存：只要达到 RTX 30xx 及以上、显存 10 GB 起且内存 24 GB 起（允许轻/中度内存卸载 Offload），就自动装好本机 Tela 极速视频引擎；配置不足会自动跳过 ~54 GiB 模型，并在工作台界面整块灰置写清原因。公开版不含任何云端 Token——不填自己的 Token 绝不会产生任何云端资费。</p>
+    <p class="lead">你不需要懂代码，也不用自己折腾环境变量或下载命令。安装时软件会自动检查你电脑的显卡与内存：只要达到 RTX 30xx 及以上、显存 10 GB 起且内存 24 GB 起（允许轻/中度内存卸载 Offload），就自动装好本机 Tela 极速视频引擎；配置不足会自动跳过 ~56.3 GiB 模型，并在工作台界面整块灰置写清原因。公开版不含任何云端 Token——不填自己的 Token 绝不会产生任何云端资费。</p>
 
     <div class="overview-grid">
       <div class="mini-card">
@@ -519,7 +519,7 @@
     <div class="copy-hint">下面方框里的英文和命令是写给你的 AI 助手看的，你完全不用看懂，直接点右上角「一键复制」发给它就行。</div>
 
     <h3>免 Token 一步安装：复制下面整段话发给 AI 助手</h3>
-    <p>发出这段话后，AI 助手会先用内置的 <code>doctor</code> 检查显卡、内存与基础工具，再运行 <code>setup</code>：硬件达标就自动装好本机 Tela v0.4.10 与 7 个公共 W4A8 模型（约 54 GiB，支持断点续传与换盘），配置不够则自动跳过大模型、拉取《植青小屋》示范工程并直接启动工作台，全程不需要任何云端 Token。</p>
+    <p>发出这段话后，AI 助手会先用内置的 <code>doctor</code> 检查显卡、内存与基础工具，再运行 <code>setup</code>：硬件达标就自动装好本机 Tela v0.5.22 与 7 个公共 W4A8 模型（约 56.3 GiB，支持断点续传与换盘），配置不够则自动跳过大模型、拉取《植青小屋》示范工程并直接启动工作台，全程不需要任何云端 Token。</p>
 
     <div class="copy-box">
       <div class="copy-head">
@@ -529,7 +529,7 @@
       <pre id="prompt-install" class="copy-body">请帮我部署并启动这个开源工作台（main 最新版，v1.1.0 免 Token 本机优先）：https://github.com/Helilyiaan3126/aigc-director-studio
 克隆到本地后，严格按仓库里的 docs/AGENT_DEPLOY_GUIDE.md 执行：
 1. 先跑 node scripts/studio.mjs doctor 做环境与显卡体检；若缺失 Git、Node.js (>=22.18) 或 Python (>=3.10)，按指南先帮我补齐（没有 Codex CLI 属正常可选项，不报错）；
-2. 查看 doctor 输出的本机硬件分级与 ~58 GiB 空间检查后运行 node scripts/studio.mjs setup（如某盘空间紧张需换盘请加 --models-dir "&lt;目录&gt;"，先体验界面也可加 --skip-local-models 稍后再用 setup-local 补齐；硬件不足时 setup 会自动跳过大模型下载，绝不强行硬装）；
+2. 查看 doctor 输出的本机硬件分级与 ~72 GiB 空间检查后运行 node scripts/studio.mjs setup（如某盘空间紧张需换盘请加 --models-dir "&lt;目录&gt;"，先体验界面也可加 --skip-local-models 稍后再用 setup-local 补齐；硬件不足时 setup 会自动跳过大模型下载，绝不强行硬装）；
 3. 加载最新版 skills/h3 技能（含 SKILL.md 与 references/ 3 张附页）并接好工作台 MCP；不要写入他人 Token，直接运行 start 启动并跑 health 验收，告诉我电脑分级结论和本地打开网址。</pre>
     </div>
 
@@ -556,7 +556,7 @@ AutoDL Token：【这里替换成你自己的开发者 Token】
       <div class="details-body">
         <p><strong>1. Windows 提示「禁止运行脚本」：</strong>让助手装好 Node.js 后一律运行 <code>node scripts/studio.mjs ...</code>，绕开 PowerShell 策略拦截。</p>
         <p><strong>2. Windows 应用商店假 Python 占坑：</strong><code>doctor</code> 会自动抓出占位命令，助手按指南装官方 Python 3.12 后在系统「应用执行别名」关掉占位项即可。</p>
-        <p><strong>3. C 盘空间不够装 54 GiB 本机模型：</strong>先让助手用 <code>--models-dir "D:\TelaModels"</code> 换到空间大的硬盘，或者先用 <code>--skip-local-models</code> 启动工作台，有空再跑 <code>node scripts/studio.mjs setup-local --models-dir "D:\TelaModels"</code>（支持 <code>.part</code> 断点续传）。</p>
+        <p><strong>3. C 盘空间不够装 56.3 GiB 本机模型：</strong>先让助手用 <code>--models-dir "D:\TelaModels"</code> 换到空间大的硬盘，或者先用 <code>--skip-local-models</code> 启动工作台，有空再跑 <code>node scripts/studio.mjs setup-local --models-dir "D:\TelaModels"</code>（支持 <code>.part</code> 断点续传）。</p>
         <p><strong>4. 电脑配置不够被自动灰置：</strong>macOS / 核显 / GTX 10-20 系 / 8 GB 显存 / 16 GB 内存如果硬跑会每步十几分钟彻底卡死，所以系统直接灰置拦截且不浪费你的硬盘下载大权重；装了 Codex 仍可在本地画图，也可后续接入云端 Token 出视频。</p>
       </div>
     </details>
@@ -631,7 +631,7 @@ AutoDL Token：【这里替换成你自己的开发者 Token】
       <div class="flow-step">
         <span class="step-tag">第 3 步</span>
         <div class="step-title">写清动作并等待出片</div>
-        <p>选用本机可跑的「极速首尾帧 FL2VA」（配好云端也可用 U32），描述镜头移动、动作与台词，点立即生成。</p>
+        <p>选用本机可跑的「混合生成 · 480P」，描述镜头移动、动作与台词，点立即生成。</p>
       </div>
       <div class="flow-step">
         <span class="step-tag">第 4 步</span>
@@ -658,7 +658,7 @@ AutoDL Token：【这里替换成你自己的开发者 Token】
             <td><strong>配置不足 · 全灰置</strong><br><code>unsupported</code></td>
             <td>macOS / 核显 / RTX 20xx 及以下 / 显存 &lt; 10 GB / 内存 &lt; 24 GB</td>
             <td>全部本机生视频<strong>灰置</strong></td>
-            <td>安装跳过 ~54 GiB 大模型，防卡死；仅建议用 Codex 生图或另配云端 Token</td>
+            <td>安装跳过 ~56.3 GiB 大模型，防卡死；仅建议用 Codex 生图或另配云端 Token</td>
           </tr>
           <tr>
             <td><strong>480P 试片档</strong><br><code>tier_480p_offload</code></td>
@@ -703,28 +703,28 @@ AutoDL Token：【这里替换成你自己的开发者 Token】
         </thead>
         <tbody>
           <tr>
-            <td><strong>多图参考+Pika 极速（480P / 768P / 1080P）</strong><br><code>tela_w4a8_pika_*</code></td>
-            <td><strong>本机 Tela W4A8 首选</strong><br>（配 Token 后也可走云端）</td>
-            <td>0–9 张参考图，也支持首尾帧锁定；<strong>4 步极速</strong></td>
-            <td><strong>单机默认起手</strong>：480P 试动作、768P 出样、16G+ 跑 1080P；弱卡自动灰置不可跑分辨率</td>
+            <td><strong>Hybrid 480P</strong><br><code>tela_hybrid_w4a8_480p</code></td>
+            <td>本机或云端 Tela，默认抽卡档</td>
+            <td>首帧或 1–9 张参考图，尾帧可选。Pika 6 步</td>
+            <td>先验证动作。首尾帧与参考图可以同时使用，中间帧可用 pins 定位。</td>
           </tr>
           <tr>
-            <td><strong>极速首尾帧 FL2VA（480P / 768P / 1080P）</strong><br><code>tela_fl2va_w4a8_*</code></td>
-            <td><strong>本机 Tela W4A8 首选</strong><br>（配 Token 后也可走云端）</td>
-            <td>首帧必填、尾帧可选；<strong>8 步首尾帧加速</strong></td>
-            <td>「生图 → 转视频」定死开场构图或做首尾双帧过渡时的本机首选</td>
+            <td><strong>Hybrid 768P / 1080P</strong><br><code>tela_hybrid_int8_*</code></td>
+            <td>本机需另备 INT8 Hybrid 权重，也可走云端</td>
+            <td>输入与 480P 相同。Pika 6 步，FP16 视频解码</td>
+            <td>确认构图后提高分辨率。1080P 优先使用云端质量档。</td>
           </tr>
           <tr>
-            <td><strong>多图参考+混合首尾帧（480P / 768P / 1080P）</strong><br><code>cloud_u32_*</code></td>
-            <td>需配置云端 Token<br>（或本机自建 ComfyUI :8188）</td>
-            <td>1–9 张参考图 + 可选首尾帧；U32 混合底座</td>
-            <td>未给 Token 时会直接标灰提示「需云端 Token」不扣费；配好云端后是脸锁与稳定性最高的正片主力（4080S 5 秒约 3.4 分钟）</td>
+            <td><strong>Tela 后期</strong></td>
+            <td>2× 超分、音画续写、视频配音</td>
+            <td>输入已有视频</td>
+            <td>按需要单独处理满意的片段。</td>
           </tr>
           <tr>
-            <td><strong>2K 清晰度超分 + 云端 H3 文生图/改图</strong><br><code>relayvsr_2k / h3_image_*</code></td>
-            <td>辅助件 3 套（依赖本机 :8188/:8189 或云端）</td>
-            <td>对满意成片 2K 放大并保留原声；生图优先 Codex</td>
-            <td>抽到满意条再做 2K 放大；装有 Codex 时画图默认免显卡本地直出，不触发云端计费</td>
+            <td><strong>H3 文生图和改图</strong></td>
+            <td>云端备用</td>
+            <td>文生图输入提示词，改图另加参考图</td>
+            <td>优先使用 Codex 内置生图。</td>
           </tr>
         </tbody>
       </table>
@@ -733,8 +733,8 @@ AutoDL Token：【这里替换成你自己的开发者 Token】
     <div class="callout good">
       <strong>4 条踩坑换来的避雷清单：</strong><br>
       1. <strong>千万别写「静止不动 / 画面冻结 / 定格」：</strong>哪怕固定机位，画面里也要有呼吸、发丝微动或光影轻晃，写死不动容易把人物憋僵甚至崩坏。<br>
-      2. <strong>加速视频别主动写「慢动作 / 升格」：</strong>现役 U32 与首尾帧都是 8–11 步加速模型，强写慢动作容易拉坏节奏或发糊，保持自然语速与正常动作速度最稳。<br>
-      3. <strong>480P 不看脸、768P 再挑五官：</strong>480P 就像铅笔草图，只负责快速验证动作对不对，人物脸模糊属于正常现象；想锁死开场画面又能保住主角长相，直接在 U32 768P 卡片里填「首帧锁定图 + 角色参考图」。<br>
+      2. <strong>加速视频别主动写「慢动作 / 升格」：</strong>Hybrid 使用 6 步加速采样，强写慢动作容易拉坏节奏或发糊，保持自然语速与正常动作速度最稳。<br>
+      3. <strong>480P 不看脸、768P 再挑五官：</strong>480P 就像铅笔草图，只负责快速验证动作对不对，人物脸模糊属于正常现象；想锁死开场画面又能保住主角长相，直接在 Hybrid 768P 卡片里填「首帧锁定图 + 角色参考图」。<br>
       4. <strong>对某一版成片局部不满意，去画布圈出来打批注：</strong>不要推倒重写整段提示词，在画布上右键框选不满意的那一小块打一句批注，让 AI 助手精准微调再重开。
     </div>
   </section>
@@ -762,7 +762,7 @@ AutoDL Token：【这里替换成你自己的开发者 Token】
         <button type="button" class="copy-btn" data-copy-target="prompt-scene-2">一键复制</button>
       </div>
       <pre id="prompt-scene-2" class="copy-body">刚才挑好的图片已经在「生图」或「资产」里了，请你读取当前项目摘要并按 skills/h3/SKILL.md 规范：
-帮我用当前电脑能跑的首尾帧工作流（例如本机 tela_fl2va_w4a8_768p 或 tela_fl2va_w4a8_480p，如果我有配置云端也可用 cloud_u32_768p）建一张 5–8 秒视频卡（镜头号 SHOT-01），绑定我刚定下的首帧图【如果想加尾帧再补充：并绑定某某图作为尾帧】，写清镜头运动、人物动作、神态和环境声音，保存好后让我检查点击生成。</pre>
+帮我用当前电脑能跑的首尾帧工作流（默认 tela_hybrid_w4a8_480p，需要更清晰的样片时用 tela_hybrid_int8_768p）建一张 5–8 秒视频卡（镜头号 SHOT-01），绑定我刚定下的首帧图【如果想加尾帧再补充：并绑定某某图作为尾帧】，写清镜头运动、人物动作、神态和环境声音，保存好后让我检查点击生成。</pre>
     </div>
 
     <div class="copy-box">
