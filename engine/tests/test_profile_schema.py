@@ -172,7 +172,7 @@ class ProfileSchemaTests(unittest.TestCase):
                 self.assertEqual(p["default_target"], "cloud:auto")
                 if p["id"] in active[:3]:
                     high = p["id"].endswith("1080p")
-                    self.assertEqual(p["target_chain"], ["cloud:quality", "cloud:auto"] if high else ["cloud:auto"])
+                    self.assertEqual(p["target_chain"], ["cloud:auto"])
                     self.assertEqual(p["vram_tier"], "high" if high else "standard")
                     self.assertEqual(p.get("tolerations", []), ["high-vram"] if high else [])
         for path in self._orig_profiles_dir.glob("*.profile.json"):

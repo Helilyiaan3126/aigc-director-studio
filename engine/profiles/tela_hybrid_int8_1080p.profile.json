@@ -223,7 +223,6 @@
     "promptLanguage": "zh"
   },
   "target_chain": [
-    "cloud:quality",
     "cloud:auto"
   ],
   "vram_tier": "high",
