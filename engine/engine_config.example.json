@@ -1,6 +1,6 @@
 {
   "host": "127.0.0.1",
-  "port": 8199,
+  "port": 18199,
   "execution_mode": "remote_http",
   "REMOTE_COMFY_PRIMARY_URL": "",
   "REMOTE_COMFY_BACKUP_URL": "",

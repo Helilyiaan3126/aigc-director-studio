@@ -13,6 +13,7 @@ import json
 import math
 import os
 import re
+import subprocess
 import threading
 from functools import wraps
 from pathlib import Path
@@ -432,7 +433,7 @@ def _normalize_refs(refs: Any) -> list[tuple[str, str]]:
     if isinstance(refs, list):
         return [(f"image{i + 1}", str(p)) for i, p in enumerate(refs) if p]
     if isinstance(refs, dict):
-        ordered_keys = ["first_frame", "last_frame", *(f"image{i}" for i in range(1, 10))]
+        ordered_keys = ["first_frame", "last_frame", *(f"image{i}" for i in range(1, 10)), *(f"video{i}" for i in range(1, 4))]
         items: list[tuple[str, str]] = []
         seen = set()
         for k in ordered_keys:
@@ -663,20 +664,33 @@ def _apply_ref2va_keyframe_guides(
     graph: dict[str, Any],
     guide_first: str | None,
     guide_last: str | None,
+    guides: list[dict[str, Any]],
     project_id: str,
     shot_id: str,
     input_files: list[dict[str, Any]],
     errors: list[str],
 ) -> None:
-    """Optionally chain MiniMaxH3AddGuide(frame_idx=0/-1) after ref2va node 20; omit when empty."""
+    """Chain first, last and ordered user guides after ref2va node 20."""
     for stale_id in ("20b", "20c", "49", "50"):
         graph.pop(stale_id, None)
     pos_ref: list[Any] = ["20", 0]
     vae_ref = list(graph["20"]["inputs"].get("vae") or ["18", 0])
-    guide_specs = (
+    downstream = list(graph.values())
+    guide_specs = [
         ("首帧", "first_frame", guide_first, "49", "20b", "ff", 0),
         ("尾帧", "last_frame", guide_last, "50", "20c", "lf", -1),
-    )
+    ]
+    if not isinstance(guides, list):
+        errors.append("guides 必须为列表")
+        return
+    for i, guide in enumerate(guides):
+        if (not isinstance(guide, dict) or not isinstance(guide.get("image"), str)
+                or not guide["image"].strip() or type(guide.get("frame_idx")) is not int):
+            errors.append(f"guides[{i}] 必须包含图片路径 image 和整数 frame_idx")
+            continue
+        suffix = chr(ord("d") + i) if i < 23 else f"g{i}"
+        guide_specs.append((f"引导帧 {i + 1}", f"guides[{i}]", guide["image"],
+                            str(51 + i), f"20{suffix}", f"g{i}", guide["frame_idx"]))
     for label, slot_key, raw_p, load_nid, guide_nid, tag, frame_idx in guide_specs:
         if not raw_p:
             continue
@@ -699,10 +713,11 @@ def _apply_ref2va_keyframe_guides(
         pos_ref = [guide_nid, 0]
 
     if pos_ref != ["20", 0]:
-        for nid, node in graph.items():
-            if nid in ("20b", "20c") or not isinstance(node, dict):
+        for node in downstream:
+            if not isinstance(node, dict):
                 continue
-            if node.get("class_type") == "ConditioningZeroOut":
+            # Preserve the original negative branch for first/last-only workflows.
+            if not guides and node.get("class_type") == "ConditioningZeroOut":
                 continue
             inputs = node.get("inputs")
             if not isinstance(inputs, dict):
@@ -736,25 +751,54 @@ def default_video_profile_id(profiles: dict[str, dict[str, Any]], cfg: dict[str,
                  and p.get(visibility) is not False), preferred)
 
 
+def _check_reference_frames(path, warnings):
+    try:
+        count = int(subprocess.check_output(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=nb_frames",
+             "-of", "default=nw=1:nk=1", str(path)], stderr=subprocess.DEVNULL, timeout=5))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        warnings.append(f"未能核实 {path.name} 帧数，请确认符合 17k+5（环视建议 22 或 39 帧）")
+        return
+    if count < 5 or (count - 5) % 17:
+        warnings.append(f"{path.name} 共 {count} 帧，不符合 17k+5，Tela 可能截尾。环视建议 22 或 39 帧")
+
+
 def _compile_tela(profile, spec, refs, files, errors, warnings):
+    from tela_runner import NATIVE_SAMPLING, normalize_pins, validate_tela_models, video_quant, video_shift
     cfg = load_engine_config()
     defaults = dict(sampler="euler", steps=8, cfg=1.0, shift="6/3", knots=None, spark="on",
+                    guidance=None, slg=None, ref_vlm_drop=None, qkv_chunk=None, ram_budget=None,
+                    window_frames=None, window_overlap=None, window_blend=None, window_rope=None,
                     spark_topk=None, spark_warmup=None, step_cache="off", step_cache_thresh=None,
                     ref_cache="off", ref_tokens="full", audio="generate", vram_budget=cfg["TELA_VRAM_BUDGET"],
                     preload_codecs=cfg.get("TELA_PRELOAD_CODECS", "auto"),
                     crf=cfg["TELA_CRF"], pix_fmt=cfg["TELA_PIX_FMT"], prompt_neg="", metadata="sidecar", loras=[])
     defaults.update(profile["tela"])
     result = {k: spec.get(k, v) for k, v in defaults.items()}
-    for key in ("quant", "loras"):
-        if not isinstance(result[key], list) or not all(isinstance(v, str) for v in result[key]):
-            errors.append(f"Tela {key} 必须为字符串列表")
+    native = spec.get("no_lora") is True or spec.get("loras") == []
+    if native:
+        result.update({key: spec.get(key, value) for key, value in NATIVE_SAMPLING.items()}, loras=[])
+    if "knots" in spec:
+        knots = spec["knots"]
+        result["knots"] = (knots.strip() if isinstance(knots, str) else knots) or None
+    elif "steps" in spec:
+        result["knots"] = None
+    if result["ref_vlm_drop"] not in (None, "on", "off"):
+        errors.append("Tela ref_vlm_drop 仅支持 on、off")
     if result["metadata"] not in ("embed", "sidecar", "none"):
         errors.append("Tela metadata 仅支持 embed、sidecar、none")
     hybrid = profile["mode"] == "hybrid" or profile.get("supports_keyframe_guides")
-    if hybrid:
-        pins = spec.get("pins")
+    if hybrid or profile["mode"] == "ref2va":
+        try:
+            pins, corrected = normalize_pins(spec.get("pins"))
+        except ValueError as exc:
+            errors.append(str(exc))
+            pins = ""
         if pins:
-            result["pins"] = ",".join(map(str, pins)) if isinstance(pins, list) else str(pins)
+            if corrected:
+                warnings.append(f"已按 R16 去掉 pins 帧号的 f 前缀，使用 {pins}")
+            result.update(NATIVE_SAMPLING, pins=pins, loras=[])
+            warnings.append("已按 R15 禁用 Pika 6 步，使用无 LoRA 原生 20 步，避免 pins 导致立体声失相干")
         if spec.get("keyframe_until") not in (None, ""):
             try:
                 result["keyframe_until"] = float(spec["keyframe_until"])
@@ -762,10 +806,28 @@ def _compile_tela(profile, spec, refs, files, errors, warnings):
                     raise ValueError
             except (TypeError, ValueError):
                 errors.append("keyframe_until 必须在 0 到 1 之间")
+    for key in ("quant", "loras"):
+        if not isinstance(result[key], list) or not all(isinstance(v, str) for v in result[key]):
+            errors.append(f"Tela {key} 必须为字符串列表")
+            result[key] = []
+    if profile["mode"] != "upscale":
+        try:
+            validate_tela_models(result.get("checkpoint"), result["loras"])
+            result["shift"] = video_shift(result["shift"], result["loras"])
+        except ValueError as exc:
+            errors.append(str(exc))
+        result["quant"] = video_quant(result["quant"])
+        if result["cfg"] != 1.0:
+            warnings.append("已按 R03 将 Tela CFG 锁定为 1.0")
+        result["cfg"] = 1.0
     bindings = dict(refs)
     if hybrid:
         for i in range(1, 10):
             key = f"image{i}"
+            if spec.get(key):
+                bindings[key] = str(spec[key])
+        for i in range(1, 4):
+            key = f"video{i}"
             if spec.get(key):
                 bindings[key] = str(spec[key])
         bindings = dict(_normalize_refs(bindings))
@@ -781,26 +843,33 @@ def _compile_tela(profile, spec, refs, files, errors, warnings):
         "match",
     )
     uses_max = False
+    image_count = 0
     for slot, raw in bindings.items():
         if not hybrid and profile["mode"] == "i2va":
             slot = {"image1": "first_frame", "image2": "last_frame"}.get(slot, slot)
         anchor = slot in ("first_frame", "last_frame")
+        is_video = bool(re.fullmatch(r"video[1-3]", slot))
         allowed = (anchor and profile["mode"] == "i2va") or (not anchor and profile["mode"] == "ref2va")
         if hybrid:
-            allowed = anchor or re.fullmatch(r"image[1-9]", slot)
+            allowed = anchor or re.fullmatch(r"image[1-9]", slot) or is_video
         if not allowed:
             errors.append(f"Tela {profile['mode']} 不支持槽位 {slot}")
             continue
-        match = re.search(r":([^:\\/]*)$", raw) if not anchor else None
+        match = re.search(r":([^:\\/]*)$", raw) if (not anchor and not is_video) else None
         path = Path(raw[:match.start()] if match else raw)
-        if not path.is_file() or path.suffix.lower() not in VALID_IMAGE_EXTS:
-            errors.append(f"参考图不存在或格式不支持: {path}")
+        valid_exts = VALID_VIDEO_EXTS if is_video else VALID_IMAGE_EXTS
+        if not path.is_file() or path.suffix.lower() not in valid_exts:
+            errors.append(f"参考{'视频' if is_video else '图'}不存在或格式不支持: {path}")
             continue
         source = str(path.resolve())
         files.append(dict(slot=slot, source_path=source, sha256=_sha256_short(path), size_bytes=path.stat().st_size))
         if anchor:
             result[slot] = source
+        elif is_video:
+            _check_reference_frames(path, warnings)
+            result["refs"].append(source)
         else:
+            image_count += 1
             raw_size = match.group(1) if match else global_size
             size = "" if raw_size is None else str(raw_size).strip()
             if size == "max":
@@ -813,7 +882,9 @@ def _compile_tela(profile, spec, refs, files, errors, warnings):
                 elif not dims or any(int(n) <= 0 or int(n) % 32 for n in dims.groups()):
                     errors.append(f"Tela 参考图尺寸 '{size}' 无效，请使用 match、max、正数 MP 或宽高均为 32 倍数的 WxH")
             result["refs"].append(source + (f":{size}" if size and size != "match" else ""))
-    if uses_max and len(result["refs"]) > 3:
+    if result.get("pins") and len(result["pins"].split(",")) != image_count:
+        errors.append(f"pins 需要 {image_count} 项，每张参考图一项，不计视频和首尾帧。未定位的图片请填 none")
+    if uses_max and image_count > 3:
         warnings.append("超过 3 张参考图且使用 max 会增加显存占用和编码耗时，建议使用 match")
     if not hybrid and profile["mode"] == "i2va" and not result["first_frame"]:
         errors.append("Tela 首帧必须提供")
@@ -901,6 +972,9 @@ def compile_shot(spec: dict[str, Any], profiles_dir: Path | None = None) -> dict
     if mode in ("hybrid", "ref2va", "i2va", "t2v"):
         if not prompt_zh:
             errors.append("缺少必填字段: prompt_zh（完整中文拍摄提示词）")
+        if any("speed_slider" in str(node.get("inputs", {}).get("lora_name", "")).lower()
+               for node in graph.values() if isinstance(node, dict)):
+            errors.append("视频工作流禁用 H3_speed_slider 加速 LoRA")
         if profile.get("uses_speed_slider"):
             lower_all = f"{prompt_zh}\n{prompt_exec}".lower()
             hit = [w for w in FORBIDDEN_SPEED_SLIDER_PHRASES if w in lower_all]
@@ -923,7 +997,7 @@ def compile_shot(spec: dict[str, Any], profiles_dir: Path | None = None) -> dict
             tela_spec.update(width=width, height=height, frames=frames, seed=seed,
                              prompt=spec.get("prompt", prompt_exec), mode=mode)
             steps = tela_spec["steps"]
-            if "steps" not in spec and isinstance(tela_spec["knots"], str) and tela_spec["knots"]:
+            if isinstance(tela_spec["knots"], str) and tela_spec["knots"]:
                 steps = len(tela_spec["knots"].split(",")) - 1
         elif mode == "ref2va":
             supports_guides = bool(profile.get("supports_keyframe_guides")) or any(
@@ -933,7 +1007,7 @@ def compile_shot(spec: dict[str, Any], profiles_dir: Path | None = None) -> dict
                 guide_first = next((p for k, p in norm_refs if k == "first_frame"), None)
                 guide_last = next((p for k, p in norm_refs if k == "last_frame"), None)
                 ref_items = [(k, p) for k, p in norm_refs if k not in ("first_frame", "last_frame")]
-                if not ref_items and not guide_first and not guide_last:
+                if not ref_items and not guide_first and not guide_last and not spec.get("guides"):
                     errors.append("ref2va 模式至少需要 1 张参考图 (refs.image1) 或首尾帧图 (refs.first_frame)")
             else:
                 guide_first = None
@@ -954,7 +1028,8 @@ def compile_shot(spec: dict[str, Any], profiles_dir: Path | None = None) -> dict
                 node20_inputs.pop(f"ref_images.ref_image_{unused_idx}", None)
                 graph.pop(str(40 + unused_idx), None)
             if supports_guides:
-                _apply_ref2va_keyframe_guides(graph, guide_first, guide_last, project_id, shot_id, input_files, errors)
+                _apply_ref2va_keyframe_guides(graph, guide_first, guide_last, spec.get("guides", []),
+                                              project_id, shot_id, input_files, errors)
             node20_inputs["prompt"] = prompt_exec
             node20_inputs["width"] = width
             node20_inputs["height"] = height
@@ -986,7 +1061,7 @@ def compile_shot(spec: dict[str, Any], profiles_dir: Path | None = None) -> dict
                 node20_inputs["ref_image_size"] = ref_size
                 if ref_size == "max" and len(ref_items) > 3:
                     warnings.append(
-                        "已开启 ref_image_size=max 且绑定超过 3 张参考图：单张参考图编码 token 会放大数倍、耗时成倍飙升，默认建议保持 match/1.6 或精简到 ≤3 张特写图"
+                        "已开启 ref_image_size=max 且绑定超过 3 张参考图：单张参考图编码 token 会放大数倍、耗时成倍飙升，默认建议保持 match 或精简到 ≤3 张特写图"
                     )
 
         elif mode == "i2va":

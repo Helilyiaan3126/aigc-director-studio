@@ -12,7 +12,7 @@ export const template = path.join(repo,'.env.example');
 const readEnv = file => fs.existsSync(file) ? parseEnv(fs.readFileSync(file,'utf8')) : {};
 const localEnv = readEnv(local);
 export const env = {...readEnv(template), ...localEnv, ...process.env, STUDIO_ROOT:localEnv.STUDIO_ROOT || process.env.STUDIO_ROOT, PYTHONUTF8:'1', PYTHONIOENCODING:'utf-8'};
-export const bridgeUrl = env.WORKBENCH_BRIDGE_URL || 'http://127.0.0.1:'+(env.WORKBENCH_BRIDGE_PORT || 17373);
+export const bridgeUrl = env.WORKBENCH_BRIDGE_URL || 'http://127.0.0.1:'+(env.WORKBENCH_BRIDGE_PORT || 18373);
 export function physical(p) {
   if(fs.existsSync(p)) return fs.realpathSync(p);
   if(fs.lstatSync(p,{throwIfNoEntry:false})) throw Error('路径包含无效链接');

@@ -276,6 +276,10 @@ export class VideoCardDraftSession {
     }
 }
 
+export async function flushPendingVideoCard(projectId: string, cardId: string) {
+    return pendingCardDrafts.get(JSON.stringify([projectId, cardId]))?.flush();
+}
+
 export function useVideoCardDraft(card?: VideoCard) {
     const projectId = card?.projectId ?? "";
     const cardId = card?.id ?? "";
@@ -391,6 +395,7 @@ export function VideoCardWorkbenchPanel({ projectId, card }: VideoCardWorkbenchP
                     rerollFromCandidateId: rerollFromCandidate?.id,
                 });
                 setSelectedCandidateId(res.candidate.id);
+                if (res.candidate.status === "failed") throw new Error(res.candidate.error || "引擎派发失败");
                 message.success(rerollFromCandidate ? "已换新种子重开生成" : "已立即派发生成任务");
             }
         } catch (err) {

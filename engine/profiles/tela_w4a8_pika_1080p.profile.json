@@ -194,7 +194,7 @@
     "maxFrames": 362,
     "promptLanguage": "zh"
   },
-  "target_chain": ["cloud:quality", "cloud:auto"],
+  "target_chain": ["cloud:auto"],
   "vram_tier": "high",
   "tolerations": ["high-vram"]
 }

@@ -107,13 +107,13 @@ function engineProbe(tree,runnable=true){
   put(tree,'engine/src/local_hardware.py','import sys\nassert sys.argv[1:] == ["--json"]\nprint('+JSON.stringify(JSON.stringify(report))+')');
 }
 
-test('release-check accepts the nine video workflows and three helpers and rejects invalid Friend routes',t=>{
+test('release-check accepts six Tela workflows and two image fallbacks and rejects invalid Friend routes',t=>{
   const {tree,cli}=fixture(t);
   execFileSync('git',['init','-q'],{cwd:tree,windowsHide:true});
   const profiles=path.join(tree,'engine','profiles');
   const save=(id,data)=>put(profiles,id+'.profile.json',JSON.stringify({id,...data}));
   const comfy={backend:'remote_http',template:'workflow.api.json'};
-  const tela={backend:'tela',tela:{checkpoint:'weights'},default_target:'cloud:auto',target_chain:['cloud:quality','cloud:primary']};
+  const tela={backend:'tela',tela:{checkpoint:'weights'},default_target:'cloud:auto',target_chain:['cloud:auto','cloud:primary']};
   put(profiles,comfy.template,'{}');
   for(const id of ['tela_hybrid_w4a8_480p','tela_hybrid_int8_768p','tela_hybrid_int8_1080p',
     'tela_upscale_relayvsr_2x','tela_extend_w4a8','tela_dub_w4a8']) save(id,tela);
@@ -127,6 +127,7 @@ test('release-check accepts the nine video workflows and three helpers and rejec
 
   const id='tela_hybrid_w4a8_480p';
   for(const [overrides,diagnostic] of [
+    [{target_chain:['cloud:quality','cloud:auto']},/拦截.*cloud:quality/],
     [{default_target:'local:video'},/\[拦截\].*local:video/],
     [{target_chain:['cloud:primary','local:unknown']},/\[拦截\].*local:unknown/],
     [{tela:{checkpoint:'  '}},/\[缺失\].*tela\.checkpoint/],

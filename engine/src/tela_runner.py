@@ -18,7 +18,8 @@ from urllib.parse import quote, urlsplit
 
 # Reuse the standalone gateway's stdlib-only Tela protocol.
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts/autodl"))
-from cloud_gateway_6006 import resolve_extend_arg, resolve_upscaler_arg, video_job, video_quant
+from cloud_gateway_6006 import (NATIVE_SAMPLING, normalize_pins, resolve_extend_arg, resolve_upscaler_arg,
+                                validate_tela_models, video_job, video_quant, video_shift)
 
 import local_hardware
 import remote_http_runner as remote
@@ -28,9 +29,11 @@ from comfy_progress import Progress
 from compute_targets import tela_available
 from review_store import now_iso
 
-START_OPTIONS = ("checkpoint", "sampler", "steps", "cfg", "shift", "knots", "spark",
-                 "spark_topk", "spark_warmup", "step_cache", "step_cache_thresh",
-                 "ref_cache", "ref_tokens", "vram_budget", "crf", "pix_fmt")
+ENGINE_OPTIONS = ("checkpoint", "shift", "knots", "guidance", "slg", "spark", "spark_topk",
+                  "spark_warmup", "step_cache", "step_cache_thresh", "ref_tokens", "ref_vlm_drop",
+                  "window_frames", "window_overlap", "window_blend", "window_rope", "qkv_chunk", "ram_budget")
+START_OPTIONS = ENGINE_OPTIONS + ("sampler", "steps", "cfg", "ref_cache", "vram_budget", "crf", "pix_fmt")
+FRAME_OPTIONS = ("pins", "keyframe_until")
 METRICS = "wall_ms dit_ms encode_ms pack_ms restore_ms sample_ms decode_ms io_ms cache_hit frames width height audio_samples audio_rate".split()
 
 
@@ -98,10 +101,25 @@ def _resolve_preload_codecs(spec):
     return "off" if _total_ram_gb() < 44.0 else "on"
 
 
+def effective_video_spec(spec):
+    """Apply hardware and pin locks to previously compiled jobs as well."""
+    if spec.get("upscaler"):
+        return spec
+    effective = dict(spec, cfg=1.0, quant=video_quant(spec["quant"]))
+    pins, _ = normalize_pins(spec.get("pins"))
+    if pins:
+        effective.update(NATIVE_SAMPLING, loras=[], pins=pins)
+    else:
+        effective.pop("pins", None)
+    validate_tela_models(effective.get("checkpoint"), effective["loras"])
+    effective["shift"] = video_shift(effective.get("shift"), effective["loras"])
+    return effective
+
+
 def _command(command, spec, cfg):
     if not cfg.get("TELA_BIN"):
         raise ValueError("请配置 Tela 可执行文件 TELA_BIN")
-    effective = dict(spec, vram_budget=_resolve_vram_budget(spec))
+    effective = dict(effective_video_spec(spec), vram_budget=_resolve_vram_budget(spec))
     if effective.get("knots"):
         effective.pop("steps", None)
     args = [cfg["TELA_BIN"], command]
@@ -213,9 +231,10 @@ atexit.register(stop_managed)
 
 
 def run_cli(spec, cfg, out):
+    spec = effective_video_spec(spec)
     args = _command("render", spec, cfg)
     if not spec.get("input_media"):
-        args.extend(_options(spec, ("width", "height", "frames", "seed", "audio", "first_frame", "last_frame", "pins", "keyframe_until")))
+        args.extend(_options(spec, ("width", "height", "frames", "seed", "audio", "first_frame", "last_frame") + FRAME_OPTIONS))
     for ref in spec.get("refs", []):
         args.extend(("--ref", ref))
     with tempfile.TemporaryDirectory(dir=out.parent) as directory:
@@ -238,6 +257,7 @@ def run_cli(spec, cfg, out):
 
 
 def build_render_payload(spec, *, refs=None, first_frame=..., last_frame=..., is_remote=False):
+    spec = effective_video_spec(spec)
     fields = ("prompt", "prompt_neg", "refs", "first_frame", "last_frame", "width", "height",
               "frames", "seed", "cfg", "sampler", "steps", "audio", "ref_cache", "vram_budget",
               "crf", "pix_fmt")
@@ -246,10 +266,9 @@ def build_render_payload(spec, *, refs=None, first_frame=..., last_frame=..., is
         payload.pop("steps", None)
     payload["vram_budget"] = (spec.get("vram_budget") or "auto") if is_remote else _resolve_vram_budget(spec)
     # Tela accepts engine-level overrides through its options array.
-    flags = _options(spec, ("checkpoint", "shift", "knots", "spark", "spark_topk",
-                            "spark_warmup", "step_cache", "step_cache_thresh", "ref_tokens", "pins", "keyframe_until"))
+    flags = _options(spec, ENGINE_OPTIONS + FRAME_OPTIONS)
     options = [f"{key[2:]}={value}" for key, value in zip(flags[::2], flags[1::2])]
-    options.extend("quant=" + value for value in video_quant(spec["quant"]))
+    options.extend("quant=" + value for value in spec["quant"])
     options.extend("lora=" + value for value in ["none", *spec["loras"]])
     payload["options"] = options
     if is_remote:
@@ -300,8 +319,7 @@ def _save_replay(spec, output, directory, *, remote_job=False):
 def execute(shot, cfg, progress_cb=None):
     if not tela_available(cfg):
         raise ValueError("本机 Tela 未启用或未配置")
-    spec = dict(shot["tela_spec"])
-    spec["quant"] = video_quant(spec["quant"])
+    spec = effective_video_spec(shot["tela_spec"])
     mode = cfg.get("TELA_EXEC_MODE", "serve")
     root = Path(shot["output_dir"])
     root.mkdir(parents=True, exist_ok=True)

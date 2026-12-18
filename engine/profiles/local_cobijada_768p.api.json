@@ -57,17 +57,6 @@
       ]
     }
   },
-  "18": {
-    "class_type": "LoraLoaderModelOnly",
-    "inputs": {
-      "lora_name": "H3_speed_slider_1.1.safetensors",
-      "strength_model": 1.5,
-      "model": [
-        "17",
-        0
-      ]
-    }
-  },
   "20": {
     "class_type": "MiniMaxH3ReferenceToVideo",
     "inputs": {
@@ -130,7 +119,7 @@
     "class_type": "BasicGuider",
     "inputs": {
       "model": [
-        "18",
+        "17",
         0
       ],
       "conditioning": [
@@ -149,7 +138,7 @@
     "class_type": "BasicScheduler",
     "inputs": {
       "model": [
-        "18",
+        "17",
         0
       ],
       "scheduler": "simple",

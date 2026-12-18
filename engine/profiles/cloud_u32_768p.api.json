@@ -121,7 +121,7 @@
       "width": 1344,
       "height": 768,
       "length": 192,
-      "ref_image_size": "1.6",
+      "ref_image_size": "match",
       "reference_fps": 24,
       "clip": [
         "17",

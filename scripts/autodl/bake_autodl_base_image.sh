@@ -93,7 +93,6 @@ base latent_upscale_models/minimax_h3_latent_upscaler_3d_bf16.safetensors 690592
 base loras/minimax_h3_ref2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors 1956193000 /.autodl/77/0c/18/770c18b12a4560787c83d72aeea9b9d6 lightx2v/Minimax-h3-Turbo minimax_h3_ref2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors
 base loras/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors 1956193000 /.autodl/34/96/d1/3496d1ffa7bedbbb2513f541b94dfc27 lightx2v/Minimax-h3-Turbo minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors
 base loras/Motion_Repair_V2.safetensors 155110272 /.autodl/b3/b8/30/b3b830291f5df8182827ac7b318c3002 JOKER141/MiniMax-H3-General-Motion-Continuity-Repair Motion_Repair_V2.safetensors
-base loras/H3_speed_slider_1.1.safetensors 10093356 /.autodl/83/e2/3d/83e23d3816f6ac855a110dcf33b5102e @PRIVATE_ASSETS_HF_REPO@ loras/H3_speed_slider_1.1.safetensors
 base diffusion_models/relayvsr_x2_lightx2v_int8_convrot.safetensors 5163295248 /.autodl/27/36/e2/2736e205f4177a57c477fc28a6d281c7 Comfy-Org/RelayVSR diffusion_models/relayvsr_x2_lightx2v_int8_convrot.safetensors
 base vae/relayvsr_flash_vae_x2_fp32.safetensors 127759464 /.autodl/60/91/d2/6091d2422003489f5ea71607abebcbf3 Comfy-Org/RelayVSR vae/relayvsr_flash_vae_x2_fp32.safetensors
 base diffusion_models/minimax_h3_image_pruned_int8_convrot.safetensors 20979314802 /.autodl/e8/07/8a/e8078ad3bbe7c590efc2fef677f8ac7f Comfy-Org/MiniMax-H3-Image diffusion_models/minimax_h3_image_pruned_int8_convrot.safetensors

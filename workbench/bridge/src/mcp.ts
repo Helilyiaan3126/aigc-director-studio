@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { BridgeHealth, WorkbenchAnnotationDetail } from "./types.ts";
 
 const MAX_INLINE_IMAGE_BYTES = 4 * 1024 * 1024;
-const BRIDGE_URL = (process.env.WORKBENCH_BRIDGE_URL || "http://127.0.0.1:" + (process.env.WORKBENCH_BRIDGE_PORT || "17373")).replace(/\/+$/, "");
+const BRIDGE_URL = (process.env.WORKBENCH_BRIDGE_URL || "http://127.0.0.1:" + (process.env.WORKBENCH_BRIDGE_PORT || "18373")).replace(/\/+$/, "");
 
 async function bridgeFetch<T>(pathname: string, init?: RequestInit): Promise<T> {
     const url = `${BRIDGE_URL}${pathname.startsWith("/") ? pathname : `/${pathname}`}`;
@@ -120,6 +120,8 @@ const canvasOpSchema = z.discriminatedUnion("type", [
         id: z.string().optional(),
         fromNodeId: z.string(),
         toNodeId: z.string(),
+        slot: z.string().trim().min(1).optional().describe("目标素材槽，如 first_frame、last_frame、video1、image1..9"),
+        targetHandle: z.string().trim().min(1).optional().describe("slot 的别名"),
     }),
     z.object({
         type: z.literal("delete_connections"),
@@ -241,7 +243,7 @@ export function createWorkbenchMcpServer(): McpServer {
         "workbench_apply_canvas_ops",
         {
             description:
-                "以原子批操作修改画布（增删改节点、连线、自动分阶段摆盘），自动记入服务端撤销快照并经 SSE 秒级推送至右侧浏览器。",
+                "以原子批操作修改画布（增删改节点、连线、自动分阶段摆盘），video/image 节点的 metadata 可填 studioProjectId 和 studioAssetRelPath，connect_nodes 可指定 slot 或 targetHandle。自动记入服务端撤销快照并经 SSE 秒级推送至右侧浏览器。",
             inputSchema: {
                 canvasId: z.string(),
                 ops: z.array(canvasOpSchema).min(1),

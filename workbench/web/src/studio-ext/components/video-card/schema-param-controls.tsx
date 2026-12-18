@@ -100,6 +100,15 @@ export function SchemaParamControls({
                         ))}
                     </div>
 
+                    {schema.id.startsWith("tela_hybrid_") && (
+                        <div className="text-xs text-muted-foreground">
+                            {String(params.pins ?? "").trim() ? "已填 pins，自动禁用 Pika，使用无 LoRA 原生 20 步，避免立体声失相干。"
+                                : params.no_lora || (Array.isArray(params.loras) && !params.loras.length)
+                                ? "原生 20 步 · res_multistep · 9/3 · DNA"
+                                : "极速 Pika 6 步 · 仅限零 pins"}
+                            <div>pins 每张参考图填一项，写 none 或非负整数，不计视频和首尾帧。</div>
+                        </div>
+                    )}
                     {frameSnapInfo ? (
                         <div className="flex flex-wrap gap-1 text-[11px] tabular-nums text-muted-foreground">
                             <span className="text-stone-500 dark:text-stone-400">H3 帧对齐 (17k+5)：</span>
@@ -142,7 +151,7 @@ function ParamField({
     return (
         <div className="flex min-w-0 flex-col gap-1">
             <div className="flex items-center gap-1.5">
-                <span id={labelId} className="truncate text-xs font-medium text-stone-700 dark:text-stone-300">{param.label}</span>
+                <span id={labelId} className="text-xs font-medium text-stone-700 dark:text-stone-300">{param.label}</span>
                 {locked ? (
                     <Tooltip title="该参数由工作流锁定"><span aria-label="已锁定"><Lock className="size-3 text-muted-foreground" /></span></Tooltip>
                 ) : null}

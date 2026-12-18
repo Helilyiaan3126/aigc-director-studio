@@ -202,7 +202,7 @@ def manual_only_slots(cfg):
     return {
         str(item["slot"])
         for item in extras
-        if isinstance(item, dict) and item.get("slot") and (item.get("manualOnly") or item.get("manual_only"))
+        if isinstance(item, dict) and item.get("slot") and (item["slot"] == "quality" or item.get("manualOnly") or item.get("manual_only"))
     }
 
 
@@ -425,7 +425,9 @@ class AutodlPowerManager:
         if not pool:
             raise ValueError("尚未配置 AutoDL 实例")
 
-        requested = slot or next((n for n, s in pool.items() if not s.manual_only), next(iter(pool)))
+        requested = slot or next((n for n, s in pool.items() if not s.manual_only), None)
+        if not requested:
+            raise ValueError("当前仅有手动实例，请明确选择云端槽位")
         with self._lock:
             if requested in self._waking_requests:
                 return self.get_public_status(cfg, cached_only=True)

@@ -164,7 +164,7 @@ function decodeSeg(raw: string): string {
 export function createBridgeServer(options: BridgeServerOptions) {
     const studioRoot = path.resolve(options.studioRoot);
     const host = options.host || "127.0.0.1";
-    const configuredPort = options.port ?? 17373;
+    const configuredPort = options.port ?? 18373;
 
     const resolveEngineUrl = async (): Promise<string> => {
         if (options.engineUrl && options.engineUrl.trim()) {
@@ -330,7 +330,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
                 signal: AbortSignal.timeout(15000),
             });
         } catch {
-            throw new HttpError(502, "本地引擎未就绪，请确认 H3 Engine (:8199) 已启动");
+            throw new HttpError(502, "本地引擎未就绪，请确认 H3 Engine (:18199) 已启动");
         }
         const text = await reply.text();
         let parsed: Record<string, unknown> = {};
@@ -395,7 +395,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
             const peers = eventBus.updatePresence(projectId, clientId, {
                 ...(author && { author }),
                 ...(typeof body.view === "string" && { view: body.view }),
-                ...(body.canvasId === null || typeof body.canvasId === "string" ? { canvasId: body.canvasId } : {}),
+                ...(body.canvasId === null ? { canvasId: null } : typeof body.canvasId === "string" ? { canvasId: body.canvasId } : {}),
             });
             return sendJson(res, 200, { ok: true, peers });
         }

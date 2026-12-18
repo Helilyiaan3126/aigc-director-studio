@@ -79,7 +79,7 @@ export type EngineClient = {
     getProfiles: (refresh?: boolean) => Promise<ProfileSchema[]>;
     dispatchWithoutGate: (
         shotSpec: Record<string, unknown>,
-    ) => Promise<{ batchId: string; jobId: string; status: string }>;
+    ) => Promise<{ batchId: string; jobId: string; status: string; warnings?: string[] }>;
     getJob: (jobId: string) => Promise<EngineJobRecord>;
     triggerUpscale: (spec: {
         project_id: string;
@@ -183,7 +183,7 @@ function normalizeProfile(raw: Partial<Omit<ProfileSchema, "backend">> & { backe
 }
 
 export function defaultEngineUrl(): string {
-    return process.env.H3_ENGINE_URL || "http://127.0.0.1:" + (process.env.H3_ENGINE_PORT || "8199");
+    return process.env.H3_ENGINE_URL || "http://127.0.0.1:" + (process.env.H3_ENGINE_PORT || "18199");
 }
 
 export function createEngineClient(resolveEngineUrl: () => string | Promise<string> = defaultEngineUrl): EngineClient {
@@ -240,7 +240,7 @@ export function createEngineClient(resolveEngineUrl: () => string | Promise<stri
 
         async dispatchWithoutGate(shotSpec: Record<string, unknown>) {
             const base = await getBaseUrl();
-            const compiled = await fetchJson<{ batch_id?: string; ok?: boolean }>(
+            const compiled = await fetchJson<{ batch_id?: string; ok?: boolean; shots?: { warnings?: string[] }[] }>(
                 `${base}/api/compile`,
                 {
                     method: "POST",
@@ -280,6 +280,7 @@ export function createEngineClient(resolveEngineUrl: () => string | Promise<stri
                 batchId,
                 jobId,
                 status: runResp.status || "queued",
+                warnings: compiled.shots?.flatMap(shot => shot.warnings ?? []),
             };
         },
 

@@ -40,7 +40,7 @@ workbench/canvas-agent/dist/
 release-artifacts/
 
 # Local research notes & downloaded reference media (never commit)
-research/
+/research/
 
 # OS noise
 .DS_Store

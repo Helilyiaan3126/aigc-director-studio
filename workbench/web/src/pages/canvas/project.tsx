@@ -12,7 +12,11 @@ import { useTranslation } from "react-i18next";
 
 import { requestImageQuestion } from "@/services/api/image";
 import { executeCanvasImageGeneration } from "@/studio-ext/image-engine";
-import { isEngineImageModel } from "@/studio-ext/schema-helpers";
+import { canvasVideoAssets, bindCanvasSlots, telaProfileId } from "@/studio-ext/canvas-video-inputs";
+import { useEngineProfilesStore } from "@/studio-ext/stores/use-engine-profiles-store";
+import { flushPendingVideoCard, runCloudVideoCardDispatch } from "@/studio-ext/components/video-card/video-card-workbench-panel";
+import { extractCloudModelName, isCloudModelId } from "@/studio-ext/components/video-card/video-card-model-picker";
+import { defaultParamsForSchema, isEngineImageModel } from "@/studio-ext/schema-helpers";
 import { requestAudioGeneration, storeGeneratedAudio } from "@/services/api/audio";
 import { createVideoGenerationTask, isVideoTaskFailed, storeGeneratedVideo, waitForVideoGenerationTask } from "@/services/api/video";
 import { defaultConfig, useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
@@ -2656,9 +2660,58 @@ function InfiniteCanvasPage() {
         }
     }, [currentProject?.revision, message, projectId, studioTargetProjectId]);
 
+    const dispatchStudioVideo = useCallback(async (node: CanvasNodeData, prompt: string) => {
+        const meta = node.metadata;
+        const owner = meta?.studioProjectId || studioTargetProjectId;
+        if (!owner) throw new Error("请先选择视频卡所属项目");
+        const store = useVideoCardsStore.getState();
+        const linked = meta?.studioCardId;
+        const card = linked ? await flushPendingVideoCard(owner, linked) ?? (await studioApi.getCard(owner, linked)).card : undefined;
+        const profileId = card?.profileId ?? telaProfileId(meta?.model);
+        const engine = useEngineProfilesStore.getState();
+        const profiles = engine.profiles.length ? engine.profiles : (await engine.fetchProfiles()).profiles;
+        if (card && !telaProfileId(profileId) && isCloudModelId(profileId, profiles)) {
+            await runCloudVideoCardDispatch({ projectId: owner, card, cloudModel: extractCloudModelName(card.profileId),
+                effectiveConfig, dispatchCard: store.dispatchCard, completeCloudCandidate: store.completeCloudCandidate,
+                failCloudCandidate: store.failCloudCandidate });
+            return;
+        }
+        const schema = profiles.find(p => p.id === profileId);
+        if (!schema) throw new Error("未加载所选视频工作流，请刷新引擎");
+        const assets = canvasVideoAssets(owner, node.id, nodesRef.current, connectionsRef.current, projectFileUrl);
+        const slots = bindCanvasSlots(schema, assets, card?.slots);
+        const promptPrimary = card?.promptPrimary ?? buildNodeGenerationContext(node.id, nodesRef.current, connectionsRef.current, prompt).prompt.trim();
+        if (!promptPrimary && schema.mode !== "upscale") throw new Error("请先填写生成正文");
+        let saved = card;
+        if (!saved) {
+            saved = await store.createCard(owner, { title: node.title, profileId, promptPrimary, slots,
+                params: { ...defaultParamsForSchema(schema), ...meta?.engineParams } });
+            handleConfigNodeChange(node.id, { studioProjectId: owner, studioCardId: saved.id, model: profileId, prompt: promptPrimary });
+        } else if (Object.keys(slots).length !== Object.keys(saved.slots).length || Object.keys(slots).some(key => slots[key] !== card?.slots[key])) {
+            saved = await store.updateCard(owner, saved.id, { slots, expectedRevision: saved.revision });
+        } else {
+            store.upsertCardLocal(saved);
+        }
+        const { candidate } = await store.dispatchCard(owner, saved.id, { dispatchMode: "local" });
+        if (candidate.status === "failed") throw new Error(candidate.error || "引擎派发失败");
+        message.success("已派发生成");
+        setDialogNodeId(node.id);
+    }, [effectiveConfig, handleConfigNodeChange, message, studioTargetProjectId]);
+
     const handleGenerateNode = useCallback(
         async (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string) => {
             const sourceNode = nodesRef.current.find((node) => node.id === nodeId);
+            if (mode === "video" && sourceNode && (sourceNode.metadata?.studioCardId || telaProfileId(sourceNode.metadata?.model))) {
+                setRunningNodeId(nodeId);
+                try {
+                    await dispatchStudioVideo(sourceNode, prompt);
+                } catch (error) {
+                    message.error(error instanceof Error ? error.message : "视频卡派发失败");
+                } finally {
+                    setRunningNodeId(null);
+                }
+                return;
+            }
             const generationConfig = buildGenerationConfig(effectiveConfig, sourceNode, mode);
             const engineImage = mode === "image" && isEngineImageModel(generationConfig.model);
             if (!engineImage && !isAiConfigReady(generationConfig, generationConfig.model)) {
@@ -3095,7 +3148,7 @@ function InfiniteCanvasPage() {
                 setRunningNodeId(null);
             }
         },
-        [completeVideoNodeTask, effectiveConfig, finishGenerationRequest, isAiConfigReady, message, openConfigDialog, startGenerationRequest, t],
+        [completeVideoNodeTask, dispatchStudioVideo, effectiveConfig, finishGenerationRequest, isAiConfigReady, message, openConfigDialog, startGenerationRequest, t],
     );
     useEffect(() => {
         generateNodeRef.current = handleGenerateNode;
@@ -3700,8 +3753,12 @@ function InfiniteCanvasPage() {
         (panelNode: CanvasNodeData) => {
             const definition = getNodeDefinition(panelNode.type);
             if (definition?.Panel) return renderPluginPanel(panelNode);
-            if (panelNode.type === CanvasNodeType.Config) return (
-                <CanvasConfigNodePanel inspector node={panelNode} isRunning={runningNodeId === panelNode.id}
+            const owner = panelNode.metadata?.studioProjectId || studioTargetProjectId;
+            const initialProfileId = telaProfileId(panelNode.metadata?.model);
+            const videoConfig = panelNode.type === CanvasNodeType.Config && panelNode.metadata?.generationMode === "video" &&
+                Boolean(owner && (initialProfileId || panelNode.metadata?.studioCardId));
+            if (panelNode.type === CanvasNodeType.Config && !videoConfig) return (
+                <CanvasConfigNodePanel inspector studioVideo={Boolean(owner)} node={panelNode} isRunning={runningNodeId === panelNode.id}
                     inputSummary={getInputSummary(configInputsById.get(panelNode.id) || [])}
                     onClearError={clearNodeError} onConfigChange={handleConfigNodeChange} onComposerToggle={() => setDialogNodeId(panelNode.id)}
                     onGenerate={() => void handleGenerateNode(panelNode.id, panelNode.metadata?.generationMode || "image", panelNode.metadata?.composerContent ?? panelNode.metadata?.prompt ?? "")}
@@ -3718,30 +3775,33 @@ function InfiniteCanvasPage() {
                 />
                 </CanvasConfigNodePanel>
             );
-            const isVideoPanel = panelNode.type === CanvasNodeType.Video || definition?.useBuiltinPanel?.mode === "video";
+            const isVideoPanel = videoConfig || panelNode.type === CanvasNodeType.Video || definition?.useBuiltinPanel?.mode === "video";
             if (panelNode.type === "video" && panelNode.metadata?.content && resolveCanvasNodeRole(panelNode).role === "asset") {
                 return <video controls src={panelNode.metadata.content} className="w-full" />;
             }
-            const owner = panelNode.metadata?.studioProjectId || studioTargetProjectId;
-            const upstreamImageAssets = (connectedNodesByNodeId.get(panelNode.id) || []).flatMap(node => {
-                const meta = node.metadata;
-                if (!owner || node.type !== "image" || !meta || (meta.studioProjectId && meta.studioProjectId !== owner)) return [];
-                if (!meta.content && !meta.studioAssetRelPath) return [];
-                return [{ nodeId: node.id, title: node.title, relPath: meta.studioAssetRelPath, url: meta.studioAssetRelPath ? projectFileUrl(owner, meta.studioAssetRelPath) : meta.content! }];
-            });
             if (isVideoPanel && owner) return (
                 <CanvasVideoCardPopover
                     variant="drawer"
                     inspectorMode={inspectorMode}
-                    upstreamImageAssets={upstreamImageAssets}
+                    onQuickDispatch={initialProfileId ? () => handleGenerateNode(panelNode.id, "video",
+                        panelNode.metadata?.composerContent ?? panelNode.metadata?.prompt ?? "") : undefined}
+                    initialProfileId={initialProfileId}
+                    initialParams={panelNode.metadata?.engineParams}
+                    upstreamAssets={canvasVideoAssets(owner, panelNode.id, nodes, connections, projectFileUrl)}
                     onUpstreamImported={(id, relPath) => handleConfigNodeChange(id, {studioProjectId: owner, studioAssetRelPath: relPath})}
-                    onSyncSlotAssetToCanvas={(relPath, slotLabel) => {
+                    onSyncSlotAssetToCanvas={(relPath, slot, mediaType, previous) => {
                         const shot = nodesRef.current.find(n => n.id === panelNode.id);
                         if (!shot) return;
-                        let asset = findSlotImage(owner, relPath, nodesRef.current);
+                        if (previous) {
+                            const old = findSlotImage(owner, previous, nodesRef.current, mediaType);
+                            setConnections(prev => prev.filter(c => c.toNodeId !== shot.id ||
+                                ((c.slot || c.targetHandle) ? (c.slot || c.targetHandle) !== slot : c.fromNodeId !== old?.id)));
+                        }
+                        if (!relPath) return;
+                        let asset = findSlotImage(owner, relPath, nodesRef.current, mediaType);
                         if (!asset) {
-                            asset = createCanvasNode(CanvasNodeType.Image, shot.position, { studioProjectId: owner, studioAssetRelPath: relPath, content: projectFileUrl(owner, relPath), status: "success" });
-                            asset.title = relPath.split("/").pop() || slotLabel;
+                            asset = createCanvasNode(mediaType === "video" ? CanvasNodeType.Video : CanvasNodeType.Image, shot.position, { studioProjectId: owner, studioAssetRelPath: relPath, content: projectFileUrl(owner, relPath), status: "success" });
+                            asset.title = relPath.split("/").pop() || slot;
                             const { width, height } = asset;
                             const column = shot.position.x - width - 96;
                             let y = shot.position.y;
@@ -3751,13 +3811,16 @@ function InfiniteCanvasPage() {
                             nodesRef.current = [...nodesRef.current, created];
                             setNodes(prev => [...prev, created]);
                         }
-                        connectOnce(asset.id, shot.id);
+                        const fromNodeId = asset.id;
+                        setConnections(prev => [...prev.filter(c => c.toNodeId !== shot.id || c.fromNodeId !== fromNodeId),
+                            { id: nanoid(), fromNodeId, toNodeId: shot.id, slot, targetHandle: slot }]);
                     }}
                     onClose={() => setDialogNodeId(null)}
                     cardId={panelNode.metadata?.studioCardId}
                     projectId={owner}
                     nodeId={panelNode.id}
-                    initialPrompt={panelNode.metadata?.prompt || ""}
+                    initialPrompt={buildNodeGenerationContext(panelNode.id, nodes, connections,
+                        panelNode.metadata?.composerContent ?? panelNode.metadata?.prompt ?? "").prompt.trim()}
                     onCardLinked={(card) =>
                         handleConfigNodeChange(panelNode.id, {
                             studioCardId: card.id,
@@ -3807,7 +3870,7 @@ function InfiniteCanvasPage() {
                 />
             );
         },
-        [clearNodeError, connectOnce, inspectorMode, studioTargetProjectId, configInputsById, confirmStopGeneration, connectedNodesByNodeId, disconnectNodeReference, handleConfigNodeChange, handleGenerateNode, handleNodePromptChange, mentionReferencesByNodeId, nodes, renderPluginPanel, runningNodeId, startNodeReferenceSelection],
+        [clearNodeError, connections, connectOnce, inspectorMode, studioTargetProjectId, configInputsById, confirmStopGeneration, connectedNodesByNodeId, disconnectNodeReference, handleConfigNodeChange, handleGenerateNode, handleNodePromptChange, mentionReferencesByNodeId, nodes, renderPluginPanel, runningNodeId, startNodeReferenceSelection],
     );
 
     const renderNodeContentPanel = useCallback(

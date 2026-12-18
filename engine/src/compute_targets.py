@@ -109,11 +109,10 @@ def resolve_target_chain(shot: dict[str, Any], profile: dict[str, Any], cfg: dic
 
     default = profile.get("default_target") or "cloud:auto"
     chain = profile.get("target_chain") or [default]
-    candidates = [target for target in chain if available(target)]
+    candidates = [target for target in chain if target != "cloud:quality" and available(target)]
     if not candidates and auto_slots and (tela or not profile.get("target_chain")):
         candidates.append("cloud:auto")
     if prefer_local:
-        # Keep the profile's cloud failover policy (including the 1080p quality slot).
         candidates.insert(0, "local:tela")
     if candidates:
         return candidates

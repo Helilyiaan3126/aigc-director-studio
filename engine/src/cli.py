@@ -1,7 +1,7 @@
 """Unified CLI (`h3`) for MiniMax H3 Engine.
 
 Creative projects and agents interact exclusively with this CLI or HTTP API
-(http://127.0.0.1:8199), never touching ComfyUI templates or node IDs.
+(http://127.0.0.1:18199), never touching ComfyUI templates or node IDs.
 """
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ def _api_base(explicit: str | None = None) -> str:
     if explicit:
         return explicit.rstrip("/")
     cfg = load_engine_config()
-    return f"http://{cfg.get('host', '127.0.0.1')}:{cfg.get('port', 8199)}"
+    return f"http://{cfg.get('host', '127.0.0.1')}:{cfg.get('port', 18199)}"
 
 
 def _req(base: str, method: str, path: str, body: dict[str, Any] | None = None) -> tuple[int, dict[str, Any]]:
@@ -59,7 +59,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_compile = sub.add_parser("compile", help="校验并编译声明式 Shot Spec（支持离线干跑或登记到审核台）")
     p_compile.add_argument("spec", help="Shot Spec JSON 文件路径")
-    p_compile.add_argument("--offline", action="store_true", help="离线直接写本地批次存储（无需8199在线）")
+    p_compile.add_argument("--offline", action="store_true", help="离线直接写本地批次存储（无需18199在线）")
 
     p_batch = sub.add_parser("batch", help="查看批次详情")
     p_batch.add_argument("batch_id")
@@ -84,7 +84,7 @@ def main(argv: list[str] | None = None) -> int:
     p_up.add_argument("--output-dir", default="")
     p_up.add_argument("--auto-approve", action="store_true")
 
-    p_srv = sub.add_parser("serve", help="启动 8199 HTTP API 与审核台服务")
+    p_srv = sub.add_parser("serve", help="启动 18199 HTTP API 与审核台服务")
     p_srv.add_argument("--host", default=None)
     p_srv.add_argument("--port", type=int, default=None)
 

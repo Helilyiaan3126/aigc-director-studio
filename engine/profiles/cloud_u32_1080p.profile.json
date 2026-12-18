@@ -190,7 +190,7 @@
   "enabled": false,
   "pro_enabled": false,
   "default_target": "cloud:auto",
-  "target_chain": ["cloud:quality", "cloud:auto"],
+  "target_chain": ["cloud:auto"],
   "vram_tier": "high",
   "tolerations": ["high-vram"],
   "local_tiled_vae": true

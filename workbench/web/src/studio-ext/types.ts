@@ -210,6 +210,7 @@ export type Candidate = {
     progress?: JobProgress;
     error?: string;
     rawLog?: string;
+    compileWarnings?: string[];
     frozenRun: FrozenRun;
     upscale?: CandidateUpscale;
 };
@@ -335,6 +336,8 @@ export type CanvasBridgeOp =
           id?: string;
           fromNodeId: string;
           toNodeId: string;
+          slot?: string;
+          targetHandle?: string;
       }
     | {
           type: "delete_connections";

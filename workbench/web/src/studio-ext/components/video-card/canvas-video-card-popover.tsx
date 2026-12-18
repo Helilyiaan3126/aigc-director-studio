@@ -24,7 +24,8 @@ import type { Candidate, ProfileSchema, VideoCard } from "@/studio-ext/types";
 import { useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { SchemaParamControls } from "./schema-param-controls";
-import { SchemaSlotGrid, type UpstreamImageAsset } from "./schema-slot-grid";
+import { SchemaSlotGrid } from "./schema-slot-grid";
+import { bindCanvasSlots, type UpstreamAsset } from "../../canvas-video-inputs";
 import { ScreeningDeskSplit } from "./screening-desk-split";
 import { extractCloudModelName, isCloudModelId, VideoCardModelPicker } from "./video-card-model-picker";
 import { VideoCardScreeningStage } from "./video-card-screening-stage";
@@ -33,13 +34,16 @@ import { CardDraftConflict, runCloudVideoCardDispatch, useVideoCardDraft } from 
 export type CanvasVideoCardPopoverProps = {
     variant?: "drawer" | "popover";
     inspectorMode?: CanvasInspectorMode;
-    upstreamImageAssets?: UpstreamImageAsset[];
+    upstreamAssets?: UpstreamAsset[];
     onUpstreamImported?: (nodeId: string, relPath: string) => void;
-    onSyncSlotAssetToCanvas?: (relPath: string, slotLabel: string) => void;
+    onSyncSlotAssetToCanvas?: (relPath: string, slot: string, mediaType: "image" | "video", previous?: string) => void;
     cardId?: string;
     projectId?: string | null;
     nodeId?: string;
     initialPrompt?: string;
+    onQuickDispatch?: () => Promise<void>;
+    initialProfileId?: string;
+    initialParams?: Record<string, unknown>;
     onClose: () => void;
     onCardLinked?: (card: VideoCard) => void;
     onCandidateAdopted?: (card: VideoCard, candidate: Candidate) => void;
@@ -49,11 +53,14 @@ export function CanvasVideoCardPopover({
     cardId,
     variant = "popover",
     inspectorMode = "drawer",
-    upstreamImageAssets,
+    upstreamAssets,
     onUpstreamImported,
     onSyncSlotAssetToCanvas,
     projectId: propProjectId,
     initialPrompt = "",
+    onQuickDispatch,
+    initialProfileId,
+    initialParams,
     onCardLinked,
     onCandidateAdopted,
     onClose,
@@ -162,14 +169,16 @@ export function CanvasVideoCardPopover({
         if (!projectId) return;
         setCreating(true);
         try {
-            const defaultSchema = pickDefaultVideoProfile(profiles, useStudioStore.getState());
+            const available = profiles.length ? profiles : getEngineVideoProfiles((await useEngineProfilesStore.getState().fetchProfiles(true)).profiles);
+            const defaultSchema = initialProfileId ? available.find(p => p.id === initialProfileId) : pickDefaultVideoProfile(available, useStudioStore.getState());
+            if (initialProfileId && !defaultSchema) throw new Error("未加载指定的引擎工作流，请刷新");
             const created = await createCard(projectId, {
                 title: initialPrompt.slice(0, 16) || "画布视频卡",
                 profileId: defaultSchema?.id,
                 promptPrimary: initialPrompt,
                 promptZhNote: "",
-                slots: {},
-                params: defaultParamsForSchema(defaultSchema),
+                slots: bindCanvasSlots(defaultSchema, upstreamAssets),
+                params: { ...defaultParamsForSchema(defaultSchema), ...initialParams },
             });
             onCardLinked?.(created);
         } catch (err) {
@@ -182,7 +191,7 @@ export function CanvasVideoCardPopover({
     const handleDispatch = async (rerollFromCandidate?: Candidate) => {
         if (!projectId || !card || dispatching) return;
         const promptText = rerollFromCandidate ? rerollFromCandidate.frozenRun.promptPrimary : promptPrimary;
-        if (!promptText.trim()) {
+        if (!promptText.trim() && activeSchema?.mode !== "upscale") {
             message.warning("请先填写生成正文");
             return;
         }
@@ -200,6 +209,10 @@ export function CanvasVideoCardPopover({
 
         setDispatching(true);
         try {
+            if (!rerollFromCandidate && !targetIsCloud) {
+                const bound = bindCanvasSlots(activeSchema, upstreamAssets, slots);
+                if (Object.keys(bound).length !== Object.keys(slots).length || Object.keys(bound).some(key => bound[key] !== slots[key])) session.edit(card, { slots: bound });
+            }
             const saved = (await session.flush()) || card;
             if (targetIsCloud) {
                 const cloudModel = extractCloudModelName(targetProfileId);
@@ -220,6 +233,7 @@ export function CanvasVideoCardPopover({
                     rerollFromCandidateId: rerollFromCandidate?.id,
                 });
                 setSelectedCandidateId(res.candidate.id);
+                if (res.candidate.status === "failed") throw new Error(res.candidate.error || "引擎派发失败");
                 message.success(rerollFromCandidate ? "已换种子重开" : "已派发生成");
             }
         } catch (err) {
@@ -253,7 +267,7 @@ export function CanvasVideoCardPopover({
         return (
             <div
                 data-canvas-no-zoom
-                className={`${widthClass} flex items-center justify-between gap-3 rounded-2xl border p-3`}
+                className={`${widthClass} flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-3`}
                 style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
                 onMouseDown={(e) => e.stopPropagation()}
                 onPointerDown={(e) => e.stopPropagation()}
@@ -261,9 +275,18 @@ export function CanvasVideoCardPopover({
                 <div className="text-xs" style={{ color: theme.node.muted }}>
                     {loadingLinkedCard ? "读取镜头卡中…" : cardId ? "未能读取已绑定的镜头卡" : "当前画布节点尚未绑定项目视频卡"}
                 </div>
-                <Button size="small" type="primary" icon={<Plus className="size-3.5" />} disabled={loadingLinkedCard} loading={creating} onClick={() => void handleCreateAndBind()}>
+                <Button size="small" type="primary" icon={<Plus className="size-3.5" />} disabled={loadingLinkedCard || dispatching} loading={creating} onClick={() => void handleCreateAndBind()}>
                     创建并绑定视频卡
                 </Button>
+                {!cardId && onQuickDispatch && initialPrompt.trim() && (
+                    <Button size="small" icon={<Play className="size-3.5" />} disabled={creating} loading={dispatching}
+                        onClick={async () => {
+                            setDispatching(true);
+                            try { await onQuickDispatch(); } finally { setDispatching(false); }
+                        }}>
+                        绑定并生成
+                    </Button>
+                )}
                 {!loadingLinkedCard && cardsProjectId === projectId && cards.length > 0 && (
                     <select
                         className="max-w-32 text-xs"
@@ -297,7 +320,7 @@ export function CanvasVideoCardPopover({
             {isDeskLayout && <div className="text-xs font-semibold">参考槽位</div>}
             <SchemaSlotGrid
                 key={`${projectId}:${card.id}:${profileId}`}
-                upstreamImageAssets={upstreamImageAssets}
+                upstreamAssets={upstreamAssets}
                 onUpstreamImported={onUpstreamImported}
                 onSyncSlotAssetToCanvas={onSyncSlotAssetToCanvas}
                 compact

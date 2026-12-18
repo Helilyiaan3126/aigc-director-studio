@@ -77,7 +77,7 @@ export default defineConfig({
     server: {
         proxy: {
             "/studio-api": {
-                target: process.env.WORKBENCH_BRIDGE_URL || "http://127.0.0.1:" + (process.env.WORKBENCH_BRIDGE_PORT || "17373"),
+                target: process.env.WORKBENCH_BRIDGE_URL || "http://127.0.0.1:" + (process.env.WORKBENCH_BRIDGE_PORT || "18373"),
                 changeOrigin: true,
                 configure(proxy) {
                     proxy.on("proxyReq", (outgoing, incoming) => {

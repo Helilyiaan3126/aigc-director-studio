@@ -152,7 +152,7 @@
     },
     {
       "key": "ref_image_size",
-      "label": "参考图尺寸（默认 1.6 兼顾细节与速度）",
+      "label": "参考图尺寸（默认匹配输出面积）",
       "type": "select",
       "options": [
         "match",
@@ -161,7 +161,7 @@
         "1.8",
         "max"
       ],
-      "default": "1.6"
+      "default": "match"
     },
     {
       "key": "upscale_2k",

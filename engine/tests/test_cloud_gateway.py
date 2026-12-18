@@ -218,6 +218,35 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(render["refs"], [str(self.g.uploads/aid)+":512"])
         self.assertEqual(self.call("/tela/jobs/missing/output")[0],404)
 
+    def test_gateway_guards_legacy_pinned_payloads(self):
+        image = self.upload("hero.png")[1]["asset_id"]
+        video = self.upload("room_360_ref_22f.mp4")[1]["asset_id"]
+        request = dict(first_frame=image, refs=[image, video], cfg=3.5, sampler="lcm", steps=6,
+                       options=["quant=vae-video-enc=int8", "quant=vae-video-dec=int8",
+                                "lora=pika.safetensors", "shift=12/3", "knots=1,0", "pins=f0"])
+        path = self.job(**request)
+        result = self.wait_done(path)
+        self.assertIn("vae-video-enc=fp16", result["resolved_quant"])
+        self.assertIn("vae-video-dec=fp16", result["resolved_quant"])
+        sent = self.g.jobs[path.split("/")[-1]]["payload"]
+        self.assertEqual([sent[k] for k in ("steps", "cfg", "sampler", "ref_cache")],
+                         [20, 1.0, "res_multistep", "dna"])
+        for opt in ("lora=none", "shift=9/3", "pins=0"):
+            self.assertIn(opt, sent["options"])
+        self.assertFalse(any("pika" in opt or opt.startswith("knots=") for opt in sent["options"]))
+        for bad in ("pins=0,none", "pins=f-1", "pins=3.5", "lora=H3_speed_slider_1.1", "shift=9/7"):
+            self.assertEqual(self.call("/tela/jobs", dict(prompt="scene", refs=[image, video], options=[bad]))[0], 400)
+
+    def test_gateway_locks_accelerated_shift_and_keeps_image_quant(self):
+        path = self.job(options=["lora=pika.safetensors", "shift=9/7"])
+        self.wait_done(path)
+        sent = self.g.jobs[path.split("/")[-1]]["payload"]
+        self.assertIn("shift=12/3", sent["options"])
+        self.assertNotIn("shift=9/7", sent["options"])
+        self.assertEqual(self.g.resolve_options(["quant=dit=w4a8"], video=False)[0], ["quant=dit=w4a8"])
+        ref = self.upload("test.png")[1]["asset_id"]
+        self.assertEqual(self.call("/tela/jobs", dict(prompt="scene", refs=[ref + ":original"]))[0], 400)
+
     def test_cli_assets_and_decoder(self):
         aid = self.upload("source.mp4")[1]["asset_id"]
         for field in ("extend", "dub", "input_media"):
@@ -239,8 +268,8 @@ class GatewayTests(unittest.TestCase):
         weight.touch()
         with patch.dict(os.environ, TELA_VIDEO_VAE_DEC="auto"):
             opts, info = self.g.resolve_options(["quant=vae-video-dec=int8"])
-            self.assertEqual(opts, ["quant=vae-video-dec=fp16"])
-            self.assertEqual(info["resolved_quant"], ["vae-video-dec=fp16"])
+            self.assertIn("quant=vae-video-dec=fp16", opts)
+            self.assertIn("vae-video-enc=fp16", info["resolved_quant"])
 
     def test_handoff(self):
         self.comfy.queue = [[0,"existing"]]
@@ -366,18 +395,31 @@ class GatewayTests(unittest.TestCase):
                 self.g.resolve_options(["checkpoint=" + hybrid])
             (self.g.models / "diffusion_models" / hybrid).touch()
             with patch.object(executors, "update_job"):
+                orbit = out_dir / "room_360_ref_22f.mp4"
+                orbit.parent.mkdir(exist_ok=True)
+                orbit.write_bytes(b"video")
                 mixed = compiler.compile_shot(dict(
                     project_id="p1", shot_id="mixed", compute_target="cloud:primary",
                     prompt_zh="混合参考", output_dir=str(out_dir), pins="f24", keyframe_until=0.6,
-                    refs=dict(first_frame=str(ref_img), last_frame=str(ref_img), image1=str(ref_img))))
+                    guidance="apg", slg="10,11:scale=1.0", ref_vlm_drop="off", ref_cache="auto",
+                    window_frames=97, window_overlap=0, window_rope="local", window_blend="average",
+                    qkv_chunk="auto", ram_budget="32gb",
+                    refs=dict(first_frame=str(ref_img), last_frame=str(ref_img), image1=str(ref_img), video1=str(orbit))))
                 executors._execute("mixed", mixed, cfg, None)
                 body = [ev[1] for ev in self.events if ev[0] == "tela/v1/videos"][-1]
                 self.assertEqual(body["model"], hybrid)
-                for asset in (body["first_frame"], body["last_frame"], *body["refs"]):
+                for asset in (body["first_frame"], body["last_frame"], body["refs"][0]):
                     self.assertEqual(Path(asset).read_bytes(), ref_img.read_bytes())
-                self.assertEqual(len(body["refs"]), 1)
-                self.assertIn("pins=f24", body["options"])
+                self.assertEqual(len(body["refs"]), 2)
+                self.assertEqual(Path(body["refs"][1]).read_bytes(), b"video")
+                self.assertIn("pins=24", body["options"])
+                self.assertEqual((body["steps"], body["cfg"], body["sampler"]), (20, 1.0, "res_multistep"))
                 self.assertIn("keyframe-until=0.6", body["options"])
+                self.assertEqual(body["ref_cache"], "dna")
+                for opt in ("guidance=apg", "slg=10,11:scale=1.0", "ref-vlm-drop=off", "window-frames=97",
+                            "window-overlap=0", "window-rope=local", "window-blend=average",
+                            "qkv-chunk=auto", "ram-budget=32gb"):
+                    self.assertIn(opt, body["options"])
             # 3. Compile + execute Ref2VA and FL2VA through real executors -> tela_runner -> cloud_gateway_6006
             with patch.object(executors, "update_job"):
                 ref_shot = compiler.compile_shot({

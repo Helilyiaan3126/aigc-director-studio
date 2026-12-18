@@ -62,7 +62,7 @@ node scripts/studio.mjs setup
 
 `setup` 会按序自动完成：`engine` venv -> `bridge` 依赖 -> `web` 依赖 -> **`local`（本机 Tela 探测与安装）** -> **`demo`（`zhiqing-demo` 断点续传）**：
 - 若硬件判定为 `unsupported`：`local` 记为 `skipped` 并输出中文硬件说明，不占用任何模型磁盘。
-- Tela v0.5.22 根据 NVIDIA 驱动自动选择安装包，580 及以上使用 cu134，其他版本或探测失败时使用 cu128。可用 TELA_CUDA=cu134 或 cu128 指定。已有 FP16 视频 VAE 时自动使用，TELA_VIDEO_VAE_DEC=int8 可关闭此行为。首次安装不下载额外的 VAE 或超分模型。
+- Tela v0.5.22 根据 NVIDIA 驱动自动选择安装包，580 及以上使用 cu134，其他版本或探测失败时使用 cu128。可用 TELA_CUDA=cu134 或 cu128 指定。视频 VAE 编码、解码固定 FP16。Windows 16 GB 显卡用 auto，32 GB 内存关闭预加载，跑片前建议保留至少 12 GB 可用物理内存。首次安装不下载额外的 VAE 或超分模型。
 - 若硬件达标：`setup` 自动下载 `sfumato-ai/tela` **`v0.5.22`** 并做 **SHA-256 严格校验**，存入 `.studio-tools/tela/` 与 `.env.local` 的 `TELA_BIN`；自动探测已有 `~/.tela/models`、`~/ComfyUI/models` 或 `.studio-tools/tela-models` 中已下载的模型避免重复拉取；前置校验可用空间（`缺失权重总字节 + 融合产物 + 4 GiB 余量`，完整 7 个权重共 60,416,774,426 字节 ≈ 56.27 GiB，480P 融合产物另占约 11 GiB）；依次从 `hf-mirror.com` / `huggingface.co` 断点续传并校验精确字节大小。
 - 本机安装后从 INT4 FL2VA 和 Ref2VA 离线融合默认 480P 底模。已有两份 INT8 源权重时会同时生成 768P / 1080P 共用底模，另占约 19.5 GiB。手动融合可运行 `python scripts/autodl/merge_tela_hybrid.py "<模型目录>/diffusion_models"`，单档可加 `--variant int4` 或 `--variant int8`。AutoDL 装机和补丁需将该脚本与 Shell 脚本放在同一目录，生成文件保存在数据盘。
 - **常见参数组合**：
@@ -93,7 +93,7 @@ node scripts/studio.mjs set-remote --primary "https://<primary-host>:8443" [--ba
 
 ---
 
-## 4. 接驳工作台 MCP 与加载唯一技能 `skills/h3`
+## 4. 接驳工作台 MCP 与加载唯一技能 `skills/h3-prompt-writing`
 
 ### 4.1 注册 7 工具 stdio MCP
 ```bash
@@ -104,9 +104,8 @@ node scripts/install-mcp.mjs --client cursor|trae|workbuddy
 ```
 无 MCP 环境时改用等效终端 CLI：`node scripts/workbench-cli.mjs <health|projects|digest|annotation|resolve> ...`。
 
-### 4.2 加载唯一提示词技能 `skills/h3`
-- 入口：[skills/h3/SKILL.md](skills/h3/SKILL.md)
-- 按需附页：[skills/h3/references/modes-and-tags.md](skills/h3/references/modes-and-tags.md)、[skills/h3/references/director-craft.md](skills/h3/references/director-craft.md)、[skills/h3/references/workbench-and-profiles.md](skills/h3/references/workbench-and-profiles.md)
+### 4.2 加载唯一提示词技能 `skills/h3-prompt-writing`
+- [技能入口](../skills/h3-prompt-writing/SKILL.md)与[基础模式](../skills/h3-prompt-writing/references/base-en.txt)、[参考模式](../skills/h3-prompt-writing/references/ref-en.txt)两份原厂指南。按镜头需要写清动作与同步实音，不设字数上限。
 
 ### 4.3 Codex 内置生图确认
 如果用户本机已安装并登录 `codex`，`Bridge` 会自动将 `codex_builtin_image` 设在生图清单首位，静态生图与改图一律走 Codex（绝不误占云端/本地视频显卡）；如未安装且未配云端，需有本地 ComfyUI `:8189` 或显式另配云端后才会走 `h3_image_t2i` / `h3_image_edit`。
@@ -116,7 +115,7 @@ node scripts/install-mcp.mjs --client cursor|trae|workbuddy
 ## 5. 启动、验收、协同局域网模式与无损更新
 
 ```bash
-node scripts/studio.mjs start            # 启动 Engine (:8199) + Bridge (:17373) + Web (:17372)
+node scripts/studio.mjs start            # 启动 Engine (:18199) + Bridge (:18373) + Web (:18372)
 node scripts/studio.mjs start --lan      # 可选：局域网多人协同模式（写管理接口仍强制仅限主机本机访问）
 node scripts/studio.mjs health           # 验收 3 服务、Codex 生图、本机硬件/Tela 与云端状态
 node scripts/studio.mjs status           # 查看当前详细配置、硬件分级与 Missing Models
@@ -130,6 +129,6 @@ node scripts/studio.mjs stop             # 安全停止全部服务
 3. 如使用自建或现有 ComfyUI（默认 `:8188` 视频 / `:8189` 生图），引擎会在未配云端时自动放行连通的 `8188/8189`，未运行则提示改选本机 Tela 工作流或配置云端 Token（可用 `LOCAL_COMFY_VIDEO_URL=off` 关闭某端探测）。
 
 ### 无损更新
-- 确认 `http://127.0.0.1:8199/api/jobs` 无 `queued`/`running` 任务后，在网页顶栏点「一键更新并重启」，或执行：
+- 确认 `http://127.0.0.1:18199/api/jobs` 无 `queued`/`running` 任务后，在网页顶栏点「一键更新并重启」，或执行：
   `node scripts/studio.mjs update --force-stop --restart`
 - 严格保留 `.env.local`、`STUDIO_ROOT` 内作品及 `.studio-tools` / `TELA_MODELS` 本机大模型。

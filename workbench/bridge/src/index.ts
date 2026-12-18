@@ -2,7 +2,7 @@ import { ensureStudioRootInitialized, resolveStudioRoot } from "./config.ts";
 import { createBridgeServer } from "./server.ts";
 
 const studioRoot = resolveStudioRoot();
-const port = Number(process.env.WORKBENCH_BRIDGE_PORT || process.env.STUDIO_BRIDGE_PORT || 17373);
+const port = Number(process.env.WORKBENCH_BRIDGE_PORT || process.env.STUDIO_BRIDGE_PORT || 18373);
 const host = process.env.STUDIO_BRIDGE_HOST || "127.0.0.1";
 const engineUrl = process.env.H3_ENGINE_URL || undefined;
 

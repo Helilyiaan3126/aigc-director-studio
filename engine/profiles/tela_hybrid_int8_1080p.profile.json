@@ -1,6 +1,6 @@
 {
   "id": "tela_hybrid_int8_1080p",
-  "label": "混合生成 · 1080P (Tela INT8 + Pika)",
+  "label": "混合生成 · 1080P (Tela INT8)",
   "mode": "hybrid",
   "kind": "video",
   "backend": "tela",
@@ -50,7 +50,7 @@
     "preload_codecs": "auto"
   },
   "order": 30,
-  "summary": "首帧或 1–9 张参考图起拍，可叠加尾帧和中间帧定位。",
+  "summary": "支持首尾帧、360° 环视视频与 1–9 张参考图。零 pins 可用 Pika 6 步，填写 pins 自动切换无 LoRA 原生 20 步。",
   "steps": 6,
   "sampler": "lcm",
   "fps": 24,
@@ -76,6 +76,13 @@
       "key": "last_frame",
       "label": "尾帧",
       "mediaType": "image",
+      "required": false,
+      "maxCount": 1
+    },
+    {
+      "key": "video1",
+      "label": "参考视频 1 (<Video 1>)",
+      "mediaType": "video",
       "required": false,
       "maxCount": 1
     },
@@ -186,8 +193,14 @@
       "default": "match"
     },
     {
+      "key": "no_lora",
+      "label": "无 LoRA 原生 20 步（关闭用 Pika 6 步，仅限零 pins）",
+      "type": "boolean",
+      "default": false
+    },
+    {
       "key": "pins",
-      "label": "参考图定位（如 f0,none）",
+      "label": "参考图定位（纯整数，只计图槽不计视频，如 none,156）",
       "type": "text",
       "default": ""
     },
@@ -198,20 +211,6 @@
       "min": 0,
       "max": 1,
       "step": 0.01
-    },
-    {
-      "key": "steps",
-      "label": "采样步数",
-      "type": "number",
-      "default": 6,
-      "locked": true
-    },
-    {
-      "key": "sampler",
-      "label": "采样器",
-      "type": "text",
-      "default": "lcm",
-      "locked": true
     }
   ],
   "hints": {

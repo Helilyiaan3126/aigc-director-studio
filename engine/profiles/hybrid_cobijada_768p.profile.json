@@ -9,7 +9,7 @@
   "scheduler": "simple",
   "fps": 24,
   "default_duration_sec": 15,
-  "uses_speed_slider": true,
+  "uses_speed_slider": false,
   "max_refs": 9,
   "presets": {
     "16:9": [

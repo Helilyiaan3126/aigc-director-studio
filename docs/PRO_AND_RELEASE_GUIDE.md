@@ -6,7 +6,7 @@
 
 1. **单仓多模式 / 特性开关（Single Codebase + Feature Flag）**：
    - 从 `v1.1.0` 起，`main` 与所有发布分支统一默认启用 `FEATURE_LOCAL_GPU=true`（自动兼容本机 Tela v0.5.22 与可选本地 ComfyUI `:8188 / :8189`），同时 `.env.example` 与发布产物彻底保持云端 Token/UUID/网址留空，确保未经授权绝不会触发维护者的云端计费。
-   - `.env.local` 中的 `STUDIO_EDITION=pro`（**超测服**）额外解锁分支分身抽屉（Branch Launcher）、`/workflows` 可视化工作流管理与编辑、全量内部实验工作流（含仅 `pro_enabled` 的槽位）；`STUDIO_EDITION=friend`（**默认交付配置**）同样具备本机 Tela 硬件自动检测、分级灰置与可选云端双开能力，只呈现经过稳定验收的 9+3 工作流集合，对弱配置或缺少权重/Token 的工作流自动灰置并给出明确提示。
+   - `.env.local` 中的 `STUDIO_EDITION=pro`（**超测服**）额外解锁分支分身抽屉（Branch Launcher）、`/workflows` 可视化工作流管理与编辑、全量内部实验工作流（含仅 `pro_enabled` 的槽位）；`STUDIO_EDITION=friend`（**默认交付配置**）同样具备本机 Tela 硬件自动检测、分级灰置与可选云端双开能力，只呈现经过稳定验收的 6+2 工作流集合，对弱配置或缺少权重/Token 的工作流自动灰置并给出明确提示。
 2. **发版与分支统一原则**：
    - 长期演进与交付全部收敛于 `main` 与 GitHub Releases；临时研发或功能分支完成验收后及时合回 `main`，并通过 `node scripts/studio.mjs release-check` 严查 `.env.local` 未跟踪、`.env.example` 保持 `FEATURE_LOCAL_GPU=true` 且所有云端凭据字段为空、开放工作流无写死 `:8188/:8189` 路由漏网。
 
@@ -30,8 +30,8 @@
 
 ## 3. 需要开两套端口吗？
 
-- **平时自用不需要两套端口**：当你完成从旧版 `E:\AIGC-Workbench` 迁移后，直接停掉旧目录服务，在本仓库 `.env.local` 里用标准端口（`17372 / 17373 / 8199`）+ `STUDIO_EDITION=pro` + `STUDIO_ROOT=E:\AIGC-Studio` 一套跑到底即可。
-- **迁移过渡期或并行验好友版时可以用第二套端口**：例如本仓库 `.env.local` 设为 `18372 / 18373 / 18199`，就能在不关停旧工作台的前提下并行验收；以后如果你想同时开一个 `main` worktree 模拟朋友视角验收，给它配 `18372 / 18373 / 18199` + `STUDIO_EDITION=friend` 即可。
+- **平时自用不需要两套端口**：当你完成从旧版 `E:\AIGC-Workbench` 迁移后，直接停掉旧目录服务，在本仓库 `.env.local` 里用标准端口（`18372 / 18373 / 18199`）+ `STUDIO_EDITION=pro` + `STUDIO_ROOT=E:\AIGC-Studio` 一套跑到底即可。
+- 并行验收好友版时，为独立工作树设置另一组空闲端口与独立数据目录，保留主工作台现有配置。
 
 ---
 
@@ -64,7 +64,7 @@
    ```bash
    node scripts/studio.mjs set-remote --edition pro --concurrency parallel --local-video http://127.0.0.1:8188 --local-image http://127.0.0.1:8189
    ```
-4. 将 `.env.local` 端口改为标准端口（`17372 / 17373 / 8199`）并确认 `STUDIO_ROOT=E:\AIGC-Studio`，执行：
+4. 将 `.env.local` 端口改为标准端口（`18372 / 18373 / 18199`）并确认 `STUDIO_ROOT=E:\AIGC-Studio`，执行：
    ```bash
    node scripts/studio.mjs doctor
    node scripts/studio.mjs start

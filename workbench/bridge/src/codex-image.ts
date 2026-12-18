@@ -671,11 +671,10 @@ export async function dispatchCodexImage(input: {
 
     const args = [
         "exec",
+        "--dangerously-bypass-approvals-and-sandbox",
         "--json",
         "--ephemeral",
         "--skip-git-repo-check",
-        "-s",
-        "workspace-write",
         "--enable",
         "image_generation",
         "-C",

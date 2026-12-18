@@ -7,12 +7,12 @@ import { partitionCardSlots, resolveCardSlotBindings, type ResolvedCardSlot } fr
 import { useProjectAssetsStore } from "@/studio-ext/stores/use-project-assets-store";
 import type { ProfileSchema, ProfileSlotSchema, ProjectAsset } from "@/studio-ext/types";
 
-export type UpstreamImageAsset = { nodeId: string; title: string; relPath?: string; url: string };
+import type { UpstreamAsset } from "../../canvas-video-inputs";
 
 type SchemaSlotGridProps = {
-    upstreamImageAssets?: UpstreamImageAsset[];
+    upstreamAssets?: UpstreamAsset[];
     onUpstreamImported?: (nodeId: string, relPath: string) => void;
-    onSyncSlotAssetToCanvas?: (relPath: string, slotLabel: string) => void;
+    onSyncSlotAssetToCanvas?: (relPath: string, slot: string, mediaType: "image" | "video", previous?: string) => void;
     projectId: string;
     cardId?: string;
     schema?: ProfileSchema | null;
@@ -57,7 +57,7 @@ export function SchemaSlotGrid({
     isCloudMode = false,
     videoMode,
     onChange,
-    upstreamImageAssets = [],
+    upstreamAssets = [],
     onUpstreamImported,
     onSyncSlotAssetToCanvas,
     compact = false,
@@ -105,13 +105,15 @@ export function SchemaSlotGrid({
         uploadSeqRef.current.set(key, seq);
         return seq;
     }
-    function bindSlot(key: string, path: string, syncCanvas = true) {
+    function bindSlot(key: string, path: string, moveFrom?: string) {
         nextSequence(key);
         const latest = currentBindings.current;
+        const previous = latest.slots[key];
         latest.slots = { ...latest.slots, [key]: path };
+        if (moveFrom && moveFrom !== key && latest.slots[moveFrom] === path) delete latest.slots[moveFrom];
         latest.onChange(latest.slots);
         const slot = latest.resolvedSlots.find(s => s.key === key);
-        if (syncCanvas && slot?.mediaType === "image") latest.onSyncSlotAssetToCanvas?.(path, slot.label);
+        if (slot && slot.mediaType !== "audio") latest.onSyncSlotAssetToCanvas?.(path, key, slot.mediaType, previous);
     }
     const mounted = useRef(false);
     useEffect(() => {
@@ -119,24 +121,24 @@ export function SchemaSlotGrid({
         return () => { mounted.current = false; };
     }, []);
     const [importing, setImporting] = useState(false);
-    const bindUpstream = async (asset: UpstreamImageAsset, key: string) => {
+    const bindUpstream = async (asset: UpstreamAsset, key: string) => {
         if (asset.relPath) {
-            bindSlot(key, asset.relPath, false);
+            bindSlot(key, asset.relPath, asset.slot || resolvedSlots.find(s => s.boundRelPath === asset.relPath)?.key);
             return;
         }
         const sequence = nextSequence(key);
         setImporting(true);
         try {
             const response = await fetch(asset.url);
-            if (!response.ok) throw new Error("无法读取画布图片");
+            if (!response.ok) throw new Error("无法读取画布素材");
             const blob = await response.blob();
-            const ext = blob.type.split("/")[1]?.split("+")[0] || "png";
+            const ext = blob.type.split("/")[1]?.split("+")[0] || (asset.mediaType === "video" ? "mp4" : "png");
             const imported = await uploadAsset(projectId, "assets", `canvas-${asset.nodeId}.${ext}`, blob);
             onUpstreamImported?.(asset.nodeId, imported.relPath);
             const latest = currentBindings.current;
             if (mounted.current && latest.cardId === cardId && latest.projectId === projectId &&
-                latest.resolvedSlots.some(s => s.key === key && s.mediaType === "image") && latest.slots[key] === slots[key] && uploadSeqRef.current.get(key) === sequence) {
-                bindSlot(key, imported.relPath, false);
+                latest.resolvedSlots.some(s => s.key === key && s.mediaType === asset.mediaType) && latest.slots[key] === slots[key] && uploadSeqRef.current.get(key) === sequence) {
+                bindSlot(key, imported.relPath);
             }
         } catch (error) {
             message.error(error instanceof Error ? error.message : "绑定画布参考失败");
@@ -147,6 +149,8 @@ export function SchemaSlotGrid({
     const clearSlot = (slotKey: string) => {
         nextSequence(slotKey);
         const next = { ...currentBindings.current.slots };
+        const slot = resolvedSlots.find(s => s.key === slotKey);
+        if (slot && slot.mediaType !== "audio") onSyncSlotAssetToCanvas?.("", slotKey, slot.mediaType, next[slotKey]);
         delete next[slotKey];
         currentBindings.current.slots = next;
         onChange(next);
@@ -179,7 +183,7 @@ export function SchemaSlotGrid({
             const latest = currentBindings.current;
             latest.slots = { ...latest.slots, [targetKey]: asset.relPath };
             latest.onChange(latest.slots);
-            if (uploadTargetSlot.mediaType === "image") latest.onSyncSlotAssetToCanvas?.(asset.relPath, uploadTargetSlot.label);
+            if (uploadTargetSlot.mediaType !== "audio") latest.onSyncSlotAssetToCanvas?.(asset.relPath, targetKey, uploadTargetSlot.mediaType, originalPath);
             message.success(`已上传并绑定：${asset.name}`);
         } catch (err) {
             if (stillCurrent()) message.error(err instanceof Error ? err.message : "上传失败");
@@ -260,15 +264,15 @@ export function SchemaSlotGrid({
 
     return (
         <div className="@container space-y-3">
-            {upstreamImageAssets.length > 0 && <div className="space-y-1 text-xs">
-                <strong>画布已连入参考（{upstreamImageAssets.length}）</strong>
-                {upstreamImageAssets.map(asset => (
+            {upstreamAssets.length > 0 && <div className="space-y-1 text-xs">
+                <strong>画布已连入参考（{upstreamAssets.length}）</strong>
+                {upstreamAssets.map(asset => (
                     <div key={asset.nodeId} className="flex items-center gap-2">
-                        <img className="size-6 rounded object-cover" src={asset.url} alt="" />
+                        {asset.mediaType === "video" ? <Film className="size-5" /> : <img className="size-6 rounded object-cover" src={asset.url} alt="" />}
                         <span className="min-w-0 flex-1 truncate">{asset.title}</span>
-                        <Select size="small" placeholder="绑定到…" value={null} disabled={importing}
+                        <Select size="small" placeholder="绑定到…" value={asset.slot ?? resolvedSlots.find(s => s.boundRelPath && s.boundRelPath === asset.relPath)?.key} disabled={importing}
                             aria-label={`将${asset.title}绑定到槽位`} onChange={(key: string) => void bindUpstream(asset, key)}
-                            options={resolvedSlots.filter(s => s.mediaType === "image").map(s => ({ value: s.key, label: s.label }))} />
+                            options={resolvedSlots.filter(s => s.mediaType === asset.mediaType).map(s => ({ value: s.key, label: s.label }))} />
                     </div>
                 ))}
             </div>}
@@ -279,8 +283,8 @@ export function SchemaSlotGrid({
                 <div className={gridClassFor(guideSlots.length)}>{guideSlots.map(renderSlotCard)}</div>
             </section>}
             {refSlots.length > 0 && <section className="space-y-1.5 border-t pt-2">
-                {(guideSlots.length > 0 || refSlots.every(slot => slot.key.startsWith("ref_") && slot.mediaType === "image")) && <div className="flex items-center gap-1 text-xs font-medium">参考图（Picture 1..N）
-                    <Tooltip title="参考图按顺序编号，用于固定角色外观与设定。"><button type="button" aria-label="参考图规则"><HelpCircle className="size-3" /></button></Tooltip>
+                {(guideSlots.length > 0 || refSlots.every(slot => slot.key.startsWith("ref_") && slot.mediaType === "image")) && <div className="flex items-center gap-1 text-xs font-medium">{refSlots.some(s => s.mediaType === "video") ? "参考视频与图片（独立编号）" : "参考图（Picture 1..N）"}
+                    <Tooltip title="视频不占 Picture 编号和 pins 位。360° 环视用 22 或 39 帧，避免截尾。"><button type="button" aria-label="参考图规则"><HelpCircle className="size-3" /></button></Tooltip>
                 </div>}
                 <div className={gridClassFor(refSlots.length)}>{refSlots.map(renderSlotCard)}</div>
             </section>}

@@ -177,6 +177,12 @@ class ProfileSchemaTests(unittest.TestCase):
                     self.assertEqual(p.get("tolerations", []), ["high-vram"] if high else [])
         for path in self._orig_profiles_dir.glob("*.profile.json"):
             manifest = json.loads(path.read_text(encoding="utf8"))
+            self.assertNotIn("cloud:quality", manifest.get("target_chain", []))
+            self.assertFalse(manifest.get("uses_speed_slider"))
+            for param in manifest.get("params", []):
+                if param["key"] == "ref_image_size":
+                    self.assertEqual(param["default"], "match")
+                    self.assertNotIn("original", param.get("options", []))
             self.assertIs(manifest["enabled"], manifest["id"] in active)
             self.assertIs(manifest["pro_enabled"], manifest["id"] in active)
         with mock.patch.dict("os.environ", STUDIO_EDITION="pro", LOCAL_TELA_ENABLED="true"):
@@ -255,7 +261,7 @@ class ProfileSchemaTests(unittest.TestCase):
         cloud_u32_ids = {"cloud_u32_480p", "cloud_u32_768p", "cloud_u32_1080p"}
         expected_u32_ref_defaults = {
             "cloud_u32_480p": "match",
-            "cloud_u32_768p": "1.6",
+            "cloud_u32_768p": "match",
             "cloud_u32_1080p": "match",
         }
         for pid, p in by_id.items():
@@ -311,7 +317,7 @@ class ProfileSchemaTests(unittest.TestCase):
         cobi = by_id["local_cobijada_768p"]
         self.assertEqual(cobi["kind"], "video")
         self.assertEqual(len(cobi["slots"]), 9)
-        self.assertIn("慢动作", cobi["hints"]["forbiddenPhrases"])
+        self.assertNotIn("慢动作", cobi["hints"]["forbiddenPhrases"])
 
         fl2va = by_id["fl2va_8step"]
         self.assertEqual(fl2va["max_refs"], 2)
@@ -339,7 +345,7 @@ class ProfileSchemaTests(unittest.TestCase):
         self.assertEqual(cobi480["presets"], {"16:9": "864x480", "9:16": "480x864", "1:1": "640x640"})
         self.assertFalse(cobi480["default_upscale_2k"])
         self.assertIn("upscale_2k", {pm["key"] for pm in cobi480["params"]})
-        self.assertIn("慢动作", cobi480["hints"]["forbiddenPhrases"])
+        self.assertNotIn("慢动作", cobi480["hints"]["forbiddenPhrases"])
 
     def test_cobijada_480p_and_h3_image_int8_alignment(self) -> None:
         first = str(self._make_dummy_png("ref480.png"))
@@ -363,8 +369,7 @@ class ProfileSchemaTests(unittest.TestCase):
         self.assertEqual(shot_480["graph"]["relay_12"]["inputs"]["width"], 1440)
         self.assertEqual(shot_480["graph"]["relay_12"]["inputs"]["height"], 2560)
 
-        with self.assertRaisesRegex(compiler.CompileError, "慢动作"):
-            self._compile_profile("cobijada_480p", refs={"image1": first}, prompt_zh="慢动作走过巷口")
+        self.assertNotIn("speed_slider", json.dumps(shot_480["graph"]))
 
         for pid, refs in (("h3_image_t2i", {}), ("h3_image_edit", {"image1": first})):
             with self.subTest(profile=pid):
@@ -575,7 +580,13 @@ class ProfileSchemaTests(unittest.TestCase):
                 "output_dir": str(self.tmp_out),
             })
 
-        # 4. Forbidden slow-motion error when uses_speed_slider is true
+        # 4. Reject retired LoRA even if a custom graph reintroduces it.
+        profile = compiler.load_profiles(include_disabled=True)["local_cobijada_768p"]
+        template = compiler.PROFILES_DIR / profile["template"]
+        self.assertNotEqual(template.parent, self._orig_profiles_dir)
+        graph = json.loads(template.read_text(encoding="utf-8"))
+        graph["17"]["inputs"]["lora_name"] = "H3_speed_slider_1.1.safetensors"
+        template.write_text(json.dumps(graph), encoding="utf-8")
         with self.assertRaises(compiler.CompileError) as ctx:
             compiler.compile_shot({
                 "project_id": "proj1",
@@ -585,7 +596,7 @@ class ProfileSchemaTests(unittest.TestCase):
                 "prompt_zh": "人物用慢动作挥手告别。",
                 "output_dir": str(self.tmp_out),
             })
-        self.assertTrue(any("慢动作" in e for e in ctx.exception.errors))
+        self.assertTrue(any("speed_slider" in e for e in ctx.exception.errors))
 
     def test_image_profiles_compile(self) -> None:
         self._copy_builtin_profiles_to_tmp()
@@ -898,7 +909,7 @@ class ProfileSchemaTests(unittest.TestCase):
         self.assertEqual(default_shot["profile"], "cloud_u32_768p")
         self.assertEqual((default_shot["width"], default_shot["height"]), (1344, 768))
         self.assertEqual(default_shot["graph"]["20"]["class_type"], "ki_MiniMaxH3ReferenceToVideo")
-        self.assertEqual(default_shot["graph"]["20"]["inputs"]["ref_image_size"], "1.6")
+        self.assertEqual(default_shot["graph"]["20"]["inputs"]["ref_image_size"], "match")
         self.assertEqual(default_shot["graph"]["20"]["inputs"]["reference_fps"], 24)
         self.assertEqual(
             default_shot["graph"]["10"]["inputs"]["unet_name"],
@@ -989,6 +1000,27 @@ class ProfileSchemaTests(unittest.TestCase):
         self.assertEqual(bad_res["missing_models"][0]["value"], "missing_lora.safetensors")
         self.assertEqual(bad_res["invalid_enums"][0]["value"], "original")
         self.assertEqual(bad_res["missing_required_inputs"][0]["field"], "reference_fps")
+
+    def test_u32_ordered_guides(self):
+        path = str(self._make_dummy_png("guide.png"))
+        guides = [dict(image=path, frame_idx=48), dict(image=path, frame_idx=-7)]
+        for refs, head in (({}, "20"), (dict(first_frame=path, last_frame=path, image1=path), "20c")):
+            shot = self._compile_profile("cloud_u32_768p", refs=refs, guides=guides)
+            graph = shot["graph"]
+            for nid, prior, load, frame in (("20d", head, "51", 48), ("20e", "20d", "52", -7)):
+                self.assertEqual(graph[nid]["class_type"], "MiniMaxH3AddGuide")
+                inputs = graph[nid]["inputs"]
+                self.assertEqual(inputs["positive"], [prior, 0])
+                self.assertEqual(inputs["image"], [load, 0])
+                self.assertEqual(inputs["frame_idx"], frame)
+                self.assertEqual(graph[load]["class_type"], "LoadImage")
+                staged = next(f for f in shot["input_files"] if f["node_id"] == load)
+                self.assertEqual(graph[load]["inputs"]["image"], staged["stage_name"])
+            self.assertEqual(graph["26"]["inputs"]["positive"], ["20e", 0])
+            self.assertEqual(graph["22"]["inputs"]["conditioning"], ["20e", 0])
+        for invalid in ("bad", [{}], [dict(image=path, frame_idx=1.5)]):
+            with self.assertRaisesRegex(compiler.CompileError, "guides"):
+                self._compile_profile("cloud_u32_768p", refs=[path], guides=invalid)
 
     def test_u32_optional_keyframe_guides_with_addguide(self) -> None:
         ff = str(self._make_dummy_png("u32_ff.png"))

@@ -37,7 +37,57 @@ HOP = set("connection keep-alive proxy-authenticate proxy-authorization te trail
 
 
 def video_quant(quant, models=None, preference=None):
-    return ["vae-video-dec=fp16" if q.partition("=")[0].strip().lower().replace("_", "-") == "vae-video-dec" else q for q in quant]
+    locked = {"vae-video-enc": "fp16", "vae-video-dec": "fp16",
+              "attn-dense": "fp8", "attn-sparse": "fp8"}
+    result = []
+    for item in quant:
+        key = item.partition("=")[0].strip().lower().replace("_", "-")
+        if key in locked:
+            result.append(f"{key}={locked[key]}")
+        elif key not in ("vae-video", "attn"):
+            result.append(item)
+    for key, value in locked.items():
+        if f"{key}={value}" not in result:
+            result.append(f"{key}={value}")
+    return result
+
+
+NATIVE_SAMPLING = dict(steps=20, sampler="res_multistep", shift="9/3", ref_cache="dna", knots=None)
+
+
+def video_shift(shift, loras):
+    if any(re.search(r"pika|pdd", v, re.I) for v in loras):
+        return "12/3"
+    if shift is None:
+        return None
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?/3(?:\.0+)?", str(shift)):
+        raise ValueError("Tela shift 必须采用 视频偏移/3 格式，音频偏移固定为 3")
+    return shift
+
+
+def normalize_pins(raw):
+    if raw is None or raw == [] or (isinstance(raw, str) and not raw.strip()):
+        return "", False
+    items = raw if isinstance(raw, list) else str(raw).split(",")
+    normalized = []
+    corrected = False
+    for index, value in enumerate(items, 1):
+        token = str(value).strip().lower()
+        if value is None or not re.fullmatch(r"none|f?[0-9]+", token):
+            raise ValueError(f"pins 第 {index} 项无效，只允许 none 或非负整数帧号")
+        corrected |= token.startswith("f")
+        normalized.append(token.removeprefix("f"))
+    return ",".join(normalized), corrected
+
+
+def validate_tela_models(checkpoint, loras):
+    name = str(checkpoint).lower()
+    if "hybrid" in name and not name.endswith("-local.safetensors"):
+        raise ValueError("Tela Hybrid 仅支持融合后的 *-local.safetensors 权重")
+    if any("speed_slider" in value.lower() for value in loras):
+        raise ValueError("Tela 禁用 H3_speed_slider 加速 LoRA")
+    if sum(bool(re.search(r"pika|turbo|pdd|[0-9]+[_-]?step", v, re.I)) for v in loras) > 1:
+        raise ValueError("Tela 最多挂载一个加速 LoRA")
 
 
 def resolve_upscaler_arg(upscaler, models):
@@ -254,6 +304,10 @@ class Gateway:
             raise ValueError("expected a single input video")
         payload = {k: v for k, v in request.items() if k in FIELDS and v is not None}
         media = payload.pop("media_type", "video")
+        if media not in ("image", "video"):
+            raise ValueError("invalid media type")
+        if media == "video" and not payload.get("upscaler"):
+            payload["cfg"] = 1.0
         assets = set()
 
         def resolve(raw):
@@ -278,20 +332,47 @@ class Gateway:
                 raise ValueError("invalid refs")
             for raw in payload.get("refs", []):
                 asset, sep, size = raw.partition(":")
-                if sep and not re.fullmatch(r"[a-zA-Z0-9_.x-]+", size):
+                if sep and (size.lower() == "original" or not re.fullmatch(r"[a-zA-Z0-9_.x-]+", size)):
                     raise ValueError("invalid reference size")
                 refs.append(resolve(asset) + sep + size)
             payload["refs"] = refs
             opts = payload.get("options", [])
             if not isinstance(opts, list) or any(not isinstance(x, str) or "=" not in x for x in opts):
                 raise ValueError("expected key=value options")
-            allowed = set("checkpoint quant lora preload-codecs shift knots spark spark-topk spark-warmup step-cache step-cache-thresh ref-tokens pins keyframe-until".split())
+            allowed = set(("checkpoint quant lora preload-codecs shift knots guidance slg spark spark-topk "
+                           "spark-warmup step-cache step-cache-thresh ref-tokens ref-vlm-drop pins keyframe-until "
+                           "window-frames window-overlap window-blend window-rope qkv-chunk ram-budget").split())
             for option in opts:
                 key, _, value = option.partition("=")
                 if key.replace("_", "-") not in allowed:
                     raise ValueError("unknown render option")
                 if key in ("checkpoint", "lora") and ("/" in value or "\\" in value or ".." in value):
                     raise ValueError("expected a model filename")
+            if media == "video" and not payload.get("upscaler"):
+                # Older clients can still submit Pika defaults alongside pins.
+                pins = [normalize_pins(opt[5:])[0] for opt in opts if opt.startswith("pins=")]
+                if len(pins) > 1:
+                    raise ValueError("pins 只能指定一次")
+                opts = [opt for opt in opts if not opt.startswith("pins=")]
+                if pins and pins[0]:
+                    images = sum(Path(ref).suffix.lower() not in (".mp4", ".mov", ".mkv", ".webm") for ref in refs)
+                    if len(pins[0].split(",")) != images:
+                        raise ValueError("pins 只按参考图数量填位，不计首尾帧和视频")
+                    opts = [v for v in opts if not v.startswith(("lora=", "shift=", "knots="))]
+                    opts.extend(("lora=none", "shift=" + NATIVE_SAMPLING["shift"], "pins=" + pins[0]))
+                    payload.update({k: NATIVE_SAMPLING[k] for k in ("steps", "sampler", "ref_cache")})
+                loras = [v[5:] for v in opts if v.startswith("lora=")]
+                models = [v[11:] for v in opts if v.startswith("checkpoint=")]
+                shifts = [v[6:] for v in opts if v.startswith("shift=")]
+                if len(models) > 1 or len(shifts) > 1:
+                    raise ValueError("checkpoint 和 shift 各只能指定一次")
+                validate_tela_models(models[0] if models else "", loras)
+                shift = video_shift(shifts[0] if shifts else None, loras)
+                if shifts:
+                    opts[opts.index("shift=" + shifts[0])] = "shift=" + shift
+                elif shift:
+                    opts.append("shift=" + shift)
+                payload["options"] = opts
             jid = uuid.uuid4().hex
             path = self.outputs / jid / ("out.png" if media == "image" else "out.mp4")
             payload["out"] = str(path)
@@ -325,7 +406,7 @@ class Gateway:
         return ((self.models / "diffusion_models" / name).is_file()
                 or any(path.is_file() for path in self.models.rglob(name)))
 
-    def resolve_options(self, options):
+    def resolve_options(self, options, *, video=True):
         checkpoint = next((opt.removeprefix("checkpoint=") for opt in reversed(options)
                            if opt.startswith("checkpoint=")), None)
         if checkpoint and "hybrid" in checkpoint and checkpoint.endswith("-local.safetensors") and not self.has_checkpoint(checkpoint):
@@ -337,9 +418,10 @@ class Gateway:
             substitutions = {"checkpoint=" + checkpoint: "checkpoint=" + fallback,
                              "quant=dit=w4a8": "quant=dit=int8"}
             options = [substitutions.get(opt, opt) for opt in options]
-        quant = video_quant([v[6:] for v in options if v.startswith("quant=")], self.models)
-        quant_iter = iter(quant)
-        options = ["quant=" + next(quant_iter) if v.startswith("quant=") else v for v in options]
+        original = [v[6:] for v in options if v.startswith("quant=")]
+        quant = video_quant(original, self.models) if video else original
+        if original != quant:
+            options = [v for v in options if not v.startswith("quant=")] + ["quant=" + q for q in quant]
         return options, dict(resolved_checkpoint=fallback if adapted else checkpoint,
                              resolved_quant=quant, variant_adapted=adapted)
 
@@ -380,7 +462,7 @@ class Gateway:
                 key, value = opt.split("=", 1)
                 args.extend(("--" + key, value))
             for key in ("width", "height", "seed", "frames", "sampler", "cfg", "steps", "audio", "crf", "pix_fmt", "vram_budget",
-                        "first_frame", "last_frame"):
+                        "first_frame", "last_frame", "ref_cache"):
                 if payload.get(key) is not None:
                     args.extend(("--" + key.replace("_", "-"), str(payload[key])))
             for ref in payload["refs"]:
@@ -426,12 +508,13 @@ class Gateway:
                             raise RuntimeError("ComfyUI queue did not drain")
                     optional(self.cfg.comfy_url, "/free", {"unload_models": True, "free_memory": True})
                     payload = j["payload"]
-                    options, provenance = self.resolve_options(payload.get("options", []))
+                    path = Path(payload["out"])
+                    options, provenance = self.resolve_options(payload.get("options", []),
+                                                               video=path.suffix == ".mp4" and not payload.get("upscaler"))
                     with self.state:
                         payload["options"] = options
                         j.update(provenance)
                     self.active_backend = "tela"
-                    path = Path(payload["out"])
                     path.parent.mkdir()
                     with self.state:
                         j["status"] = "rendering"

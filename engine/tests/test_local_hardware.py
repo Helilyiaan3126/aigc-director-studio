@@ -265,9 +265,16 @@ class AvailabilityTests(unittest.TestCase):
         with patch.object(hw, "get_local_hardware", side_effect=AssertionError):
             self.assertEqual(route({"target": "cloud:auto"}, self.low, cfg), ["cloud:auto"])
         cfg.update(AUTODL_TOKEN="test", AUTODL_EXTRA_INSTANCES_JSON=[dict(slot="quality", uuid="q", manualOnly=True)])
-        self.assertEqual(route({}, self.high, cfg), ["cloud:quality", "cloud:auto"])
+        # Even a stale default chain or missing manualOnly flag must not wake quality.
+        cfg["AUTODL_EXTRA_INSTANCES_JSON"][0]["manualOnly"] = False
+        self.assertNotIn("quality", compute_targets.cloud_slots(cfg, include_manual=False))
+        self.assertEqual(route({}, self.high, cfg), ["cloud:auto"])
+        self.assertEqual(route({"target": "cloud:quality"}, self.high, cfg), ["cloud:quality"])
+        quality = dict(self.high, target_chain=["cloud:quality", "cloud:auto"])
+        self.assertEqual(route({}, quality, cfg), ["cloud:auto"])
         self.hardware.return_value = report()
-        self.assertEqual(route({}, self.high, cfg), ["local:tela", "cloud:quality", "cloud:auto"])
+        self.assertEqual(route({}, self.high, cfg), ["local:tela", "cloud:auto"])
+        self.assertEqual(route({}, quality, cfg), ["local:tela", "cloud:auto"])
 
     def test_api_health_targets_and_profile_availability(self) -> None:
         _, api = self._start_test_server()

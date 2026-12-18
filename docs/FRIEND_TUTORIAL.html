@@ -473,7 +473,7 @@
       <a href="#overview">概况</a>
       <a href="#setup">1. 让 AI 帮装</a>
       <a href="#ui">2. 认全界面</a>
-      <a href="#workflow">3. 硬件分级与9+3档位</a>
+      <a href="#workflow">3. 硬件分级与6+2档位</a>
       <a href="#prompts">4. 直接抄话术</a>
       <a href="#upgrade">5. 升级与换网址</a>
     </nav>
@@ -530,7 +530,7 @@
 克隆到本地后，严格按仓库里的 docs/AGENT_DEPLOY_GUIDE.md 执行：
 1. 先跑 node scripts/studio.mjs doctor 做环境与显卡体检；若缺失 Git、Node.js (>=22.18) 或 Python (>=3.10)，按指南先帮我补齐（没有 Codex CLI 属正常可选项，不报错）；
 2. 查看 doctor 输出的本机硬件分级与 ~72 GiB 空间检查后运行 node scripts/studio.mjs setup（如某盘空间紧张需换盘请加 --models-dir "&lt;目录&gt;"，先体验界面也可加 --skip-local-models 稍后再用 setup-local 补齐；硬件不足时 setup 会自动跳过大模型下载，绝不强行硬装）；
-3. 加载最新版 skills/h3 技能（含 SKILL.md 与 references/ 3 张附页）并接好工作台 MCP；不要写入他人 Token，直接运行 start 启动并跑 health 验收，告诉我电脑分级结论和本地打开网址。</pre>
+3. 加载最新版 skills/h3-prompt-writing 技能（含 SKILL.md 与 references/ 两份原厂指南）并接好工作台 MCP；不要写入他人 Token，直接运行 start 启动并跑 health 验收，告诉我电脑分级结论和本地打开网址。</pre>
     </div>
 
     <details>
@@ -568,7 +568,7 @@ AutoDL Token：【这里替换成你自己的开发者 Token】
       <span class="chapter-num">INTERFACE TOUR</span>
     </div>
 
-    <p>启动成功后，AI 助手会给你两个本地网址。平时最顺手的用法是在 AI 助手右侧自带的小浏览器里打开 <strong>嵌入窄窗模式（<code>http://127.0.0.1:17372/embed</code>）</strong>，左边跟 AI 对话改分镜、右边实时看画布和成片；如果想在系统浏览器里大屏看全貌，就打开 <strong>总控台首页（<code>http://127.0.0.1:17372</code>）</strong>。</p>
+    <p>启动成功后，AI 助手会给你两个本地网址。平时最顺手的用法是在 AI 助手右侧自带的小浏览器里打开 <strong>嵌入窄窗模式（<code>http://127.0.0.1:18372/embed</code>）</strong>，左边跟 AI 对话改分镜、右边实时看画布和成片；如果想在系统浏览器里大屏看全貌，就打开 <strong>总控台首页（<code>http://127.0.0.1:18372</code>）</strong>。</p>
 
     <div class="mock-frame" aria-label="工作台顶栏与首页状态大卡示意图">
       <div class="mock-nav">
@@ -676,7 +676,7 @@ AutoDL Token：【这里替换成你自己的开发者 Token】
             <td><strong>16G 甜点全能档</strong><br><code>tier_16gb_sweetspot</code></td>
             <td>16 GB 显存 + 32+ GB 内存<br>（如 4070 Ti SUPER / 4080S）</td>
             <td><strong>480P / 768P / 1080P</strong></td>
-            <td>轻度 Offload（Win <code>12gb</code>）；480P/768P 流畅直跑，1080P 建议控制 5 秒以内短镜</td>
+            <td>轻度 Offload（Win <code>auto</code>）；480P/768P 流畅直跑，1080P 建议控制 5 秒以内短镜</td>
           </tr>
           <tr>
             <td><strong>24G+ 满血常驻档</strong><br><code>tier_24gb_full</code></td>
@@ -688,7 +688,7 @@ AutoDL Token：【这里替换成你自己的开发者 Token】
       </table>
     </div>
 
-    <h3>9+3 主力工作流怎么选（本机 Tela 优先 · 接上 Token 即解锁云端协同）</h3>
+    <h3>6+2 主力工作流怎么选（本机 Tela 优先 · 接上 Token 即解锁云端协同）</h3>
     <p>系统内置 <strong>3 组 × 3 档共 9 套视频工作流</strong> + <strong>3 套辅助件</strong>。无云端 Token 时可跑本地 <strong>Tela W4A8 两组 6 档</strong>（超出硬件上限的分辨率会自动灰置，点击「转视频」会自动挑选或回落到你能跑的那一档）；写好自己的云端 Token 后则全部亮起，并保持本机优先、云端兜底：</p>
 
     <div class="table-wrap">
@@ -705,14 +705,14 @@ AutoDL Token：【这里替换成你自己的开发者 Token】
           <tr>
             <td><strong>Hybrid 480P</strong><br><code>tela_hybrid_w4a8_480p</code></td>
             <td>本机或云端 Tela，默认抽卡档</td>
-            <td>首帧或 1–9 张参考图，尾帧可选。Pika 6 步</td>
-            <td>先验证动作。首尾帧与参考图可以同时使用，中间帧可用 pins 定位。</td>
+            <td>首尾帧、环视视频和角色图可同用。零 pins 可用 Pika 6 步</td>
+            <td>先验证动作。首尾帧与参考图可以同时使用，pins 只计参考图，如 none,156。填写后自动切换无 LoRA 原生 20 步。</td>
           </tr>
           <tr>
             <td><strong>Hybrid 768P / 1080P</strong><br><code>tela_hybrid_int8_*</code></td>
             <td>本机需另备 INT8 Hybrid 权重，也可走云端</td>
-            <td>输入与 480P 相同。Pika 6 步，FP16 视频解码</td>
-            <td>确认构图后提高分辨率。1080P 优先使用云端质量档。</td>
+            <td>输入与 480P 相同，可选原生 20 步。视频编解码固定 FP16</td>
+            <td>确认构图后提高分辨率。96G 质量档仅手动选择。</td>
           </tr>
           <tr>
             <td><strong>Tela 后期</strong></td>
@@ -733,7 +733,7 @@ AutoDL Token：【这里替换成你自己的开发者 Token】
     <div class="callout good">
       <strong>4 条踩坑换来的避雷清单：</strong><br>
       1. <strong>千万别写「静止不动 / 画面冻结 / 定格」：</strong>哪怕固定机位，画面里也要有呼吸、发丝微动或光影轻晃，写死不动容易把人物憋僵甚至崩坏。<br>
-      2. <strong>加速视频别主动写「慢动作 / 升格」：</strong>Hybrid 使用 6 步加速采样，强写慢动作容易拉坏节奏或发糊，保持自然语速与正常动作速度最稳。<br>
+      2. <strong>加速视频别主动写「慢动作 / 升格」：</strong>选择 Pika 时使用 6 步加速采样，强写慢动作容易拉坏节奏或发糊，保持自然语速与正常动作速度最稳。<br>
       3. <strong>480P 不看脸、768P 再挑五官：</strong>480P 就像铅笔草图，只负责快速验证动作对不对，人物脸模糊属于正常现象；想锁死开场画面又能保住主角长相，直接在 Hybrid 768P 卡片里填「首帧锁定图 + 角色参考图」。<br>
       4. <strong>对某一版成片局部不满意，去画布圈出来打批注：</strong>不要推倒重写整段提示词，在画布上右键框选不满意的那一小块打一句批注，让 AI 助手精准微调再重开。
     </div>
@@ -761,7 +761,7 @@ AutoDL Token：【这里替换成你自己的开发者 Token】
         <span>情景 2：图已经挑好了，让助手建首尾帧视频卡</span>
         <button type="button" class="copy-btn" data-copy-target="prompt-scene-2">一键复制</button>
       </div>
-      <pre id="prompt-scene-2" class="copy-body">刚才挑好的图片已经在「生图」或「资产」里了，请你读取当前项目摘要并按 skills/h3/SKILL.md 规范：
+      <pre id="prompt-scene-2" class="copy-body">刚才挑好的图片已经在「生图」或「资产」里了，请你读取当前项目摘要并按 skills/h3-prompt-writing/SKILL.md 规范：
 帮我用当前电脑能跑的首尾帧工作流（默认 tela_hybrid_w4a8_480p，需要更清晰的样片时用 tela_hybrid_int8_768p）建一张 5–8 秒视频卡（镜头号 SHOT-01），绑定我刚定下的首帧图【如果想加尾帧再补充：并绑定某某图作为尾帧】，写清镜头运动、人物动作、神态和环境声音，保存好后让我检查点击生成。</pre>
     </div>
 
@@ -770,7 +770,7 @@ AutoDL Token：【这里替换成你自己的开发者 Token】
         <span>情景 3：看完样片在画布框选打完批注，让助手局部修改</span>
         <button type="button" class="copy-btn" data-copy-target="prompt-scene-3">一键复制</button>
       </div>
-      <pre id="prompt-scene-3" class="copy-body">我在工作台画布上刚新增了修改批注，请你查看我框选的位置和修改意见，对照 skills/h3/SKILL.md 帮我改好对应的视频卡提示词或重画那张参考图，改完把批注标记成待验收通知我来看。</pre>
+      <pre id="prompt-scene-3" class="copy-body">我在工作台画布上刚新增了修改批注，请你查看我框选的位置和修改意见，对照 skills/h3-prompt-writing/SKILL.md 帮我改好对应的视频卡提示词或重画那张参考图，改完把批注标记成待验收通知我来看。</pre>
     </div>
   </section>
   <section id="upgrade" class="chapter">

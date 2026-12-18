@@ -119,7 +119,7 @@ def load_engine_config() -> dict[str, Any]:
     key = "AUTODL_EXTRA_INSTANCES_JSON"
     cfg[key] = env.get(key, cfg.get(key, "[]"))
     cfg.setdefault("host", "127.0.0.1")
-    cfg["port"] = int(env.get("H3_ENGINE_PORT") or cfg.get("port", 8199))
+    cfg["port"] = int(env.get("H3_ENGINE_PORT") or cfg.get("port", 18199))
     return cfg
 
 

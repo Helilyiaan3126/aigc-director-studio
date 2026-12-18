@@ -30,7 +30,7 @@ const p=(...a)=>path.join(repo,...a);
 const runtime=p('.studio-runtime.json');
 const updateStatusPath=p('.studio-logs','update-status.json');
 const venv=p('engine','.venv',win?'Scripts':'bin',win?'python.exe':'python');
-const ports=[env.H3_ENGINE_PORT||8199,env.WORKBENCH_BRIDGE_PORT||17373,env.WORKBENCH_WEB_PORT||17372].map(Number);
+const ports=[env.H3_ENGINE_PORT||18199,env.WORKBENCH_BRIDGE_PORT||18373,env.WORKBENCH_WEB_PORT||18372].map(Number);
 const urls=ports.map(n=>'http://127.0.0.1:'+n);
 const lanHost=env.STUDIO_LAN_HOST?.trim() || (v.lan?'0.0.0.0':'');
 if(lanHost && lanHost!=='0.0.0.0') urls[2]='http://'+lanHost+':'+ports[2];
@@ -561,6 +561,10 @@ function releaseCheck() {
       }
       const targets=[data.default_target,...(Array.isArray(data.target_chain)?data.target_chain:[])];
       const localTarget=targets.find(target=>String(target).startsWith('local:') && target!=='local:tela');
+      if(targets.includes('cloud:quality')) {
+        hasIssue=true;
+        console.log('[拦截] 好友工作流 '+id+' 的默认目标或兜底链包含手动槽 cloud:quality');
+      }
       if(localTarget) {
         hasIssue=true;
         console.log('[拦截] 好友工作流 '+id+' 的默认目标或兜底链包含 '+localTarget);

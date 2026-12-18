@@ -1,4 +1,4 @@
-"""Unified HTTP API & minimal pre-shoot review workbench for H3 Engine (port 8199)."""
+"""Unified HTTP API & minimal pre-shoot review workbench for H3 Engine (port 18199)."""
 from __future__ import annotations
 
 import json
@@ -472,7 +472,7 @@ class H3Handler(BaseHTTPRequestHandler):
 def run_server(host: str | None = None, port: int | None = None) -> None:
     cfg = load_engine_config()
     bind_host = host or cfg.get("host", "127.0.0.1")
-    bind_port = int(port or cfg.get("port", 8199))
+    bind_port = int(port or cfg.get("port", 18199))
     ensure_worker()
     srv = ThreadingHTTPServer((bind_host, bind_port), H3Handler)
     print(f"[h3-engine] listening on http://{bind_host}:{bind_port}", flush=True)

@@ -184,7 +184,8 @@ class TelaTests(unittest.TestCase):
                     compiler.compile_shot(dict(self.spec, profile=profile, refs=refs))
         flat = compiler.compile_shot(dict(self.spec, profile=profile, image1=path, pins=["f24"]))
         self.assertEqual(flat["tela_spec"]["refs"], [path])
-        self.assertEqual(flat["tela_spec"]["pins"], "f24")
+        self.assertEqual(flat["tela_spec"]["pins"], "24")
+        self.assertTrue(any("R16" in w for w in flat["warnings"]))
         spec = compiler.compile_shot(dict(self.spec, profile=profile, pins="f24", keyframe_until=0,
                                           refs=dict(first_frame=path, last_frame=path, image1=path)))["tela_spec"]
         with patch.object(tela_runner.subprocess, "run") as run:
@@ -192,9 +193,65 @@ class TelaTests(unittest.TestCase):
             run.return_value.stderr = b""
             tela_runner.run_cli(spec, engine_settings.load_engine_config(), self.root / "clip.mp4")
             args = run.call_args.args[0]
-            for flag, value in [("--pins", "f24"), ("--keyframe-until", "0.0"), ("--first-frame", path),
+            for flag, value in [("--pins", "24"), ("--keyframe-until", "0.0"), ("--first-frame", path),
                                 ("--last-frame", path), ("--ref", path)]:
                 self.assertEqual(args[args.index(flag) + 1], value)
+
+    def test_hybrid_native_and_pinned_video(self):
+        image = self.root / "hero.png"
+        video = self.root / "room_360_ref_22f.mp4"
+        image.touch()
+        video.touch()
+        refs = dict(video1=str(video), first_frame=str(image), last_frame=str(image),
+                    image1=str(image), image2=str(image))
+        for profile in ("tela_hybrid_w4a8_480p", "tela_hybrid_int8_768p", "tela_hybrid_int8_1080p"):
+            base = dict(self.spec, profile=profile, refs=refs)
+            with patch.object(compiler.subprocess, "check_output", return_value=b"22"):
+                fast = compiler.compile_shot(base)["tela_spec"]
+                self.assertEqual((fast["steps"], fast["sampler"], fast["shift"]), (6, "lcm", "12/3"))
+                self.assertTrue(fast["loras"] and fast["knots"])
+                self.assertEqual(fast["refs"], [str(image), str(image), str(video)])
+                for overrides in (dict(no_lora=True), dict(loras=[]),
+                                  dict(pins=["none", "f0"], no_lora=False, steps=6, sampler="lcm",
+                                       knots="1,0", shift="12/3", ref_cache="off"),
+                                  dict(pins=" none, 156 ", no_lora=True)):
+                    shot = compiler.compile_shot(dict(base, **overrides))
+                    spec = shot["tela_spec"]
+                    self.assertEqual((shot["steps"], shot["sampler"], spec["shift"], spec["ref_cache"],
+                                      spec["knots"], spec["loras"]), (20, "res_multistep", "9/3", "dna", None, []))
+                    self.assertEqual(any("R15" in w for w in shot["warnings"]), "pins" in overrides)
+                    for remote in (True, False):
+                        payload = tela_runner.build_render_payload(spec, is_remote=remote)
+                        self.assertIn("lora=none", payload["options"])
+                        self.assertFalse(any("pika" in v or v.startswith("knots=") for v in payload["options"]))
+                        self.assertEqual(payload["refs"][-1], str(video))
+                        self.assertEqual(payload["first_frame"], str(image))
+        with patch.object(compiler.subprocess, "check_output", return_value=b"46"):
+            self.assertTrue(any("截尾" in w for w in compiler.compile_shot(base)["warnings"]))
+
+    def test_hybrid_pin_syntax_and_locks(self):
+        image = self.root / "hero.png"
+        image.touch()
+        base = dict(self.spec, profile="tela_hybrid_w4a8_480p", refs=[str(image)])
+        for bad in ("-1", "1.5", "+2", "f", "x24", "none,", "none,24", [None], [True]):
+            with self.assertRaisesRegex(compiler.CompileError, "pins"):
+                compiler.compile_shot(dict(base, pins=bad))
+        for raw in ("F0", 0, [0]):
+            self.assertEqual(compiler.compile_shot(dict(base, pins=raw))["tela_spec"]["pins"], "0")
+        for override in (dict(loras=["H3_speed_slider_1.1"]), dict(loras=["pika", "pdd"]),
+                         dict(checkpoint="Cobijada_H3_Hybrid_int8.safetensors")):
+            with self.assertRaises(compiler.CompileError):
+                compiler.compile_shot(dict(base, **override))
+        spec = compiler.compile_shot(dict(base, no_lora=True, steps=25, sampler="euler", shift="8/3",
+                                          ref_cache="off", cfg=3.5, quant=["vae_video_enc=int8"]))["tela_spec"]
+        self.assertEqual((spec["steps"], spec["sampler"], spec["shift"], spec["ref_cache"], spec["cfg"]),
+                         (25, "euler", "8/3", "off", 1.0))
+        for side in ("enc", "dec"):
+            self.assertIn(f"vae-video-{side}=fp16", spec["quant"])
+        with self.assertRaisesRegex(ValueError, "shift"):
+            tela_runner.build_render_payload(dict(spec, shift="8/4"))
+        replay = tela_runner.build_render_payload(dict(spec, shift="8/4", loras=["pdd"]))
+        self.assertIn("shift=12/3", replay["options"])
 
     def test_turbo_profiles(self):
         image = self.root / "reference.png"
@@ -272,6 +329,58 @@ class TelaTests(unittest.TestCase):
         for value in ["original", "0mp", "1280x720"]:
             with self.assertRaisesRegex(compiler.CompileError, "参考图尺寸"):
                 compiler.compile_shot(dict(spec, refs=[path + ":" + value]))
+
+    def test_ref2va_advanced_options(self):
+        image = self.root / "pin.png"
+        image.touch()
+        base = dict(self.spec, profile="tela_w4a8_pika_480p", refs=[str(image)] * 4)
+        fields = dict(steps=20, sampler="res_multistep", cfg=1.0, ref_cache="dna")
+        options = dict(checkpoint="minimax-h3-hybrid-fl2va-ref2va-b25-49-int4-local.safetensors",
+                       shift="9/3", guidance="zero-star", slg="10,11:scale=1.0:range=0.1..0.7",
+                       ref_tokens="codec:0.2", ref_vlm_drop="on", step_cache="on", step_cache_thresh=0.08,
+                       window_frames=97, window_overlap=0, window_blend="pin:0.5", window_rope="global",
+                       qkv_chunk=512, ram_budget="32gb", keyframe_until=1.0)
+        for pins in ("none,none,f48,f96", ["none", "none", "f48", "f96"]):
+            spec = compiler.compile_shot(dict(base, pins=pins, **options, steps=25, sampler="euler", cfg=3.5, ref_cache="dna:4"))["tela_spec"]
+            expected = dict(options, pins="none,none,48,96")
+            with patch.object(tela_runner.subprocess, "run") as run:
+                run.return_value.returncode = 0
+                run.return_value.stderr = b""
+                tela_runner.run_cli(spec, engine_settings.load_engine_config(), self.root / "clip.mp4")
+                args = run.call_args.args[0]
+            for key, value in {**expected, **fields}.items():
+                flag = "--" + key.replace("_", "-")
+                self.assertEqual(args[args.index(flag) + 1], str(value))
+            for remote in (False, True):
+                payload = tela_runner.build_render_payload(spec, is_remote=remote)
+                for key, value in fields.items():
+                    self.assertEqual(payload[key], value)
+                for key, value in expected.items():
+                    self.assertIn(key.replace("_", "-") + "=" + str(value), payload["options"])
+        for invalid in (dict(keyframe_until=-0.1), dict(keyframe_until=1.1), dict(ref_vlm_drop="yes")):
+            with self.assertRaises(compiler.CompileError):
+                compiler.compile_shot(dict(base, **invalid))
+
+    def test_pika_sampling_overrides(self):
+        image = self.root / "ref.png"
+        image.touch()
+        base = dict(self.spec, profile="tela_w4a8_pika_480p", refs=[str(image)])
+        for changes in (dict(steps=25), dict(knots=""), dict(no_lora=True), dict(loras=[]),
+                        dict(steps=25, no_lora=True), dict(steps=25, loras=[])):
+            spec = compiler.compile_shot(dict(base, **changes))["tela_spec"]
+            self.assertIsNone(spec["knots"])
+            payload = tela_runner.build_render_payload(spec)
+            self.assertEqual(payload["steps"], changes.get("steps", 20 if not spec["loras"] else 6))
+            for command in ("render", "serve"):
+                args = tela_runner._command(command, spec, dict(TELA_BIN="tela"))
+                self.assertNotIn("--knots", args)
+                self.assertEqual(args[args.index("--steps") + 1], str(payload["steps"]))
+                if "no_lora" in changes or "loras" in changes:
+                    self.assertEqual([args[i+1] for i, v in enumerate(args) if v == "--lora"], ["none"])
+                    self.assertEqual([v for v in payload["options"] if v.startswith("lora=")], ["lora=none"])
+        shot = compiler.compile_shot(dict(base, no_lora=True, steps=25, knots="1,0.5,0"))
+        self.assertEqual(shot["steps"], 2)
+        self.assertNotIn("steps", tela_runner.build_render_payload(shot["tela_spec"]))
 
     def test_knots_exclude_steps_from_cli_and_serve(self):
         cfg = engine_settings.load_engine_config()
@@ -569,7 +678,7 @@ ThreadingHTTPServer(('127.0.0.1', int(addr.split(':')[-1])), Handler).serve_fore
                                      probe_queue_busy_fn=lambda *_: False, monotonic_fn=lambda: clock[0])
         cfg = dict(engine_settings.load_engine_config(), LOCAL_TELA_ENABLED=False,
                    AUTODL_TOKEN="test", AUTODL_PRIMARY_INSTANCE_UUID="p",
-                   AUTODL_EXTRA_INSTANCES_JSON=[dict(slot="quality", uuid="q", manualOnly=True)],
+                   AUTODL_BACKUP_INSTANCE_UUID="q", AUTODL_PREFERRED_SLOT="backup",
                    AUTODL_IDLE_SHUTDOWN_MINUTES=1)
         ref = self.root / "ref.png"
         ref.write_bytes(b"image")
@@ -579,7 +688,7 @@ ThreadingHTTPServer(('127.0.0.1', int(addr.split(':')[-1])), Handler).serve_fore
         self.assertEqual(cloud.wakes, ["q", "p"])
         self.assertEqual(receipt["endpoint_slot"], "primary")
         self.assertEqual([path for path, _, _ in rejected.calls], ["/tela/health"])
-        self.assertFalse(manager._pool(cfg)["quality"].error_hold)
+        self.assertFalse(manager._pool(cfg)["backup"].error_hold)
         clock[0] += 60
         self.assertTrue(manager.check_idle_shutdown(cfg, has_active_jobs_fn=lambda: False))
         self.assertIn("q", cloud.stops)

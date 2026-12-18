@@ -1,6 +1,6 @@
 # AIGC Workbench 跨客户端插件包
 
-一套工作台底座（前端 `:17372` + Studio Bridge `:17373` + 标准 MCP），可在 **Codex 桌面版 / Codex CLI / T3 Code / Claude Code / Cursor / ZCode** 中通用，项目画布与批注全部保存在项目目录 `.workbench/` 内，支持直接压缩或 Git 共享给队友接着审片。
+一套工作台底座（前端 `:18372` + Studio Bridge `:18373` + 标准 MCP），可在 **Codex 桌面版 / Codex CLI / T3 Code / Claude Code / Cursor / ZCode** 中通用，项目画布与批注全部保存在项目目录 `.workbench/` 内，支持直接压缩或 Git 共享给队友接着审片。
 
 ## 第一步：启动工作台（Windows / macOS 通用）
 
@@ -44,6 +44,6 @@ codex mcp add aigc-workbench -- node /abs/path/to/AIGC-Workbench/bridge/src/mcp.
 
 ### T3 Code / Claude Code / Cursor / ZCode
 
-- **T3 Code**：直接导入项目目录即可使用自带的启停与自检脚本；并按 `npm run workbench:install-mcp` 输出配置 `aigc-workbench` MCP，右侧内置浏览器打开 `http://127.0.0.1:17372/embed`。
+- **T3 Code**：直接导入项目目录即可使用自带的启停与自检脚本；并按 `npm run workbench:install-mcp` 输出配置 `aigc-workbench` MCP，右侧内置浏览器打开 `http://127.0.0.1:18372/embed`。
 - **Claude Code / Cursor**：将 `npm run workbench:install-mcp` 输出的 JSON 粘贴到对应 `mcpServers` 配置即可。
 - **ZCode**：在 **Settings → Plugin Management** 选择 `plugins/aigc-workbench` 目录安装。

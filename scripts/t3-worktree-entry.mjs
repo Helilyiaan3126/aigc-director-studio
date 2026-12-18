@@ -45,9 +45,9 @@ function readEnvFile(dir) {
 function readPortsAndEdition(dir, fallbackBranch = '') {
   const parsed = parseEnv(readEnvFile(dir));
   const ports = {
-    web: Number(parsed.WORKBENCH_WEB_PORT || 17372),
-    bridge: Number(parsed.WORKBENCH_BRIDGE_PORT || 17373),
-    engine: Number(parsed.H3_ENGINE_PORT || 8199),
+    web: Number(parsed.WORKBENCH_WEB_PORT || 18372),
+    bridge: Number(parsed.WORKBENCH_BRIDGE_PORT || 18373),
+    engine: Number(parsed.H3_ENGINE_PORT || 18199),
   };
   const rawEd = (parsed.STUDIO_EDITION || '').trim().toLowerCase();
   const edition = rawEd === 'pro' || rawEd === 'friend'

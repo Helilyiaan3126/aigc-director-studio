@@ -10,7 +10,7 @@
   "scheduler": "simple",
   "fps": 24,
   "default_duration_sec": 8,
-  "uses_speed_slider": true,
+  "uses_speed_slider": false,
   "max_refs": 9,
   "default_upscale_2k": false,
   "presets": {
@@ -158,12 +158,7 @@
     }
   ],
   "hints": {
-    "forbiddenPhrases": [
-      "慢动作",
-      "slow motion",
-      "slow-motion",
-      "slowmo"
-    ],
+    "forbiddenPhrases": [],
     "frameGrid": "17k+5",
     "fps": 24,
     "minFrames": 39,

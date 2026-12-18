@@ -2,18 +2,14 @@
 
 十分钟指维护者的操作时间。首次下载、GPU 推理、保存镜像和跨区分发另计。主机和备用机各留一份验收记录，填上日期、区域、镜像版本、系统盘已用量、图片和视频文件名。
 
-## 现役云端上线清单（7 套默认启用主力工作流）
+## 现役云端上线清单
 
-默认 `base` 组齐备全部现役主力工作流所需的官方底座、Cobijada 混合底座与加速权重（优先 0 字节挂载 `/.autodl` 共享盘，缺件自动走 `hf-mirror.com` / `huggingface.co` 断点续传或 `EXTRA_MODELS_BASE_URL`）：
+- 三档混合生成用 `tela_hybrid_w4a8_480p`、`tela_hybrid_int8_768p`、`tela_hybrid_int8_1080p`，检查融合后的 `*-local.safetensors`、FP16 视频 VAE、FP8 注意力与 CFG 1.0。
+- 独立后期用 `tela_dub_w4a8`、`tela_extend_w4a8` 和 `tela_upscale_relayvsr_2x`。96G 质量档仅手动指定，长镜 2K 先出 1080P，再按每段不超过 160 帧超分。
+- 使用 22 帧环视视频、首帧和两张角色图验收。零 pins 可选 Pika 6 步。再填 `none,156`，确认自动切为无 LoRA 原生 20 步，检查立体声。
+- ComfyUI U32 与独立 RelayVSR 为隐藏备选。静态图优先 Codex，云端备用为 `h3_image_t2i` 和 `h3_image_edit`。
 
-- **480P 极速试片**：`cloud_u32_480p`（Cobijada 混合底座 + U32 单程全 480P 8+1=9 步 `t=9` `lowres_scale=1.0`，`ref_image_size` 默认 `match`，支持可选首尾帧 `MiniMaxH3AddGuide` + 1–9 张参考图，`864×480` / `480×864` / `640×640`，默认关闭 2K）
-- **768P 视频主力**：`cloud_u32_768p`（Cobijada 混合底座 + U32 10+1=11 步 SelfLift `0.6x t=5` + Sol-Attn `0.2–0.85` + `Motion_Repair_V2=0.25`，节点 `20` 为 `ki_MiniMaxH3ReferenceToVideo` 默认 `1.6`，支持可选首尾帧 `MiniMaxH3AddGuide` + 1–9 张参考图，`1344×768` / `768×1344` / `1024×1024`，默认关闭 2K）
-- **1080P 高清出片**：`cloud_u32_1080p`（Cobijada 混合底座 + U32 10+1=11 步 SelfLift `0.5x t=6` + Sol-Attn `0.2–0.9` + `Motion_Repair_V2=0.25`，`ref_image_size` 默认 `match`，支持可选首尾帧 `MiniMaxH3AddGuide`，`1920×1088` / `1088×1920`，**默认开启顺手 2K**）
-- **首帧锁死**：`fl2va_8step`（FL2VA 8 步 I2VA，`1344×768` / `768×1344`）
-- **独立 2K 超分**：`relayvsr_2k`（RelayVSR x2 INT8 + Flash VAE x2 + Lanczos 2K 保音轨，支持 `16:9` / `9:16` / `1:1`）
-- **H3 Image 文生图 / 编辑（无 Codex 时备用）**：`h3_image_t2i`、`h3_image_edit`（云端 `minimax_h3_image_pruned_int8_convrot` + `qwen3vl_32b_minimax_h3_int8_convrot`）
-
-> **关于 HF Token 与私有插件**：朋友本地只连你的 AutoDL 6006 网址，**不需要也不应分发任何 HF Token**。U32 与核心基础权重里绝大部分都在 `/.autodl` 共享盘或公开免登录 HF 仓；仅 `minimax_h3_turbo_v4_step600_ema.safetensors`、`minimax_h3_latent_upscaler_3d_bf16.safetensors`、`H3_speed_slider_1.1.safetensors` 和私有插件包（`--with-private-nodes` 选装 `comfyui-ki-nodes`、`ComfyUI-YCNodes-MiniMax-H3`、`ComfyUI-H3-upgrade-kit`）若未命中 `/.autodl/`，才由维护者在部署当次命令行临时注入 `PRIVATE_ASSETS_HF_REPO` 与 `HF_TOKEN` 拉取，装入私有镜像后即可清除凭证，绝不进入公开仓库。
+> **关于 HF Token 与私有插件**：朋友本地只连你的 AutoDL 6006 网址，**不需要也不应分发任何 HF Token**。U32 与核心基础权重里绝大部分都在 `/.autodl` 共享盘或公开免登录 HF 仓；仅 `minimax_h3_turbo_v4_step600_ema.safetensors`、`minimax_h3_latent_upscaler_3d_bf16.safetensors` 和私有插件包（`--with-private-nodes` 选装 `comfyui-ki-nodes`、`ComfyUI-YCNodes-MiniMax-H3`、`ComfyUI-H3-upgrade-kit`）若未命中 `/.autodl/`，才由维护者在部署当次命令行临时注入 `PRIVATE_ASSETS_HF_REPO` 与 `HF_TOKEN` 拉取，装入私有镜像后即可清除凭证，绝不进入公开仓库。
 
 ## 轻量化云端换流与增量补件（高频调参无需重打镜像）
 
@@ -21,7 +17,7 @@
 - **一键远端预检（校验任意工作流缺什么）**：运行本地预检命令（默认不唤醒休眠显卡；仅当主/备实例运行中或显式传 `--url` 时连云端 `/object_info`）：
   ```bash
   node scripts/studio.mjs check-workflow                 # 校验全部当前启用工作流
-  node scripts/studio.mjs check-workflow cloud_u32_768p  # 校验单个 profile 或自定义 .api.json
+  node scripts/studio.mjs check-workflow tela_hybrid_int8_768p  # 校验单个 profile 或自定义 .api.json
   ```
   自动排查缺失 `class_type`、未挂载模型/LoRA/Upscaler 权重与非法下拉枚举值（如假枚举 `"original"`）。
 - **云端增量补件（免重做整套镜像）**：当预检只报缺 1–2 个小权重或新增 1 个节点包时，直接向运行中云端实例推送执行 [scripts/autodl/patch_cloud_assets.sh](../scripts/autodl/patch_cloud_assets.sh)：
@@ -44,8 +40,8 @@
 
 - [ ] 本地配置 `.env.local` 后启动本地工作台，运行 `node scripts/studio.mjs check-workflow` 确认 7/7 全绿，再在前端验收：
   1. `h3_image_t2i` 文生图 + `h3_image_edit` 多图编辑（确认回传 PNG 清晰且无“找不到模型”报错）；
-  2. `cloud_u32_480p`（480P 快速试片）、`cloud_u32_768p`（768P U32 主力）及 `fl2va_8step`；确认成片音画同步且质感稳定；
-  3. 触发一次 `relayvsr_2k`（2K 超分，或使用 `cloud_u32_1080p` 默认顺手 2K），核对 2K MP4 成品及音轨直通。
+  2. 逐项核验三档 Hybrid 及配音、续写。
+  3. 触发一次 `tela_upscale_relayvsr_2x`，核对 MP4 和原始音轨。
 
 ## 私有镜像与备用机冷启（约 3 分钟操作）
 

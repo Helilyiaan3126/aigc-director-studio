@@ -182,4 +182,21 @@ describe("AIGC Workbench Stdio MCP Server", () => {
         assert.equal(resolvedJson.annotation.status, "awaiting_review");
         assert.equal(resolvedJson.annotation.agentSummary, "已更新节点与视频卡");
     });
+    test("retains project videos and explicit Hybrid slot handles through MCP", async () => {
+        const metadata = { studioProjectId: "mcp-proj", studioAssetRelPath: "assets/room_360_ref_22f.mp4" };
+        const result = await client.callTool({ name: "workbench_apply_canvas_ops", arguments: { canvasId, ops: [
+            { type: "add_node", nodeType: "video", id: "orbit", metadata },
+            { type: "add_node", nodeType: "config", id: "hybrid", metadata: { generationMode: "video", model: "engine:tela_hybrid_w4a8_480p" } },
+            { type: "connect_nodes", fromNodeId: "orbit", toNodeId: "hybrid", targetHandle: "video1" },
+            { type: "connect_nodes", fromNodeId: "node-1", toNodeId: "hybrid", slot: "first_frame" },
+        ] } });
+        assert.ok(!result.isError);
+        const read = await client.callTool({ name: "workbench_get_canvas", arguments: { canvasId } });
+        const { canvas } = JSON.parse((read.content as { text: string }[])[0].text);
+        const orbit = canvas.nodes.find((node: { id: string }) => node.id === "orbit");
+        assert.equal(orbit.type, "video");
+        assert.deepEqual(orbit.metadata, metadata);
+        assert.deepEqual(canvas.connections.map((edge: { slot: string; targetHandle: string }) =>
+            [edge.slot, edge.targetHandle]), [["video1", "video1"], ["first_frame", "first_frame"]]);
+    });
 });

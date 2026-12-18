@@ -402,7 +402,7 @@ function buildShotSpec(
     for (const ref of frozenRun.references) {
         const blobAbs = path.join(blobsDir, ref.frozenBlobFile);
         refs[ref.slotKey] = blobAbs;
-        if (!inputVideo && ref.mediaType === "video") {
+        if (ref.slotKey === "input_video" && ref.mediaType === "video") {
             inputVideo = blobAbs;
         }
     }
@@ -429,7 +429,10 @@ function buildShotSpec(
     if (params.width !== undefined) spec.width = params.width;
     if (params.height !== undefined) spec.height = params.height;
     if (params.ref_size !== undefined) spec.ref_size = params.ref_size;
-    if (params.pins) spec.pins = params.pins;
+    if (params.pins != null && params.pins !== "") spec.pins = params.pins;
+    // Older cards persisted the locked 6/lcm display fields. Sampling defaults belong to the compiler.
+    if (typeof params.no_lora === "boolean") spec.no_lora = params.no_lora;
+    if (Array.isArray(params.loras) && params.loras.length === 0) spec.loras = [];
     if (params.keyframe_until != null) spec.keyframe_until = params.keyframe_until;
     if (params.ref_image_size !== undefined) spec.ref_image_size = params.ref_image_size;
     if (params.upscale_2k !== undefined) spec.upscale_2k = params.upscale_2k;
@@ -481,6 +484,7 @@ export async function dispatchCard(
             const dispatched = await engineClient.dispatchWithoutGate(shotSpec);
             candidate.status = "running";
             candidate.engineBatchId = dispatched.batchId;
+            if (dispatched.warnings?.length) candidate.compileWarnings = dispatched.warnings;
             candidate.engineJobId = dispatched.jobId;
         } catch (err) {
             candidate.status = "failed";
@@ -805,7 +809,7 @@ export async function upscaleCandidate(
         const input = await fs.stat(inputAbs).catch((err: NodeJS.ErrnoException) => {
             if (err.code !== "ENOENT") throw err;
         });
-        if (!input?.isFile()) {
+        if (!input || !input.isFile()) {
             throw new HttpError(404, `候选视频文件不存在: ${cand.outputRelPath}`);
         }
 

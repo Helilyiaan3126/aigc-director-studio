@@ -201,14 +201,24 @@ export async function applyCanvasOps(
             if (!nodes.some((n) => n.id === op.toNodeId)) {
                 throw new HttpError(404, `连线终点节点不存在: ${op.toNodeId}`);
             }
-            const exists = connections.some(
-                (c) => c.fromNodeId === op.fromNodeId && c.toNodeId === op.toNodeId,
-            );
-            if (!exists) {
+            const slot = op.slot?.trim() || op.targetHandle?.trim();
+            if (op.slot && op.targetHandle && op.slot.trim() !== op.targetHandle.trim()) {
+                throw new HttpError(400, "slot 和 targetHandle 指向不同槽位");
+            }
+            const existing = connections.find(c => c.fromNodeId === op.fromNodeId && c.toNodeId === op.toNodeId);
+            if (slot && connections.some(c => c !== existing && c.toNodeId === op.toNodeId && (c.slot || c.targetHandle) === slot)) {
+                throw new HttpError(409, `槽位 ${slot} 已有连线`);
+            }
+            if (existing && slot) {
+                Object.assign(existing, { slot, targetHandle: slot });
+                touched.add(op.fromNodeId);
+                touched.add(op.toNodeId);
+            } else if (!existing) {
                 connections.push({
                     id: op.id?.trim() || `conn_${Date.now()}_${crypto.randomBytes(2).toString("hex")}`,
                     fromNodeId: op.fromNodeId,
                     toNodeId: op.toNodeId,
+                    ...(slot ? { slot, targetHandle: slot } : {}),
                 });
                 touched.add(op.fromNodeId);
                 touched.add(op.toNodeId);

@@ -413,6 +413,9 @@ export function VideoCardScreeningStage({
                     </div>
                 ) : null}
 
+                {activeCandidate?.compileWarnings?.map((warning, i) => (
+                    <div key={i} className="text-xs text-amber-700 dark:text-amber-300">{warning}</div>
+                ))}
                 {activeCandidate ? (
                     <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-stone-200/80 pt-2 dark:border-stone-800">
                         <div className="flex flex-wrap items-center gap-1">

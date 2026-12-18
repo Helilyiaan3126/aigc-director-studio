@@ -166,7 +166,7 @@ function entryInfo(ctx, registry, row) {
   const branch = isMain ? git(ctx.main, ['branch', '--show-current']) : row.branch;
   const slug = row?.slug ?? mainSlug;
   const env = isMain ? parseEnv(envText(ctx.main)) : {};
-  const ports = isMain ? { web: Number(env.WORKBENCH_WEB_PORT || 17372), bridge: Number(env.WORKBENCH_BRIDGE_PORT || 17373), engine: Number(env.H3_ENGINE_PORT || 8199) } : portsFor(row.slot);
+  const ports = isMain ? { web: Number(env.WORKBENCH_WEB_PORT || 18372), bridge: Number(env.WORKBENCH_BRIDGE_PORT || 18373), engine: Number(env.H3_ENGINE_PORT || 18199) } : portsFor(row.slot);
   if (!Object.values(ports).every(p => Number.isInteger(p) && p > 0 && p <= 65535)) throw Error('服务端口配置无效');
   const edition = isMain ? (env.STUDIO_EDITION === 'pro' ? 'pro' : 'friend') : row.edition;
   const hasScripts = !isMain || registry.mainDesktop;

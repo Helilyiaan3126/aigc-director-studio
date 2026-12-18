@@ -17,7 +17,7 @@ function install(){
   const selected=process.platform==='darwin'?inspectWebNode(path.join(repo,'workbench/web'),env):null;
   const flags=tsFlags(selected?.version||process.version);
   const server={command:selected?.executable||process.execPath,args:[...flags,file],env:{WORKBENCH_BRIDGE_URL:bridgeUrl}};
-  let printable='http://127.0.0.1:17373';
+  let printable='http://127.0.0.1:18373';
   try {
     const url=new URL(bridgeUrl);
     if(['http:','https:'].includes(url.protocol)){

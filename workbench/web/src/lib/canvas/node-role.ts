@@ -62,7 +62,7 @@ export function findShotOutput(shotId: string, nodes: CanvasNodeData[], connecti
     return videos.find(node => !node.metadata?.sourceShotNodeId && targets.has(node.id));
 }
 
-export function findSlotImage(projectId: string, relPath: string, nodes: CanvasNodeData[]) {
-    return nodes.find(node => node.type === "image" && node.metadata?.studioAssetRelPath === relPath &&
+export function findSlotImage(projectId: string, relPath: string, nodes: CanvasNodeData[], mediaType: "image" | "video" = "image") {
+    return nodes.find(node => node.type === mediaType && node.metadata?.studioAssetRelPath === relPath &&
         (!node.metadata.studioProjectId || node.metadata.studioProjectId === projectId));
 }

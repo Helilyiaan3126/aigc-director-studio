@@ -212,7 +212,7 @@ async function startFakeEngine(externalOutputDir: string) {
             seq += 1;
             const batchId = `b_fake_${seq}`;
             state.batches.set(batchId, { batch_id: batchId, status: "compiled", spec: body || {} });
-            send(201, { ok: true, batch_id: batchId, status: "compiled" });
+            send(201, { ok: true, batch_id: batchId, status: "compiled", shots: [{ warnings: body?.pins ? ["R15"] : [] }] });
             return;
         }
         if (method === "POST" && pathname === "/api/upscale") {
@@ -1241,6 +1241,30 @@ describe("Studio Bridge Vertical Slice (Issues 01–07)", () => {
         assert.equal(upSync.status, 200);
         assert.equal(upSync.data.candidate.upscale?.status, "failed");
         assert.match(upSync.data.candidate.upscale?.error || "", /待确认/);
+    });
+
+    test("Hybrid freezes separate Video, Picture and anchor inputs and forwards native sampling", async () => {
+        const route = "/api/projects/demo-film";
+        const slots = { first_frame: "assets/frame.png", video1: "assets/room_360_ref_22f.mp4", image1: "assets/actor.png" };
+        for (const rel of Object.values(slots)) {
+            const res = await fetch(bridgeUrl + route + "/assets/upload?dir=assets&filename=" + path.basename(rel),
+                { method: "POST", body: Buffer.from(rel) });
+            assert.ok(res.ok);
+        }
+        const params = { no_lora: true, pins: "0", keyframe_until: 0, duration_sec: 15, ref_image_size: "match" };
+        const created = await apiJson<{ card: VideoCard }>(bridgeUrl, route + "/cards", {
+            method: "POST", body: JSON.stringify({ profileId: "tela_hybrid_int8_768p", promptPrimary: "<Video 1> <Picture 1>",
+                slots, params: { ...params, steps: 6, sampler: "lcm" } }),
+        });
+        const dispatch = await apiJson<{ candidate: VideoCard["candidates"][number] }>(bridgeUrl,
+            route + "/cards/" + created.data.card.id + "/dispatch", { method: "POST", body: "{}" });
+        assert.deepEqual(dispatch.data.candidate.compileWarnings, ["R15"]);
+        const spec = fakeEngine.state.batches.get(dispatch.data.candidate.engineBatchId!)!.spec;
+        const refs = spec.refs as Record<string, string>;
+        assert.deepEqual(Object.keys(refs).sort(), Object.keys(slots).sort());
+        for (const [slot, relative] of Object.entries(slots)) assert.equal(await fs.readFile(refs[slot], "utf8"), relative);
+        for (const [key, value] of Object.entries(params)) assert.equal(spec[key], value);
+        for (const key of ["input_video", "steps", "sampler"]) assert.ok(!(key in spec));
     });
 
     test("creates cards with the preferred available video profile", async () => {

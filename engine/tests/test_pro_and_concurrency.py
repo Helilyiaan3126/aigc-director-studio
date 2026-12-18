@@ -395,18 +395,18 @@ class ProTests(unittest.TestCase):
         for tier in (480, 768):
             self.assertEqual(run(tier)["slot"], "primary")
         self.assertEqual(cloud.wakes, ["p"])
-        self.assertEqual(run(1080)["slot"], "quality")
-        self.assertEqual(cloud.wakes, ["p", "q"])
+        self.assertEqual(run(1080)["slot"], "primary")
+        self.assertEqual(cloud.wakes, ["p"])
         self.assertEqual(run(1080, dict(cfg, AUTODL_EXTRA_INSTANCES_JSON=[]))["slot"], "primary")
         cloud.running.clear()
         wake = cloud.power_on
         with patch.object(cloud, "power_on", side_effect=lambda uid: {"code": "InternalError"} if uid == "q" else wake(uid)) as attempts:
             self.assertEqual(run(1080)["slot"], "primary")
-            self.assertEqual([c.args[0] for c in attempts.call_args_list], ["q", "p"])
+            self.assertEqual([c.args[0] for c in attempts.call_args_list], ["p"])
         self.assertFalse(mgr._pool(cfg)["quality"].error_hold)
         cloud.running.clear()
         with patch.object(cloud, "power_on", return_value={"code": "InternalError"}):
-            with self.assertRaisesRegex(executors.BeforeSubmission, "cloud:quality.*库存不足.*cloud:primary.*库存不足.*可手动切至本机显卡执行"):
+            with self.assertRaisesRegex(executors.BeforeSubmission, "cloud:primary.*库存不足.*可手动切至本机显卡执行"):
                 run(1080)
 
     def test_manual_only_extra_slot_never_auto_wakes_but_supports_explicit_and_idle(self):
@@ -437,6 +437,8 @@ class ProTests(unittest.TestCase):
             with self.assertRaises(power.NoCapacity):
                 mgr.ensure_ready(cfg)
         self.assertEqual(fake.wakes, [])
+        with self.assertRaisesRegex(ValueError, "手动"):
+            mgr.start_wake_async(dict(cfg, AUTODL_PRIMARY_INSTANCE_UUID=""))
         # 2. Explicit cloud:quality wakes quality slot cleanly
         slot, url = mgr.ensure_ready(cfg, slot="quality")
         self.assertEqual((slot, url), ("quality", "http://q"))

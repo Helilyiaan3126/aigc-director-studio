@@ -5,6 +5,8 @@ import { Image as ImageIcon, LoaderCircle, MessageSquare, Music2, Play, Square, 
 import { Button, Segmented } from "antd";
 import { useTranslation } from "react-i18next";
 
+import { VideoCardModelPicker, extractCloudModelName } from "@/studio-ext/components/video-card/video-card-model-picker";
+import { telaProfileId } from "@/studio-ext/canvas-video-inputs";
 import { ModelPicker } from "@/components/model-picker";
 import { EngineImageSettingsPopover } from "@/studio-ext/components/image/engine-image-params-popover";
 import { isEngineImageModel } from "@/studio-ext/schema-helpers";
@@ -21,6 +23,7 @@ type CanvasConfigNodePanelProps = {
     children?: ReactNode;
     preview?: string;
     inspector?: boolean;
+    studioVideo?: boolean;
     node: CanvasNodeData;
     isRunning: boolean;
     inputSummary: { textCount: number; imageCount: number; videoCount: number; audioCount: number };
@@ -31,7 +34,7 @@ type CanvasConfigNodePanelProps = {
     onComposerToggle: () => void;
 };
 
-export function CanvasConfigNodePanel({ node, isRunning, inputSummary, onConfigChange, onClearError, onGenerate, onStop, onComposerToggle, inspector, children, preview }: CanvasConfigNodePanelProps) {
+export function CanvasConfigNodePanel({ node, isRunning, inputSummary, onConfigChange, onClearError, onGenerate, onStop, onComposerToggle, inspector, studioVideo, children, preview }: CanvasConfigNodePanelProps) {
     const { t } = useTranslation();
     const globalConfig = useEffectiveConfig();
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
@@ -40,12 +43,12 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, onConfigC
     const config = buildNodeConfig(globalConfig, node, mode);
     const hasAnyInput = Boolean(inputSummary.textCount || inputSummary.imageCount || inputSummary.videoCount || inputSummary.audioCount);
     const hasComposerContent = Boolean((node.metadata?.composerContent ?? node.metadata?.prompt ?? "").trim());
-    const canGenerate = hasComposerContent || (mode === "audio" ? inputSummary.textCount > 0 : hasAnyInput);
+    const canGenerate = Boolean(node.metadata?.studioCardId) || hasComposerContent || (mode === "audio" ? inputSummary.textCount > 0 : hasAnyInput);
 
     if (!inspector) {
         const counts = [[inputSummary.imageCount, "图"], [inputSummary.textCount, "文"], [inputSummary.videoCount, "视频"], [inputSummary.audioCount, "音频"]]
             .filter(([count]) => count).map(([count, kind]) => `${count} ${kind}`).join(" · ");
-        const model = config.model.includes("codex") ? "Codex" : config.model;
+        const model = (mode === "video" && telaProfileId(node.metadata?.model)) || (config.model.includes("codex") ? "Codex" : config.model);
         return <div className="flex h-full w-full flex-col justify-between gap-2 px-5 py-3 text-sm" style={{ color: theme.node.text }}>
             <div className="flex items-center justify-between gap-2"><strong className="truncate">{resolveCanvasNodeRole(node).label} · {model}</strong>
                 <Button size="small" shape="circle" aria-label={isRunning ? "停止" : "生成"} disabled={!isRunning && !canGenerate}
@@ -110,7 +113,10 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, onConfigC
             </div>
 
             <div className="mb-2 space-y-2">
-                <ModelPicker className="canvas-compact-control h-10" config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model, engineParams: undefined })} capability={mode} includeEngineProfiles={mode === "image"} onMissingConfig={() => openConfigDialog(true)} fullWidth />
+                {mode === "video" && studioVideo ? (
+                    <VideoCardModelPicker compact value={telaProfileId(node.metadata?.model) || config.model}
+                        onChange={(id, schema) => onConfigChange(node.id, { model: schema ? id : extractCloudModelName(id), engineParams: undefined })} />
+                ) : <ModelPicker className="canvas-compact-control h-10" config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model, engineParams: undefined })} capability={mode} includeEngineProfiles={mode === "image"} onMissingConfig={() => openConfigDialog(true)} fullWidth />}
                 {mode === "video" ? (
                     <CanvasVideoSettingsPopover config={config} placement="topRight" buttonClassName="canvas-compact-control !h-10 !w-full !justify-start !rounded-lg !px-2" onConfigChange={(key, value) => onConfigChange(node.id, videoConfigPatch(key, value))} />
                 ) : mode === "image" ? (

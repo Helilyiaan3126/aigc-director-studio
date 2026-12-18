@@ -114,6 +114,8 @@ export type CanvasConnection = {
     id: string;
     fromNodeId: string;
     toNodeId: string;
+    slot?: string;
+    targetHandle?: string;
 };
 
 export type CanvasAssistantReference = {

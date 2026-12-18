@@ -9,8 +9,8 @@ const repoRoot = path.resolve(__dirname, "..");
 function parseArgs(argv) {
     const out = {
         studioRoot: process.env.STUDIO_ROOT || "",
-        bridgePort: process.env.WORKBENCH_BRIDGE_PORT || process.env.STUDIO_BRIDGE_PORT || "17373",
-        webPort: process.env.WORKBENCH_WEB_PORT || "17372",
+        bridgePort: process.env.WORKBENCH_BRIDGE_PORT || process.env.STUDIO_BRIDGE_PORT || "18373",
+        webPort: process.env.WORKBENCH_WEB_PORT || "18372",
         host: process.env.WORKBENCH_HOST || "127.0.0.1",
         engineUrl: process.env.H3_ENGINE_URL || "",
     };
