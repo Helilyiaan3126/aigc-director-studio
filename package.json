@@ -18,7 +18,7 @@
     "download-demo": "node scripts/studio.mjs download-demo",
     "install-mcp": "node scripts/install-mcp.mjs",
     "workbench-cli": "node scripts/workbench-cli.mjs",
-    "prepare-demo-release": "node scripts/prepare-demo-release.mjs"
+    "prepare-demo-release": "node scripts/prepare-demo-release.mjs",
+    "storyboard-dispatch": "node scripts/storyboard-dispatch.mjs"
   }
 }
-

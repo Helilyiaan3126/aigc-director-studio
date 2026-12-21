@@ -1,0 +1,9 @@
+{
+  "minimax-h3": {
+    "display_name": "MiniMax H3",
+    "max_unit_sec": 15,
+    "slot_order": ["video", "image", "audio"],
+    "spec_files": ["skills/h3-prompt-writing/SKILL.md", "skills/h3-prompt-writing/references/ref-en.txt", "skills/h3-prompt-writing/references/base-en.txt"],
+    "checks": {"h3_sections":true,"h3_slot_tags":true,"forbid_cross_unit_scenetrans":true,"forbid_engine_params":true,"forbid_cfg1_negatives":true}
+  }
+}

@@ -1,0 +1,189 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "aigc-storyboard-brief/v1",
+  "title": "AIGC Storyboard Brief",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "project",
+    "target",
+    "script",
+    "assets"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "aigc-storyboard-brief/v1"
+    },
+    "project": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "episode"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "episode": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scene_scope": {
+          "type": "string"
+        },
+        "aspect_ratio": {
+          "type": "string"
+        }
+      }
+    },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "model"
+      ],
+      "properties": {
+        "model": {
+          "type": "string",
+          "minLength": 1
+        },
+        "spec_files": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "script": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "line_range": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "start",
+            "end"
+          ],
+          "properties": {
+            "start": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "end": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "expected_dialogues": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "assets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "asset_id",
+          "slot_type",
+          "engine_file",
+          "label"
+        ],
+        "properties": {
+          "asset_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+          },
+          "slot_type": {
+            "enum": [
+              "video",
+              "image",
+              "audio"
+            ]
+          },
+          "engine_file": {
+            "type": "string",
+            "minLength": 1
+          },
+          "inspect_image": {
+            "type": "string",
+            "minLength": 1
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1
+          },
+          "spatial_or_role_note": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "style_header": {
+      "type": "string"
+    },
+    "directing_guide": {
+      "type": "string",
+      "minLength": 1
+    },
+    "director_notes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": []
+    },
+    "optional_constraints": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "target_total_sec": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "min": {
+              "type": "number",
+              "minimum": 0
+            },
+            "max": {
+              "type": "number",
+              "minimum": 0
+            },
+            "note": {
+              "type": "string"
+            }
+          }
+        },
+        "music_policy": {
+          "type": "string"
+        },
+        "require_zh_translation": {
+          "type": "boolean",
+          "default": true
+        },
+        "min_shot_sec": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    }
+  }
+}

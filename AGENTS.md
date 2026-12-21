@@ -21,6 +21,7 @@
 
 ## 5. 生图优先策略与画布拓扑铁律（Codex 优先，严禁绕开画布黑箱偷跑）
 - 只要当前运行环境为 Codex 或本机检测到 Codex CLI（`codex_image` / `codex_builtin_image` 可用），**所有静态生图、参考改图与局部重绘一律默认走 Codex 内置生图，绝不占用云端 AutoDL 显卡**；本机及云端 GPU 默认仅承接视频生成（现役 6 套 Tela 主力流：`tela_hybrid_{w4a8_480p,int8_768p,int8_1080p}`、`tela_dub_w4a8`、`tela_extend_w4a8`、`tela_upscale_relayvsr_2x`；ComfyUI U32 与独立 `relayvsr_2k` 仅作隐藏备选）。
+- **本机 16GB 与云端视频基线（R22 / R29 实测定调）**：360° 空间控场全线强制 **Hybrid `b25-49`**，严禁裸跑纯 `Ref2VA`；480P 极速粗剪走 `tela_hybrid_w4a8_480p`（Pika 6 步，14.4s 约 2.5m）；**768P 本机 16GB 与云端均默认主选 `tela_hybrid_int8_768p`（Hybrid INT8，四组同参实测全快过 W4A8 5.5%–9.5%）**——普通对白/中景可用零 `pins` Pika 6 步 `:fold`（本机 8s 3.5m / 14.4s 7.4m），情绪近景/握拳特写/落笔签字或带 `pins` 走无 LoRA 20 步（本机 8s 8.6m，14–15s 长镜上云 RTX 5090）。
 - 仅在以下两种情况回退到云端 `h3_image_t2i` / `h3_image_edit`：（1）本机未安装或未登录 Codex CLI / 内置生图不可用；（2）用户在当前轮次显式指定改用云端 `H3 Image`。
 - **画布拓扑先行，严禁黑箱绕行**：凡在工作台项目中推进的静态生图与参考改图，**严禁绕开画布私下脚本黑箱出图后再往画布贴孤立图片节点**。必须严格遵循以下顺序：
   1. 先通过 `workbench_apply_canvas_ops` 在主画布挂入视觉母标/参考资产（`nodeType: "image"`，带 `studioProjectId` 与 `studioAssetRelPath`）、统一画风头或提示词源头（`nodeType: "text"`）以及对应的生图配置卡（`nodeType: "config"`，`generationMode: "image"`，`model: "engine:codex_builtin_image"`，`engineParams` 写明画幅与质量），并用 `connect_nodes` 建好完整上游连线；
@@ -43,4 +44,7 @@
 
 ## 8. 派发写剧本 / 写分镜提示词的 Codex 子代理铁律
 - 统一显式使用 `codex/gpt-6.3-astra`，`target.options.reasoningEffort: "ultra"`。
-- **严禁主代理临时自由发挥或私自加戏传话**：必须套用仓内一页纯净模板 [skills/research/templates/codex-storyboard-dispatch.md](skills/research/templates/codex-storyboard-dispatch.md)（零继承历史、禁调 NM/历史线程、严格文件白名单、**必须先逐张亲眼看全部人物参考图与场景图再写词**、原剧本台词 100% 保留、不预设总条数/切镜数/字数上限与具体秒数仅给 `≤15s` 上限、只投正向导演意图禁负向禁令毒化、独立视频首尾禁残留跨条 `<scenetrans>`）。
+- 每次派发必须先创建并校验 `storyboard_brief.json`，使用 [contracts/storyboard/storyboard-brief.schema.json](contracts/storyboard/storyboard-brief.schema.json) 声明唯一剧本、资产槽位、官方规范文件、可选编导心法（`directing_guide`，默认挂载 [contracts/storyboard/directing-guides/director-seed.md](contracts/storyboard/directing-guides/director-seed.md)，可选深度参考 [contracts/storyboard/directing-guides/cinematic-drama-director.md](contracts/storyboard/directing-guides/cinematic-drama-director.md)）和导演正向意图。资产必须以稳定 `asset_id` 登记，禁止口头改名、手写文件名或把旧提示词文件塞入资产表。
+- 现役标准支持推荐两步链路：Pass 1 `render-director` → `verify-director` → Pass 2 `render-compile` → `verify-plan --sheet --resolve-out`，默认挂载 `director-seed.md`。极简单场仍支持单步 `render-dispatch` → `verify-plan`，两者都必须由固定模板派发，主代理严禁手拼自由发挥长文任务书或夹带 Brief 未声明的限制。
+- 子代理只能读取 Brief 声明的官方规范、`script.path`、`assets[].inspect_image` 与 Plan Schema，必须逐张看完全部 `inspect_image` 后再写词。剧本对白原字 100% 保留，单条时长只受目标模型 Profile 的硬上限约束，电影分镜与节奏由子代理自主决定。
+- 结果必须严格写成 [contracts/storyboard/storyboard-plan.schema.json](contracts/storyboard/storyboard-plan.schema.json) 的 `storyboard_plan.json`，并运行 `node scripts/storyboard-dispatch.mjs verify-plan <brief.json> <storyboard_plan.json> --resolve-out <resolved.json>`。校验不通过不得进入画布或视频生成，禁止主代理事后手改提示词正文。

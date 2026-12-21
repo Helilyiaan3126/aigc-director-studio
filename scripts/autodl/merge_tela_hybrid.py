@@ -92,14 +92,21 @@ if __name__ == "__main__":
     parser.add_argument("--variant", choices=MODELS)
     parser.add_argument("--output-dir", type=Path, help="store on data volume and link into diffusion_models")
     args = parser.parse_args()
-    for variant, files in MODELS.items():
-        if not args.variant or args.variant == variant:
-            base, reference, target = (args.directory / file for file in files)
-            if args.output_dir and not target.exists():
-                args.output_dir.mkdir(parents=True, exist_ok=True)
-                stored = args.output_dir.resolve() / target.name
-                merge(base, reference, stored)
-                if not target.exists():
-                    target.symlink_to(stored)
-            else:
-                merge(base, reference, target)
+    selected = [(v, files) for v, files in MODELS.items() if not args.variant or args.variant == v]
+    merged_any = False
+    for variant, files in selected:
+        base, reference, target = (args.directory / file for file in files)
+        if not args.variant and not target.exists() and not (base.exists() and reference.exists()):
+            print("skip missing sources", variant)
+            continue
+        merged_any = True
+        if args.output_dir and not target.exists():
+            args.output_dir.mkdir(parents=True, exist_ok=True)
+            stored = args.output_dir.resolve() / target.name
+            merge(base, reference, stored)
+            if not target.exists():
+                target.symlink_to(stored)
+        else:
+            merge(base, reference, target)
+    if not args.variant and not merged_any:
+        raise FileNotFoundError(f"No complete FL2VA+Ref2VA source pair found in {args.directory}")

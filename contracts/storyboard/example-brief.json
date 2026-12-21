@@ -1,0 +1,32 @@
+{
+  "schema_version": "aigc-storyboard-brief/v1",
+  "project": {
+    "name": "Example Project",
+    "episode": "E01",
+    "scene_scope": "single interior scene",
+    "aspect_ratio": "16:9"
+  },
+  "target": {
+    "model": "minimax-h3"
+  },
+  "script": {
+    "path": "C:/example/project/script/E01.txt",
+    "expected_dialogues": [
+      "Hello, this is an example."
+    ]
+  },
+  "assets": [
+    {
+      "asset_id": "scene_360",
+      "slot_type": "video",
+      "engine_file": "C:/example/project/assets/scene_360.mp4",
+      "inspect_image": "C:/example/project/assets/scene_360_preview.png",
+      "label": "example scene panorama",
+      "spatial_or_role_note": "interior reference"
+    }
+  ],
+  "directing_guide": "contracts/storyboard/directing-guides/director-seed.md",
+  "director_notes": [
+    "Keep the emotional beat clear."
+  ]
+}

@@ -50,7 +50,7 @@
     "preload_codecs": "auto"
   },
   "order": 20,
-  "summary": "支持首尾帧、360° 环视视频与 1–9 张参考图。零 pins 可用 Pika 6 步，填写 pins 自动切换无 LoRA 原生 20 步。",
+  "summary": "本机 16GB 与云端 768P 默认主选（Hybrid INT8，支持首尾帧、360° 环视与 1–9 张参考图）。普通中景对白零 pins 用 Pika 6 步 :fold（本机 8s 3.5m / 14.4s 7.4m），情绪近景/特写或填 pins 自动切无 LoRA 原生 20 步（本机 8s 8.6m，长镜优先上云）。",
   "steps": 6,
   "sampler": "lcm",
   "fps": 24,

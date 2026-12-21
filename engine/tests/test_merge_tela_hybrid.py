@@ -57,3 +57,13 @@ class HybridMergeTests(unittest.TestCase):
                 hybrid.merge(base, ref, target)
             self.assertFalse(target.exists())
             self.assertFalse(list(Path(tmp).glob("*.part")))
+
+    def test_cli_skips_missing_int4_when_int8_sources_exist(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            base, ref, target = (Path(tmp, file) for file in hybrid.MODELS["int8"])
+            weights(base)
+            weights(ref, donor=True)
+            proc = subprocess.run([sys.executable, str(script), tmp], capture_output=True, text=True, check=True)
+            self.assertIn("skip missing sources int4", proc.stdout)
+            self.assertTrue(target.exists())

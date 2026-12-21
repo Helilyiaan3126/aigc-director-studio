@@ -61,7 +61,8 @@ while (($#)); do
     -h|--help)
       cat <<'EOF'
 Usage: patch_cloud_assets.sh [options]
-  --preset tela-w4a8         Install Hybrid checkpoints, Pika LoRA and FP16 video VAE
+  --preset tela-w4a8         Install Hybrid checkpoints (INT4+INT8), Pika LoRA and FP16 video VAE
+  --preset tela-int8         Install Hybrid INT8 checkpoint (FL2VA+Ref2VA b25-49), Pika LoRA and FP16 video VAE
   --install-tela SPEC        Install a local/HTTPS binary or tar.gz
   --sync-gateway SPEC        Atomically update gateway from local path or HTTPS
   --verify-tela              Verify binary and profile assets via gateway
@@ -217,16 +218,19 @@ PRESET_U32 = [
 items: list[tuple[str, int, str, str, str]] = []
 if preset == "u32":
     items.extend(PRESET_U32)
-elif preset == "tela-w4a8":
+elif preset in ("tela-w4a8", "tela-int8"):
     items.extend([
         *[("diffusion_models/" + name, 20970379616, "/.autodl/Comfy-Org/MiniMax-H3/diffusion_models/" + name,
            "Comfy-Org/MiniMax-H3", "diffusion_models/" + name)
           for name in ("minimax_h3_fl2va_pruned_int8_convrot.safetensors", "minimax_h3_ref2va_pruned_int8_convrot.safetensors")],
-        ("diffusion_models/minimax-h3-ref2va-int4.safetensors", 11773628456, "-", "sfumato-ai/MiniMax-H3-INT4", "dit/minimax-h3-ref2va-int4.safetensors"),
-        ("diffusion_models/minimax-h3-fl2va-int4.safetensors", 11776375210, "-", "sfumato-ai/MiniMax-H3-INT4", "dit/minimax-h3-fl2va-int4.safetensors"),
         ("loras/pika_h3_flex_ref2va_v1_bf16.safetensors", 1956172304, "/.autodl/18/b6/39/18b639dd4eefb21d416317698978f296", "@PRIVATE_ASSETS_HF_REPO@", "loras/pika_h3_flex_ref2va_v1_bf16.safetensors"),
         ("vae/minimax_h3_video_vae_fp16.safetensors", 5207808496, "/.autodl/Comfy-Org/MiniMax-H3/vae/minimax_h3_video_vae_fp16.safetensors", "Comfy-Org/MiniMax-H3", "vae/minimax_h3_video_vae_fp16.safetensors"),
     ])
+    if preset == "tela-w4a8":
+        items.extend([
+            ("diffusion_models/minimax-h3-ref2va-int4.safetensors", 11773628456, "-", "sfumato-ai/MiniMax-H3-INT4", "dit/minimax-h3-ref2va-int4.safetensors"),
+            ("diffusion_models/minimax-h3-fl2va-int4.safetensors", 11776375210, "-", "sfumato-ai/MiniMax-H3-INT4", "dit/minimax-h3-fl2va-int4.safetensors"),
+        ])
 elif preset:
     raise SystemExit(f"Unsupported preset: {preset}")
 
@@ -439,14 +443,20 @@ TAR_PY
   changed_nodes=$((changed_nodes + 1))
 done
 
-if [[ $preset == tela-w4a8 ]]; then
+if [[ $preset == tela-w4a8 || $preset == tela-int8 || -n $tela_spec || -n $gateway_spec ]]; then
   merge_src="$(dirname "$0")/merge_tela_hybrid.py"
   state=/root/.autodl-comfy
   mkdir -p "$state"
   if [[ -f $merge_src && ! $merge_src -ef $state/merge_tela_hybrid.py ]]; then
     install -m 755 "$merge_src" "$state/merge_tela_hybrid.py"
   fi
-  "$PY_BIN" "$state/merge_tela_hybrid.py" "$ACTIVE_COMFY/models/diffusion_models" --output-dir "${AUTODL_DATA_DIR:-/root/autodl-tmp}/models/diffusion_models"
+  if [[ -f $state/merge_tela_hybrid.py ]]; then
+    if [[ $preset == tela-int8 ]]; then
+      "$PY_BIN" "$state/merge_tela_hybrid.py" "$ACTIVE_COMFY/models/diffusion_models" --variant int8 --output-dir "${AUTODL_DATA_DIR:-/root/autodl-tmp}/models/diffusion_models"
+    else
+      "$PY_BIN" "$state/merge_tela_hybrid.py" "$ACTIVE_COMFY/models/diffusion_models" --output-dir "${AUTODL_DATA_DIR:-/root/autodl-tmp}/models/diffusion_models"
+    fi
+  fi
   mkdir -p /root/.tela
   ln -sfnT "$ACTIVE_COMFY/models" /root/.tela/models
 fi

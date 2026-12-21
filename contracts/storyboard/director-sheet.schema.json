@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "aigc-director-sheet/v1",
+  "title": "AIGC Director Decision Sheet",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "brief_path", "target_model", "episode", "units"],
+  "properties": {
+    "schema_version": {"const": "aigc-director-sheet/v1"},
+    "brief_path": {"type": "string", "minLength": 1},
+    "target_model": {"type": "string", "minLength": 1},
+    "episode": {"type": "string", "minLength": 1},
+    "units": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"$ref": "#/$defs/unit"}
+    }
+  },
+  "$defs": {
+    "unit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "unit_id", "scene", "title", "duration_sec", "ref_asset_ids",
+        "dramatic_turn", "space_boundaries", "state_handoff",
+        "style_env_override", "shots"
+      ],
+      "properties": {
+        "unit_id": {"type": "string", "minLength": 1},
+        "scene": {"type": "string", "minLength": 1},
+        "title": {"type": "string", "minLength": 1},
+        "duration_sec": {"type": "number", "exclusiveMinimum": 0},
+        "ref_asset_ids": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"type": "string", "minLength": 1}
+        },
+        "dramatic_turn": {"type": "string", "minLength": 1},
+        "space_boundaries": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1}
+        },
+        "state_handoff": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["in", "out"],
+          "properties": {
+            "in": {"type": "string", "minLength": 1},
+            "out": {"type": "string", "minLength": 1}
+          }
+        },
+        "style_env_override": {"type": "string", "minLength": 1},
+        "shots": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"$ref": "#/$defs/shot"}
+        }
+      }
+    },
+    "shot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "shot_no", "start_sec", "end_sec", "framing_and_camera",
+        "action_and_causality", "dialogue", "sound_sources"
+      ],
+      "properties": {
+        "shot_no": {"type": "integer", "minimum": 1},
+        "start_sec": {"type": "number", "minimum": 0},
+        "end_sec": {"type": "number", "exclusiveMinimum": 0},
+        "framing_and_camera": {"type": "string", "minLength": 1},
+        "action_and_causality": {"type": "string", "minLength": 1},
+        "dialogue": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/dialogue"}
+        },
+        "sound_sources": {"type": "string", "minLength": 1}
+      }
+    },
+    "dialogue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["speaker", "text"],
+      "properties": {
+        "speaker": {"type": "string", "minLength": 1},
+        "text": {"type": "string"},
+        "bridge": {"enum": ["none", "out", "in", "both"]},
+        "off_screen": {"type": "boolean"}
+      }
+    }
+  }
+}
